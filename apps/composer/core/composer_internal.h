@@ -345,6 +345,7 @@ extern const ui_project_io_t s_u4_proj_io;
 
 extern int mount_sd(void);
 extern void project_v2_apply(void);
+extern int save_active(void);
 extern void save_service(void);
 extern void save_project(void);
 extern int proj_swap_apply(int is_redo);

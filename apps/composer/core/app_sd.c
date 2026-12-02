@@ -107,6 +107,10 @@ static int seq_wait_ack(uint32_t sent, uint32_t timeout_ms)
     while ((int32_t)(g_seq_ack - sent) < 0) {
 #ifdef SIM_BUILD
         control_pendsv();       /* the simulator runs control inline */
+#else
+        /* audio_cb() returns early while g_engine_hold == 1, so re-pend
+         * PendSV here in case more than 8 commands were queued ahead of us. */
+        composer_pendsv_kick();
 #endif
         if ((int32_t)(hal_millis() - deadline) >= 0) return -1;
         if (++spins > 2000000u) return -1;
@@ -347,7 +351,10 @@ static void save_commit(void)
     /* The file only exists now: the PROJECT list scanned the card when the
      * save started, so it must look again. */
     ui_project_files_changed();
+    g_ui_sent_sig = 0;
 }
+
+int save_active(void) { return g_save.state != SAVE_IDLE; }
 
 /* One bounded step (<= 8 KB of card write).  Safe to call every pass. */
 void save_service(void)
@@ -1140,10 +1147,8 @@ UI_SIZE static int u4_proj_io_load(void *user, const char *name)
      * little time that the load stalls for good (BUG_HUNT P7/P8).  Slow is
      * fine; stuck is not. */
     audio_quiesce_for_fx_reset();
-    if (proj_swap_backup() != 0) {
-        g_engine_hold = 0;
-        return -1;
-    }
+    if (proj_swap_backup() != 0)
+        g_proj_swap_valid = 0;
     SOAK_STAGE(2);
     LOAD_MARK(1);
     rc = load_project_path_runtime(name);
@@ -1222,10 +1227,8 @@ UI_SIZE static int u4_proj_io_new(void *user)
     if (cue_state() != CUE_IDLE)
         cue_cancel();
     audio_quiesce_for_fx_reset();       /* see u4_proj_io_load */
-    if (proj_swap_backup() != 0) {
-        g_engine_hold = 0;
-        return -1;
-    }
+    if (proj_swap_backup() != 0)
+        g_proj_swap_valid = 0;
     if (seq_stop_for_io() != 0) {
         g_engine_hold = 0;
         seq_resume(was_playing);

@@ -558,6 +558,10 @@ void control_pendsv(void)
         }
     }
     if (processed) g_seq_ack += processed;
+    /* Re-pend immediately if more commands remain (the 8-command cap can
+     * leave commands queued while audio_cb() is held during project I/O). */
+    if (cmd_ring_pending(&g_seq_cmd) != 0u)
+        composer_pendsv_kick();
     /* Block prep last: bounded, and the audio ISR re-pends while a job
      * still has work (block_prep_pending). */
     (void)block_prep_run(&g_block_prep);
