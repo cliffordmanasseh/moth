@@ -28,11 +28,20 @@ Projects and settings are saved on the SD card.
 
 ## Install a release
 
-Prebuilt firmware images (`moth-v*_p0_0xb1000.ppf`), the offline `MANUAL.html`,
-and `SHA256SUMS.txt` are published on
-[GitHub Releases](https://github.com/cliffordmanasseh/moth/releases).  See
-the flashing instructions under [Build the firmware](#build-the-firmware) to
-write a `.ppf` image to the Play.
+> **Hardware compatibility:** First-gen **Polyend Play** only (NXP MK66F18 ARM Cortex-M4F @ 180 MHz — **not** Polyend Play+).
+
+Prebuilt firmware images (`moth-v*_p0_0xb1000.ppf`), the 1-page Quick-Start PDF,
+the offline `MANUAL.html`, and `SHA256SUMS.txt` are published on
+[GitHub Releases](https://github.com/cliffordmanasseh/moth/releases).
+
+**Easiest way (Windows / macOS / Linux — no Python, no drivers):**
+
+1. Download the latest `moth-v*_p0_0xb1000.ppf` from [GitHub Releases](https://github.com/cliffordmanasseh/moth/releases/latest).
+2. Open the **[Moth Web Flasher](https://cliffordmanasseh.github.io/moth/)** in Chrome, Edge, or Brave.
+3. Drop the `.ppf` file, put your Play into USB update mode, click **Connect Play**, and click **Flash Firmware**.
+4. Power-cycle your Play to boot Moth.
+
+*(Or flash from the command line with `sdk/tools/play_flash.py` — see [Build the firmware](#build-the-firmware) below.)*
 
 ## Getting the source
 
