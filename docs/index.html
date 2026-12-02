@@ -180,7 +180,7 @@
     <h2><span class="step-num">1</span> Select <code>.ppf</code> firmware</h2>
     <label class="drop" id="drop">
       <input type="file" id="file-in" accept=".ppf">
-      <p><strong>Click to choose</strong> or drop a <code>.ppf</code> file here</p>
+      <p><strong>Click to choose</strong> or drop a Moth or official Play <code>.ppf</code> file here</p>
       <p id="file-name">No file selected</p>
     </label>
     <div class="row" style="margin-top:10px; display:none;" id="file-status-row">
@@ -217,14 +217,13 @@
   const VID = 0x16D0, PID = 0x0EA0;
   const APP_BASE = 0x0, APP_WINDOW = 0xB1000, SECTOR = 0x1000, CHUNK = 32;
   const APP_ID_OFFSET = 0x410;
-  const FLASH_CONFIG = [0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xde,0xf9,0xff,0xff];
 
   const $ = (id) => document.getElementById(id);
   const logEl = $("log"), barEl = $("bar"), progTxt = $("progress-txt");
   const btnConnect = $("btn-connect"), btnFlash = $("btn-flash"), devStatus = $("dev-status");
   const fileStatusRow = $("file-status-row"), fileStatus = $("file-status");
 
-  let imageData = null;
+  let imageRegions = null;
   let device = null;
   let flashing = false;
   let respWaiter = null;
@@ -236,7 +235,7 @@
   }
 
   function updateButtons() {
-    btnFlash.disabled = !(imageData && device && device.opened && !flashing);
+    btnFlash.disabled = !(imageRegions && device && device.opened && !flashing);
     btnConnect.disabled = flashing || !("hid" in navigator);
   }
 
@@ -258,8 +257,7 @@
   }
 
   function parsePpf(text) {
-    const data = new Uint8Array(APP_WINDOW);
-    data.fill(0xFF);
+    const records = [];
     let ext = 0, byteCount = 0;
     const lines = text.split(/\r?\n/);
     for (let ln = 0; ln < lines.length; ln++) {
@@ -279,47 +277,73 @@
       if (sum !== 0) throw new Error(`Line ${ln + 1}: bad checksum`);
       const n = raw[0], addr = (raw[1] << 8) | raw[2], rectype = raw[3];
       if (raw.length !== n + 5) throw new Error(`Line ${ln + 1}: truncated`);
-      if (rectype === 0x00) {
-        for (let i = 0; i < n; i++) {
-          const a = ext + addr + i;
-          if (a < APP_BASE || a >= APP_WINDOW) {
-            throw new Error(`Address 0x${a.toString(16)} outside app window — refusing to touch bootloader`);
-          }
-          data[a] = raw[4 + i];
-          byteCount++;
-        }
+      if (rectype === 0x00 && n > 0) {
+        records.push({ addr: (ext + addr) >>> 0, bytes: raw.subarray(4, 4 + n) });
+        byteCount += n;
       } else if (rectype === 0x01) {
         break;
       } else if (rectype === 0x02) {
-        ext = ((raw[4] << 8) | raw[5]) << 4;
+        ext = (((raw[4] << 8) | raw[5]) << 4) >>> 0;
       } else if (rectype === 0x04) {
         ext = (((raw[4] << 8) | raw[5]) << 16) >>> 0;
       }
     }
     if (byteCount === 0) throw new Error("Empty image");
-    return data;
+
+    records.sort((a, b) => a.addr - b.addr);
+    const groups = [];
+    let cur = null;
+    for (const r of records) {
+      const rStart = r.addr;
+      const rEnd = r.addr + r.bytes.length;
+      if (!cur) {
+        cur = { start: rStart, end: rEnd, list: [r] };
+        groups.push(cur);
+      } else {
+        const curLastSector = ((cur.end - 1) >>> 12);
+        const recFirstSector = (rStart >>> 12);
+        if (recFirstSector <= curLastSector + 1) {
+          if (rEnd > cur.end) cur.end = rEnd;
+          cur.list.push(r);
+        } else {
+          cur = { start: rStart, end: rEnd, list: [r] };
+          groups.push(cur);
+        }
+      }
+    }
+
+    const regions = groups.map((g) => {
+      const base = (g.start & ~(SECTOR - 1)) >>> 0;
+      let end = ((g.end + SECTOR - 1) & ~(SECTOR - 1)) >>> 0;
+      if (groups.length === 1 && base === APP_BASE && end <= APP_WINDOW) {
+        end = APP_WINDOW;
+      }
+      const bytes = new Uint8Array(end - base);
+      bytes.fill(0xFF);
+      for (const r of g.list) {
+        bytes.set(r.bytes, r.addr - base);
+      }
+      return { base, bytes };
+    });
+
+    return { regions, byteCount };
   }
 
-  function validateContract(data) {
+  function detectMothAppId(regions) {
+    if (regions.length !== 1 || regions[0].base !== APP_BASE || regions[0].bytes.length !== APP_WINDOW) {
+      return null;
+    }
+    const data = regions[0].bytes;
     const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const sp = dv.getUint32(0, true);
-    const rv = dv.getUint32(4, true);
-    const spOk = (((sp >= 0x1FFF0000 && sp <= 0x1FFFFFFF) || (sp >= 0x20000000 && sp <= 0x20030000)) && (sp & 7) === 0);
-    const rvTarget = rv & ~1;
-    const rvOk = ((rv & 1) !== 0) && rvTarget >= 0x1D0 && rvTarget < APP_WINDOW;
-    let cfgOk = true;
-    for (let i = 0; i < 16; i++) if (data[0x400 + i] !== FLASH_CONFIG[i]) cfgOk = false;
-    let vecOk = false;
-    for (let i = 0; i < 0x20; i++) if (data[i] !== 0) vecOk = true;
     const storedId = dv.getUint32(APP_ID_OFFSET, true);
+    if (storedId === 0 || storedId === 0xFFFFFFFF) return null;
     const copy = new Uint8Array(data);
     copy.fill(0, APP_ID_OFFSET, APP_ID_OFFSET + 4);
-    const idOk = (storedId !== 0 && storedId !== 0xFFFFFFFF && storedId === crc32(copy));
-    return { ok: data.length === APP_WINDOW && spOk && rvOk && cfgOk && vecOk && idOk, appId: storedId };
+    return (storedId === crc32(copy)) ? storedId : null;
   }
 
   async function handleFile(file) {
-    imageData = null;
+    imageRegions = null;
     updateButtons();
     $("file-name").textContent = file.name;
     fileStatusRow.style.display = "flex";
@@ -331,19 +355,21 @@
       return;
     }
     try {
-      const data = parsePpf(await file.text());
-      const v = validateContract(data);
-      if (!v.ok) {
-        fileStatus.textContent = "Safety check failed — blocked";
-        fileStatus.classList.add("bad");
-        log(`FAIL: ${file.name} failed bootloader contract check.`);
-        return;
+      const { regions, byteCount } = parsePpf(await file.text());
+      imageRegions = regions;
+      const appId = detectMothAppId(regions);
+      const kb = (byteCount / 1024).toFixed(0);
+      const span = regions.map(r => `0x${r.base.toString(16)}..0x${(r.base + r.bytes.length - 1).toString(16)}`).join(", ");
+      if (appId !== null) {
+        const idHex = "0x" + appId.toString(16).padStart(8, "0");
+        fileStatus.textContent = `Moth firmware · app_id ${idHex}`;
+        log(`Loaded ${file.name} (Moth app_id ${idHex}, ${span}).`);
+      } else {
+        const regTxt = regions.length > 1 ? ` · ${regions.length} regions` : "";
+        fileStatus.textContent = `Play firmware · ${kb} KB${regTxt}`;
+        log(`Loaded ${file.name} (${kb} KB, ${span}).`);
       }
-      imageData = data;
-      const idHex = "0x" + v.appId.toString(16).padStart(8, "0");
-      fileStatus.textContent = `Valid image · app_id ${idHex}`;
       fileStatus.classList.add("ok");
-      log(`Loaded ${file.name} (app_id ${idHex}).`);
       updateButtons();
     } catch (err) {
       fileStatus.textContent = err.message;
@@ -442,7 +468,7 @@
   }
 
   btnFlash.addEventListener("click", async () => {
-    if (!imageData || !device || !device.opened || flashing) return;
+    if (!imageRegions || !device || !device.opened || flashing) return;
     flashing = true;
     respQueue.length = 0;
     barEl.classList.remove("done");
@@ -452,47 +478,56 @@
     updateButtons();
 
     try {
-      const eraseLen = (imageData.length + SECTOR - 1) & ~(SECTOR - 1);
-      log("Erasing app window...");
-      let pResp = waitResp(60000, 2);
-      await sendCmd(new Uint8Array([2, 0, 0x00, 0x02, ...u32le(APP_BASE), ...u32le(eraseLen)]));
-      await pResp;
-
-      log("Writing firmware...");
-      progTxt.textContent = "Writing...";
-      pResp = waitResp(5000, 4);
-      await sendCmd(new Uint8Array([4, 1, 0x00, 0x02, ...u32le(APP_BASE), ...u32le(imageData.length)]));
-      await pResp;
-
+      const grandTotal = imageRegions.reduce((acc, r) => acc + r.bytes.length, 0);
       const t0 = performance.now();
       const pkt = new Uint8Array(35);
+      let writtenTotal = 0;
       let sent = 0;
-      const total = imageData.length;
-      for (let off = 0; off < total; off += CHUNK) {
-        const n = Math.min(CHUNK, total - off);
-        pkt.fill(0);
-        pkt[0] = 0;
-        pkt[1] = n & 0xFF;
-        pkt[2] = (n >> 8) & 0xFF;
-        pkt.set(imageData.subarray(off, off + n), 3);
-        await device.sendReport(2, pkt);
-        sent++;
-        if ((sent & 255) === 0 || off + n >= total) {
-          const pct = (100 * (off + n) / total).toFixed(1);
-          const sec = ((performance.now() - t0) / 1000).toFixed(0);
-          barEl.style.width = pct + "%";
-          progTxt.textContent = `${pct}% (${sec}s)`;
+
+      for (let ri = 0; ri < imageRegions.length; ri++) {
+        const { base, bytes } = imageRegions[ri];
+        const eraseLen = (bytes.length + SECTOR - 1) & ~(SECTOR - 1);
+        const tag = imageRegions.length > 1 ? ` [${ri + 1}/${imageRegions.length}]` : "";
+
+        log(`Erasing 0x${base.toString(16)}..0x${(base + eraseLen - 1).toString(16)}${tag}...`);
+        progTxt.textContent = `Erasing${tag}...`;
+        let pResp = waitResp(60000, 2);
+        await sendCmd(new Uint8Array([2, 0, 0x00, 0x02, ...u32le(base), ...u32le(eraseLen)]));
+        await pResp;
+
+        log(`Writing 0x${base.toString(16)} (${bytes.length} bytes)${tag}...`);
+        progTxt.textContent = `Writing${tag}...`;
+        pResp = waitResp(5000, 4);
+        await sendCmd(new Uint8Array([4, 1, 0x00, 0x02, ...u32le(base), ...u32le(bytes.length)]));
+        await pResp;
+
+        for (let off = 0; off < bytes.length; off += CHUNK) {
+          const n = Math.min(CHUNK, bytes.length - off);
+          pkt.fill(0);
+          pkt[0] = 0;
+          pkt[1] = n & 0xFF;
+          pkt[2] = (n >> 8) & 0xFF;
+          pkt.set(bytes.subarray(off, off + n), 3);
+          await device.sendReport(2, pkt);
+          writtenTotal += n;
+          sent++;
+          if ((sent & 255) === 0 || writtenTotal >= grandTotal) {
+            const pct = (100 * writtenTotal / grandTotal).toFixed(1);
+            const sec = ((performance.now() - t0) / 1000).toFixed(0);
+            barEl.style.width = pct + "%";
+            progTxt.textContent = `${pct}% (${sec}s)`;
+          }
         }
+        log(`Verifying${tag}...`);
+        progTxt.textContent = `Verifying${tag}...`;
+        await waitResp(240000, 4);
       }
-      log("Verifying...");
-      progTxt.textContent = "Verifying...";
-      await waitResp(240000, 4);
 
       barEl.style.width = "100%";
       barEl.classList.add("done");
       progTxt.className = "pill ok";
       progTxt.textContent = "Done — power-cycle Play";
-      log("Flash PASS! Power-cycle your Play to boot Moth.");
+      log("Flash PASS! Power-cycle your Play to boot.");
     } catch (err) {
       progTxt.className = "pill bad";
       progTxt.textContent = "Failed";
