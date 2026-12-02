@@ -695,6 +695,56 @@ static void test_gen_to_gen_switch_defaults(void)
     seq_lane_pattern_release(&p->track[0].pattern[0].lanes);
 }
 
+static int count_used_lanes(const proj_pattern_t *pat)
+{
+    int used = 0;
+    for (int l = 0; l < SEQ_LANE_COUNT; l++) {
+        for (int s = 0; s < (int)pat->lanes.steps; s++) {
+            const seq_lane_step_t *c = seq_lane_cell_const(&pat->lanes, l, s);
+            if (c && (c->flags & SEQ_LANE_FLAG_ON)) {
+                used++;
+                break;
+            }
+        }
+    }
+    return used;
+}
+
+static void test_call_cond_canon_voices(void)
+{
+    proj_project_t *p = &g_a;
+    proj_pattern_t *pat;
+
+    /* CALL (source 3): VOICES=2 -> 2 lanes, VOICES=8 -> all 8 lanes. */
+    proj_init(p);
+    pat = &p->track[0].pattern[0];
+    (void)seq_ugen_set_source(p, 0, 0, 3, 1);
+    (void)seq_ugen_set_param_p(p, 0, 0, SEQ_UGEN_P_VOICES + 7, 2.0f);
+    (void)seq_ugen_fill(p, 0, 0);
+    CHECK(count_used_lanes(pat) == 2, "CALL with VOICES=2 uses 2 lanes");
+    (void)seq_ugen_set_param_p(p, 0, 0, SEQ_UGEN_P_VOICES + 7, 8.0f);
+    (void)seq_ugen_fill(p, 0, 0);
+    CHECK(count_used_lanes(pat) == 8, "CALL with VOICES=8 fills all 8 lanes");
+
+    /* CONDUCTOR (source 5): VOICES=8 reaches all 8 lanes at peak energy. */
+    proj_init(p);
+    pat = &p->track[0].pattern[0];
+    (void)seq_ugen_set_source(p, 0, 0, 5, 1);
+    (void)seq_ugen_set_param_p(p, 0, 0, SEQ_UGEN_P_VOICES + 7, 8.0f);
+    (void)seq_ugen_fill(p, 0, 0);
+    CHECK(count_used_lanes(pat) >= 7, "COND with VOICES=8 fills >4 lanes (reaches peak)");
+
+    /* CANON (source 4): VOICES=8 on 16-step pattern fills >4 lanes. */
+    proj_init(p);
+    pat = &p->track[0].pattern[0];
+    (void)seq_ugen_set_source(p, 0, 0, 4, 1);
+    (void)seq_ugen_set_param_p(p, 0, 0, SEQ_UGEN_P_VOICES + 7, 8.0f);
+    (void)seq_ugen_fill(p, 0, 0);
+    CHECK(count_used_lanes(pat) >= 6, "CANON with VOICES=8 fills >4 lanes on 16 steps");
+
+    seq_lane_pattern_release(&pat->lanes);
+}
+
 int main(void)
 {
     memset(&g_a, 0, sizeof g_a);
@@ -715,6 +765,7 @@ int main(void)
     test_velocity_varies();
     test_invariants();
     test_gen_to_gen_switch_defaults();
+    test_call_cond_canon_voices();
 
     printf("unified gen: %d checks, %d failures\n", s_checks, s_fail);
     return s_fail ? 1 : 0;

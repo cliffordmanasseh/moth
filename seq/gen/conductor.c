@@ -71,23 +71,33 @@ static int conductor_fill(void *vf)
 
     for (i = 0; i < steps; i++) {
         float e = curvebuf[i];
-        int lane = (int)(e * (float)f->lanes);
+        int active = 1 + (int)(e * (float)(f->lanes - 1) + 0.5f);
         int deg = (int)(e * 10.0f);
         int vel = 60 + (int)(e * 60.0f);
         int accent = 0;
+        int v;
 
-        if (lane >= f->lanes) lane = f->lanes - 1;
-        if (lane < 0) lane = 0;
+        if (active > f->lanes) active = f->lanes;
+        if (active < 1) active = 1;
         accent = (ftrig == 1 && (i % cycle) == cycle - 1) ||
                  (ftrig == 2 && (i % cycle) == cycle / 2) ||
                  (ftrig == 3 && ((i % cycle) == cycle - 1 ||
                                  (i % cycle) == cycle / 2));
         if (accent) {
-            written += u_put_deg(f, lane, i, deg, 124, 50);
+            for (v = 0; v < active; v++) {
+                int av = 124 - v * 6;
+                if (av < 64) av = 64;
+                written += u_put_deg(f, v, i, deg + v * 2, av, 50);
+            }
             continue;
         }
-        if (u_chance(f, (int)(e * 100.0f), SEQ_R_U_GEN, 2048 + i))
-            written += u_put_deg(f, lane, i, deg, vel, 75);
+        if (u_chance(f, (int)(e * 100.0f), SEQ_R_U_GEN, 2048 + i)) {
+            for (v = 0; v < active; v++) {
+                int vv = vel - v * 5;
+                if (vv < 48) vv = 48;
+                written += u_put_deg(f, v, i, deg + v * 2, vv, 75);
+            }
+        }
     }
     if (written == 0 && steps > 0) {
         written += u_put_deg(f, 0, 0, 0, 100, 75);

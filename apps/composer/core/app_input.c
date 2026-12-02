@@ -1217,20 +1217,14 @@ UI_SIZE void pad_event(const hal_event *ev)
         int rc;
 
         if (!pat) return;
-        g_u1.held_main_pads[row][col] = (uint8_t)(down ? 1 : 0);
-        step_lane_enter(g_track, pat);
-        if (gen_board_active(g_track)) {
-            if (!down) return;
-            rc = gen_board_pad(g_track, row, abs_step, pat, is_sample,
-                               u1_step_undo, NULL);
-            ui_snprintf(g_status, sizeof g_status, "%s V%d S%02d",
-                        rc == 1 ? "LOCKED" : "FREE", row + 1, abs_step + 1);
-            u2_request_pat_sync(g_track);
-            gen_board_prepare(g_track, pat, is_sample);
-            step_lane_publish(&g_u1, g_track, -1);
-            g_ui_sent_sig = 0;
+        if (gen_board_carousel_open() || gen_board_active(g_track)) {
+            /* Generator modes and the SOURCE carousel are read-only on the
+             * step pads: switch to STEP source to manually edit the grid. */
+            if (!down) g_u1.held_main_pads[row][col] = 0;
             return;
         }
+        g_u1.held_main_pads[row][col] = (uint8_t)(down ? 1 : 0);
+        step_lane_enter(g_track, pat);
         rc = step_lane_pad(&g_u2_step_gesture, g_track, pat, row, abs_step,
                            down != 0, hal_millis(), g_shift, is_sample,
                            u1_step_undo, NULL);
