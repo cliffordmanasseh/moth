@@ -56,7 +56,7 @@ LP_LD_APP := -T$(ROOT)/apps/composer/app.ld
 
 ENGINE_ENGINE_SRC := $(wildcard $(ROOT)/engine/engines/*.c)
 
-APP_SRC := $(ROOT)/apps/composer/core/main.c $(ROOT)/apps/composer/core/control_pendsv.c $(ROOT)/apps/composer/core/boot_order.c $(ROOT)/apps/composer/core/app_fx.c $(ROOT)/apps/composer/core/app_samples.c $(ROOT)/apps/composer/core/app_sd.c $(ROOT)/apps/composer/core/sd_retry.c $(ROOT)/apps/composer/core/app_leds.c $(ROOT)/apps/composer/core/app_screen.c $(ROOT)/apps/composer/core/app_knobs.c $(ROOT)/apps/composer/core/app_input.c $(ROOT)/apps/composer/core/usb_syslog.c $(ROOT)/apps/composer/control/mapping.c $(ROOT)/apps/composer/control/presets.c $(ROOT)/apps/composer/core/midi_io.c $(ROOT)/apps/composer/core/boot_splash.c $(ROOT)/apps/composer/core/encoder_path.c $(ROOT)/rt/fastmath.c $(ROOT)/rt/metro_sched.c \
+APP_SRC := $(ROOT)/apps/composer/core/main.c $(ROOT)/apps/composer/core/control_pendsv.c $(ROOT)/apps/composer/core/boot_order.c $(ROOT)/apps/composer/core/app_fx.c $(ROOT)/apps/composer/core/app_samples.c $(ROOT)/apps/composer/core/app_sd.c $(ROOT)/apps/composer/core/sd_retry.c $(ROOT)/apps/composer/core/app_leds.c $(ROOT)/apps/composer/core/app_screen.c $(ROOT)/apps/composer/core/app_knobs.c $(ROOT)/apps/composer/core/app_input.c $(ROOT)/apps/composer/core/usb_syslog.c $(ROOT)/apps/composer/core/fw_update.c $(ROOT)/apps/composer/control/mapping.c $(ROOT)/apps/composer/control/presets.c $(ROOT)/apps/composer/core/midi_io.c $(ROOT)/apps/composer/core/boot_splash.c $(ROOT)/apps/composer/core/encoder_path.c $(ROOT)/rt/fastmath.c $(ROOT)/rt/metro_sched.c \
            $(ROOT)/apps/composer/control/session_view.c $(ROOT)/apps/composer/pages/ui_session.c \
            $(ROOT)/apps/composer/pages/ui_mod.c \
            $(ROOT)/apps/composer/control/mod_view.c \
@@ -115,7 +115,7 @@ APP_OBJ := $(patsubst $(ROOT)/%.c,$(LPB)/composer/%.o,$(APP_SRC))
 COMPOSER_OBJ := $(filter $(LPB)/composer/apps/composer/%,$(APP_OBJ))
 composer_obj = $(foreach o,$(COMPOSER_OBJ),$(if $(filter $(1),$(notdir $(o))),$(o)))
 COLD_APP := $(call composer_obj,presets.o midi_io.o encoder_path.o frame_nav.o \
-                                fm_random.o wt_random.o)
+                                fm_random.o wt_random.o fw_update.o)
 COLD_MODEL := $(LPB)/composer/model/project.o \
             $(LPB)/composer/model/gen_unified.o \
             $(LPB)/composer/model/model.o \

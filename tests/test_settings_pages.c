@@ -249,7 +249,7 @@ static int dl_has_text_below(const ui_dl_t *dl, const char *s, int y)
  * board is only as long as the page's row table. */
 static void test_rows_and_units(proj_project_t *p, play_t *pl)
 {
-    static const int rows[PG_COUNT] = { 2, 5, 5, 2, 4 };
+    static const int rows[PG_COUNT] = { 2, 5, 5, 2, 5 };
     static const char *const must[PG_COUNT] = {
         "OFF", "120.0 bpm", "60%", "100%", "PUSH ENC"
     };
@@ -554,7 +554,9 @@ static void test_system(proj_project_t *p, play_t *pl)
     CHECK(strcmp(slots[2].value, "ON") == 0, "autosave starts ON");
     CHECK(strcmp(slots[3].value, "PUSH ENC") == 0,
           "FACTORY RESET follows autosave and starts unarmed");
-    CHECK(!slots[4].mapped && slots[4].field == -1,
+    CHECK(strcmp(slots[4].value, "SD .PPF") == 0,
+          "FW UPD sits on dial 4");
+    CHECK(!slots[5].mapped && slots[5].field == -1,
           "the information rows are not dials");
 
     /* The information is drawn as text below the one-row control board. */
@@ -575,7 +577,7 @@ static void test_system(proj_project_t *p, play_t *pl)
               dl_has_text_below(&dl, "512/2048K", 110),
               "SAMPLE MEM is drawn as text below the board");
         CHECK(dl_has_text_below(&dl, "VERSION", 110) &&
-              dl_has_text_below(&dl, "0.3.7 BBEEF", 110),
+              dl_has_text_below(&dl, "0.3.8 BBEEF", 110),
               "VERSION is drawn as text below the board");
         CHECK(dl_has_text_below(&dl, "LOOP MAX", 110) &&
               dl_has_text_below(&dl, "0 MS", 110),

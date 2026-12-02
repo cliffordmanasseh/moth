@@ -7,6 +7,8 @@
 #include "usb_syslog.h"
 #include "step_lane.h"
 #include "ui_mod.h"
+#include "fw_update.h"
+#include "boot_splash.h"
 
 UI_SIZE u4_overlay_t u4_active_overlay(void)
 {
@@ -823,6 +825,97 @@ static const char *u4_settings_loop_op(void *user)
     return g_loop_max_op;
 }
 
+UI_SIZE static void u4_fw_progress(int pct, void *user)
+{
+    const char *sub = (const char *)user;
+    char lbl[32];
+
+    if (!display_ready()) return;
+    ui_snprintf(lbl, sizeof lbl, "READING PPF  %d%%", pct);
+    ui_dl_init(&g_ui_dl);
+    boot_splash_draw(&g_ui_dl, ui_theme_bigtype(), pct, lbl, sub ? sub : "");
+    ui_backend_hal_render(&g_ui_dl);
+}
+
+UI_SIZE static int u4_settings_fw_scan(void *user, char names[][24],
+                                       char paths[][32], int cap,
+                                       const char **dir_out)
+{
+    fw_file_entry_t entries[FW_MAX_FILES];
+    int lim = cap < FW_MAX_FILES ? cap : FW_MAX_FILES;
+    int n, i;
+
+    (void)user;
+    n = fw_update_scan(entries, lim, dir_out);
+    if (n <= 0) return n;
+    for (i = 0; i < n; i++) {
+        uint32_t kb = (entries[i].size + 512u) / 1024u;
+        if (kb >= 1024u) {
+            uint32_t mb10 = (kb * 10u + 512u) / 1024u;
+            ui_snprintf(names[i], 24u, "%s %u.%uM",
+                        entries[i].name, (unsigned)(mb10 / 10u),
+                        (unsigned)(mb10 % 10u));
+        } else {
+            ui_snprintf(names[i], 24u, "%s %uK",
+                        entries[i].name, (unsigned)kb);
+        }
+        ui_snprintf(paths[i], 32u, "%s", entries[i].path);
+    }
+    return n;
+}
+
+UI_SIZE static int u4_settings_fw_stage(void *user, const char *path,
+                                        char *summary, size_t sum_cap,
+                                        char *err_out, size_t err_cap)
+{
+    fw_image_info_t info;
+    fw_err_t err;
+
+    (void)user;
+    err = fw_update_stage_file(path, &info, u4_fw_progress, (void *)path);
+    g_ui_sent_sig = 0;
+    if (err != FW_OK) {
+        if (err_out && err_cap > 0u)
+            ui_snprintf(err_out, err_cap, "ERR: %s", fw_err_str(err));
+        return -1;
+    }
+    if (summary && sum_cap > 0u) {
+        uint32_t kb = (info.mk66_bytes + 512u) / 1024u;
+        if (info.kind == FW_KIND_MOTH) {
+            ui_snprintf(summary, sum_cap, "MOTH  ID %08X  %u KB",
+                        (unsigned)info.app_id, (unsigned)kb);
+        } else {
+            ui_snprintf(summary, sum_cap, "OFFICIAL PLAY  %u KB",
+                        (unsigned)kb);
+        }
+    }
+    return 0;
+}
+
+UI_SIZE static int u4_settings_fw_flash(void *user)
+{
+    (void)user;
+    if (g_playing) {
+        (void)seq_cmd_push(CMD_SEQ_STOP, 0, 0, 0, 0.0f);
+        g_playing = 0;
+        g_u1.playing = 0;
+    }
+    hal_leds_clear();
+    hal_leds_show();
+    if (display_ready()) {
+        ui_dl_init(&g_ui_dl);
+        boot_splash_draw(&g_ui_dl, ui_theme_bigtype(), 100,
+                         "FLASHING FIRMWARE", "DO NOT POWER OFF");
+        ui_backend_hal_render(&g_ui_dl);
+        {
+            uint32_t t0 = hal_millis();
+            while ((uint32_t)(hal_millis() - t0) < 40u) { }
+        }
+    }
+    g_ui_sent_sig = 0;
+    return fw_update_flash_staged();
+}
+
 const ui_settings_sys_ops_t s_u4_settings_sys_ops = {
     .apply_prefs = u4_settings_apply_prefs,
     .set_scale = u4_settings_set_scale,
@@ -831,7 +924,10 @@ const ui_settings_sys_ops_t s_u4_settings_sys_ops = {
     .build_id = u4_settings_build_id,
     .loop_max_ms = u4_settings_loop_max_ms,
     .loop_op = u4_settings_loop_op,
-    .factory_reset = u4_settings_factory_reset
+    .factory_reset = u4_settings_factory_reset,
+    .fw_scan = u4_settings_fw_scan,
+    .fw_stage = u4_settings_fw_stage,
+    .fw_flash = u4_settings_fw_flash
 };
 
 /* libplay v0.3.2 owns the TCA8418 INT and bounds hal_keypad_poll() to

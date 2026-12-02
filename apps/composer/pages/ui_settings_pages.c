@@ -73,13 +73,14 @@ static const set_row_t s_display_rows[] = {
     { "LED",     "LED BRT",    UI_SET_LED_BRT,    SET_RANGE }
 };
 
-/* The SYSTEM board keeps only the four controls.  The read-only values are
+/* The SYSTEM board keeps the five controls on row 1.  The read-only values are
  * drawn as a text block in the space the other two board rows would use. */
 static const set_row_t s_system_rows[] = {
-    { "DEF ROOT", "DEF ROOT",  UI_SET_DEF_ROOT,      SET_CHOICE },
-    { "DEF SCL",  "DEF SCALE", UI_SET_DEF_SCALE,     SET_CHOICE },
-    { "AUTOSAVE", "AUTOSAVE",  UI_SET_AUTOSAVE,      SET_BOOL },
-    { "RESET",    "FACTORY RESET", UI_SET_FACTORY_RESET, SET_ACTION }
+    { "DEF ROOT", "DEF ROOT",        UI_SET_DEF_ROOT,      SET_CHOICE },
+    { "DEF SCL",  "DEF SCALE",       UI_SET_DEF_SCALE,     SET_CHOICE },
+    { "AUTOSAVE", "AUTOSAVE",        UI_SET_AUTOSAVE,      SET_BOOL },
+    { "RESET",    "FACTORY RESET",   UI_SET_FACTORY_RESET, SET_ACTION },
+    { "FW UPD",   "FIRMWARE UPDATE", UI_SET_FW_UPDATE,     SET_ACTION }
 };
 
 static const set_row_t s_system_info[] = {
@@ -94,8 +95,17 @@ static const set_page_t s_pages[SET_PAGE_COUNT] = {
     { "SYNC",   "CLOCK SOURCE",    s_sync_rows,    5u },
     { "RECORD", "CLICK \xc2\xb7 QUANT", s_rec_rows, 5u },
     { "DISPLAY", "SCREEN \xc2\xb7 LEDS", s_display_rows, 2u },
-    { "SYSTEM", "SETUP \xc2\xb7 INFO", s_system_rows, 4u }
+    { "SYSTEM", "SETUP \xc2\xb7 INFO", s_system_rows, 5u }
 };
+
+enum {
+    FW_UI_OFF = 0,
+    FW_UI_PICK,
+    FW_UI_CONFIRM,
+    FW_UI_MSG
+};
+
+#define FW_UI_MAX_FILES 16
 
 typedef struct {
     uint8_t choice_open;
@@ -104,6 +114,14 @@ typedef struct {
     uint8_t reset_confirm;
     uint8_t reset_page;
     int16_t choice_pending;
+    uint8_t fw_state;
+    uint8_t fw_count;
+    int16_t fw_sel;
+    const char *fw_dir;
+    char fw_names[FW_UI_MAX_FILES][24];
+    char fw_paths[FW_UI_MAX_FILES][32];
+    char fw_summary[48];
+    char fw_msg[48];
     char name[24];
     const char *labels[48];
 } set_state_t;
@@ -365,6 +383,8 @@ static __attribute__((noinline)) void row_value(const ui_ctx_t *c,
         ui_snprintf(out, cap, "%s",
                     (s.reset_confirm && s.reset_page == SET_PAGE_SYSTEM)
                         ? "CONFIRM?" : "PUSH ENC");
+    } else if (id == UI_SET_FW_UPDATE) {
+        ui_snprintf(out, cap, "SD .PPF");
     }
 }
 
@@ -560,6 +580,7 @@ static void page_enter(ui_ctx_t *c, int page)
     (void)page;
     s.choice_open = 0u;
     s.reset_confirm = 0u;
+    s.fw_state = FW_UI_OFF;
     if (!c) return;
     c->page = 0;
     c->hl = 0;
@@ -570,6 +591,47 @@ static int page_highlight(const set_page_t *pg, int hl)
     return ui_mode_clamp(hl, 0, (int)pg->count - 1);
 }
 
+static void fw_open_picker(void)
+{
+    int n;
+
+    s.fw_dir = "/FIRMWARE";
+    n = ui_settings_fw_scan(s.fw_names, s.fw_paths, FW_UI_MAX_FILES, &s.fw_dir);
+    if (n < 0) {
+        ui_snprintf(s.fw_msg, sizeof s.fw_msg, "SD CARD NOT READY");
+        s.fw_state = FW_UI_MSG;
+    } else if (n == 0) {
+        ui_snprintf(s.fw_msg, sizeof s.fw_msg, "NO .PPF IN / OR /FIRMWARE");
+        s.fw_state = FW_UI_MSG;
+    } else {
+        s.fw_count = (uint8_t)n;
+        s.fw_sel = 0;
+        s.fw_state = FW_UI_PICK;
+    }
+}
+
+static void fw_draw_card(ui_ctx_t *c, const char *title,
+                         const char *line1, const char *line2,
+                         const char *line3, const char *hint)
+{
+    const ui_theme_t *t = ui_mode_theme_bt(c);
+    char hdr[48];
+    if (!c || !c->dl || !t) return;
+    ui_frame_begin(c->dl, t);
+    ui_snprintf(hdr, sizeof hdr, "FIRMWARE // %s", title ? title : "");
+    gfx_text(c->dl, UI_MODE_X, 14, UI_FONT_BT_9, t->grey, hdr, UI_ROLE_GREY);
+    ui_mode_rule(c->dl, t, 34);
+    if (line1 && line1[0])
+        gfx_text(c->dl, UI_MODE_X, 56, UI_FONT_BT_18, t->ink, line1, UI_ROLE_INK);
+    if (line2 && line2[0])
+        gfx_text(c->dl, UI_MODE_X, 92, UI_FONT_BT_11, t->ink, line2, UI_ROLE_INK);
+    if (line3 && line3[0])
+        gfx_text(c->dl, UI_MODE_X, 124, UI_FONT_BT_9, t->red, line3, UI_ROLE_NOW);
+    ui_mode_rule(c->dl, t, 206);
+    if (hint && hint[0])
+        ui_mode_hint(c->dl, t, 218, hint);
+}
+
 static void page_button(ui_ctx_t *c, int page, int btn, bool down)
 {
     const set_page_t *pg;
@@ -577,6 +639,47 @@ static void page_button(ui_ctx_t *c, int page, int btn, bool down)
 
     if (!c || !down) return;
     page = page_clamp(page);
+    if (page == SET_PAGE_SYSTEM && s.fw_state != FW_UI_OFF) {
+        if (s.fw_state == FW_UI_MSG) {
+            if (btn == UI_BTN_ENC || btn == UI_BTN_FILL) s.fw_state = FW_UI_OFF;
+            return;
+        }
+        if (s.fw_state == FW_UI_PICK) {
+            if (btn == UI_BTN_A || btn == UI_BTN_PAGE_UP) {
+                s.fw_sel = (int16_t)ui_mode_clamp((int)s.fw_sel - 1, 0,
+                                                  (int)s.fw_count - 1);
+            } else if (btn == UI_BTN_B || btn == UI_BTN_PAGE_DOWN) {
+                s.fw_sel = (int16_t)ui_mode_clamp((int)s.fw_sel + 1, 0,
+                                                  (int)s.fw_count - 1);
+            } else if (btn == UI_BTN_ENC) {
+                int idx = ui_mode_clamp((int)s.fw_sel, 0, (int)s.fw_count - 1);
+                if (ui_settings_fw_stage(s.fw_paths[idx],
+                                         s.fw_summary, sizeof s.fw_summary,
+                                         s.fw_msg, sizeof s.fw_msg) == 0) {
+                    s.fw_state = FW_UI_CONFIRM;
+                } else {
+                    s.fw_state = FW_UI_MSG;
+                }
+            } else if (btn == UI_BTN_FILL) {
+                s.fw_state = FW_UI_OFF;
+            }
+            return;
+        }
+        if (s.fw_state == FW_UI_CONFIRM) {
+            if (btn == UI_BTN_ENC) {
+                if (ui_settings_fw_flash() == 0) {
+                    ui_snprintf(s.fw_msg, sizeof s.fw_msg, "SIM: FLASH OK");
+                    s.fw_state = FW_UI_MSG;
+                } else {
+                    ui_snprintf(s.fw_msg, sizeof s.fw_msg, "FLASH FAILED");
+                    s.fw_state = FW_UI_MSG;
+                }
+            } else if (btn == UI_BTN_FILL) {
+                s.fw_state = FW_UI_OFF;
+            }
+            return;
+        }
+    }
     pg = &s_pages[page];
     c->hl = page_highlight(pg, c->hl);
     row = &pg->rows[c->hl];
@@ -620,6 +723,11 @@ static void page_button(ui_ctx_t *c, int page, int btn, bool down)
             }
             break;
         }
+        if (row->id == UI_SET_FW_UPDATE) {
+            s.reset_confirm = 0u;
+            fw_open_picker();
+            break;
+        }
         s.reset_confirm = 0u;
         if (row->kind == SET_BOOL) {
             row_step(c, row, bool_get(c, row->id) ? -1 : 1, 0);
@@ -649,6 +757,13 @@ static void page_encoder(ui_ctx_t *c, int page, int delta)
 
     if (!c || delta == 0) return;
     page = page_clamp(page);
+    if (page == SET_PAGE_SYSTEM && s.fw_state != FW_UI_OFF) {
+        if (s.fw_state == FW_UI_PICK && s.fw_count > 0u) {
+            s.fw_sel = (int16_t)ui_mode_clamp((int)s.fw_sel + delta, 0,
+                                              (int)s.fw_count - 1);
+        }
+        return;
+    }
     pg = &s_pages[page];
     c->hl = page_highlight(pg, c->hl);
     if (s.choice_open) {
@@ -670,6 +785,26 @@ static void page_draw(ui_ctx_t *c, int page)
 
     if (!c || !c->dl) return;
     page = page_clamp(page);
+    if (page == SET_PAGE_SYSTEM && s.fw_state != FW_UI_OFF) {
+        if (s.fw_state == FW_UI_PICK) {
+            char title[32];
+            for (int i = 0; i < (int)s.fw_count; i++) s.labels[i] = s.fw_names[i];
+            ui_snprintf(title, sizeof title, "FIRMWARE (%s)",
+                        s.fw_dir ? s.fw_dir : "/");
+            ui_mode_choice(c->dl, ui_mode_theme_bt(c), title,
+                           s.labels, (int)s.fw_count, (int)s.fw_sel);
+        } else if (s.fw_state == FW_UI_CONFIRM) {
+            int idx = ui_mode_clamp((int)s.fw_sel, 0, (int)s.fw_count - 1);
+            fw_draw_card(c, "READY TO FLASH",
+                         s.fw_names[idx], s.fw_summary,
+                         "DO NOT POWER OFF WHILE FLASHING",
+                         "PUSH ENC TO FLASH  \xc2\xb7  FILL CANCEL");
+        } else {
+            fw_draw_card(c, "STATUS", s.fw_msg, NULL, NULL,
+                         "PUSH ENC OR FILL TO CLOSE");
+        }
+        return;
+    }
     pg = &s_pages[page];
     c->hl = page_highlight(pg, c->hl);
     if (s.choice_open && s.choice_page == page) {

@@ -234,3 +234,24 @@ void ui_settings_factory_reset(ui_ctx_t *c)
     ui_settings_notify_prefs();
     if (s_st.sys.factory_reset) s_st.sys.factory_reset(s_st.sys_user);
 }
+
+int ui_settings_fw_scan(char names[][24], char paths[][32], int cap,
+                        const char **dir_out)
+{
+    if (!s_st.sys.fw_scan) return -1;
+    return s_st.sys.fw_scan(s_st.sys_user, names, paths, cap, dir_out);
+}
+
+int ui_settings_fw_stage(const char *path, char *summary, size_t sum_cap,
+                         char *err_out, size_t err_cap)
+{
+    if (!s_st.sys.fw_stage) return -1;
+    return s_st.sys.fw_stage(s_st.sys_user, path, summary, sum_cap,
+                             err_out, err_cap);
+}
+
+int ui_settings_fw_flash(void)
+{
+    if (!s_st.sys.fw_flash) return -1;
+    return s_st.sys.fw_flash(s_st.sys_user);
+}

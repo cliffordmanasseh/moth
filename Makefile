@@ -169,6 +169,10 @@ $(B)/test_settings_pages: tests/test_settings_pages.c apps/composer/pages/ui_set
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) -I. $(COMPOSER_INC) -Isdk/libplay/include $(filter %.c,$^) -lm -o $@
 
+$(B)/test_fw_update: tests/fw_update_test.c apps/composer/core/fw_update.c apps/composer/core/fw_update.h
+	@mkdir -p $(B)
+	$(HOSTCC) $(HOST_CFLAGS) -DFW_UPDATE_PURE_ONLY -I. $(filter %.c,$^) -o $@
+
 # The six right-hand buttons through the real frame dispatcher (button_event
 # in app_input.c).  The app's board globals are supplied by the test.
 $(B)/test_buttons: tests/test_buttons.c apps/composer/core/app_input.c \
@@ -580,7 +584,7 @@ $(B)/test_dsp_lut: tests/test_dsp_lut.c engine/dsp_lut.c engine/dsp_lut.h engine
 dead-ui:
 	bash tests/check_dead_ui.sh
 
-test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/test_mod_audio $(B)/test_mod $(B)/test_buttons $(B)/test_randomize  $(B)/test_b7 $(B)/test_autom_dests $(B)/test_boot_splash $(B)/test_combined_stress $(B)/test_composer $(B)/test_cue $(B)/test_cpu_guard $(B)/test_dsp_lut $(B)/test_encoder_path $(B)/test_engine $(B)/test_sound_ref $(B)/test_env_curve $(B)/test_filter $(B)/test_font_cover $(B)/test_font_packed $(B)/test_fx_liquid $(B)/test_fx_shatter $(B)/test_invariants $(B)/test_knob_dispatch $(B)/test_knob_maps $(B)/test_load_order $(B)/test_soak_stage $(B)/test_main_sched $(B)/test_metro_sched $(B)/test_metronome $(B)/test_midi_io $(B)/test_model $(B)/test_page_nav $(B)/test_page_nav_real $(B)/test_project $(B)/test_rt $(B)/test_block_prep $(B)/test_session $(B)/test_fx_tail $(B)/test_sample_edit $(B)/test_sample_lib $(B)/test_seq $(B)/test_session_audio $(B)/test_stepseq $(B)/test_boot_order $(B)/test_sd_retry $(B)/test_ui_ab $(B)/test_ui_popup $(B)/test_ui_autom $(B)/test_ui_fmt $(B)/test_ui_fxpage $(B)/test_fx_sink $(B)/test_ui_mode $(B)/test_ui_project $(B)/test_ui_session $(B)/test_ui_rec $(B)/test_settings_pages $(B)/test_ui_sound $(B)/test_ui_step $(B)/test_ui_textentry $(B)/test_ux_cols $(B)/test_voice_lfo $(B)/test_watchdog layering $(B)/test_sample_pages $(B)/test_ui_step_lane $(B)/test_gen_ui $(B)/test_gen_unified $(B)/test_lane_audio $(B)/test_fx_inserts $(B)/test_rack $(B)/test_reverb_play
+test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/test_mod_audio $(B)/test_mod $(B)/test_buttons $(B)/test_randomize  $(B)/test_b7 $(B)/test_autom_dests $(B)/test_boot_splash $(B)/test_combined_stress $(B)/test_composer $(B)/test_cue $(B)/test_cpu_guard $(B)/test_dsp_lut $(B)/test_encoder_path $(B)/test_engine $(B)/test_sound_ref $(B)/test_env_curve $(B)/test_filter $(B)/test_font_cover $(B)/test_font_packed $(B)/test_fx_liquid $(B)/test_fx_shatter $(B)/test_invariants $(B)/test_knob_dispatch $(B)/test_knob_maps $(B)/test_load_order $(B)/test_soak_stage $(B)/test_main_sched $(B)/test_metro_sched $(B)/test_metronome $(B)/test_midi_io $(B)/test_model $(B)/test_page_nav $(B)/test_page_nav_real $(B)/test_project $(B)/test_rt $(B)/test_block_prep $(B)/test_session $(B)/test_fx_tail $(B)/test_sample_edit $(B)/test_sample_lib $(B)/test_seq $(B)/test_session_audio $(B)/test_stepseq $(B)/test_boot_order $(B)/test_sd_retry $(B)/test_ui_ab $(B)/test_ui_popup $(B)/test_ui_autom $(B)/test_ui_fmt $(B)/test_ui_fxpage $(B)/test_fx_sink $(B)/test_ui_mode $(B)/test_ui_project $(B)/test_ui_session $(B)/test_ui_rec $(B)/test_settings_pages $(B)/test_fw_update $(B)/test_ui_sound $(B)/test_ui_step $(B)/test_ui_textentry $(B)/test_ux_cols $(B)/test_voice_lfo $(B)/test_watchdog layering $(B)/test_sample_pages $(B)/test_ui_step_lane $(B)/test_gen_ui $(B)/test_gen_unified $(B)/test_lane_audio $(B)/test_fx_inserts $(B)/test_rack $(B)/test_reverb_play
 	./$(B)/test_reverb_play
 	./$(B)/test_font_cover
 	./$(B)/test_font_packed
@@ -646,6 +650,7 @@ test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/t
 	./$(B)/test_boot_splash
 	./$(B)/test_ui_textentry
 	./$(B)/test_settings_pages
+	./$(B)/test_fw_update
 	./$(B)/test_knob_maps
 	./$(B)/test_knob_dispatch
 	./$(B)/test_ui_mode

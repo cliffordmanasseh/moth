@@ -50,6 +50,7 @@ enum {
     UI_SET_VERSION,
     UI_SET_LOOP_MAX,
     UI_SET_FACTORY_RESET,
+    UI_SET_FW_UPDATE,
 
     UI_SET_TRACK_OUT,             /* selected track (c->track) */
     UI_SET_TRACK_IN,
@@ -65,6 +66,12 @@ typedef struct {
     uint32_t (*loop_max_ms)(void *user);
     const char *(*loop_op)(void *user);
     void (*factory_reset)(void *user);
+    int  (*fw_scan)(void *user, char names[][24], char paths[][32],
+                    int cap, const char **dir_out);
+    int  (*fw_stage)(void *user, const char *path,
+                     char *summary, size_t sum_cap,
+                     char *err_out, size_t err_cap);
+    int  (*fw_flash)(void *user);
 } ui_settings_sys_ops_t;
 
 /* The app installs this to push the new tempo into the sequencer.  Optional:
@@ -87,6 +94,11 @@ uint32_t ui_settings_build_id(void);
 uint32_t ui_settings_loop_max_ms(void);
 const char *ui_settings_loop_op(void);
 void ui_settings_factory_reset(ui_ctx_t *c);
+int  ui_settings_fw_scan(char names[][24], char paths[][32], int cap,
+                         const char **dir_out);
+int  ui_settings_fw_stage(const char *path, char *summary, size_t sum_cap,
+                          char *err_out, size_t err_cap);
+int  ui_settings_fw_flash(void);
 
 /* Persisted UI prefs + pad velocity curve mapping. */
 int ui_settings_screen_brt(void);
