@@ -513,11 +513,64 @@ static int test_stolen_lane_note_released(void)
     return fails;
 }
 
+/* Step 0 must fire on PLAY even when the track was already bound (e.g. after
+ * idle ticks while stopped or a STOP -> PLAY restart). */
+static int test_restart_fires_step_zero(void)
+{
+    proj_project_t *p = proj_get();
+    proj_pattern_t *pat;
+    uint32_t hash = 0;
+    float peak = 0.0f;
+
+    setup(p);
+    pat = &p->track[0].pattern[0];
+    pat->lanes.steps = 16;
+    pat->lanes.zoom = SEQ_LANE_ZOOM_16;
+    pat->used = 1;
+    /* Only step 0 is ON. */
+    lane_cell(pat, 0, 0, 60, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
+
+    /* Simulate stopped idle block binding the track before PLAY. */
+    step_play_run(&s_play, &s_la, p, 0, 0);
+
+    /* First PLAY (pre-bound). */
+    seq_locate(&s_la.seq, 0u);
+    seq_start(&s_la.seq);
+    step_play_stop(&s_play, &s_la, 0);
+    (void)seq_la_reset(&s_la, 0);
+    step_play_start(&s_play, &s_la, p, seq_la_audio_block_now(&s_la));
+    render(40, &hash, &peak); /* ~29 ms: before step 1 at 125 ms */
+    if (s_ons != 1 || !(peak > 1.0e-3f)) {
+        printf("lane-audio: FAIL pre-bound PLAY missed step 0 (ons=%d peak=%.4f)\n",
+               s_ons, (double)peak);
+        return 1;
+    }
+
+    /* STOP -> PLAY restart must also fire step 0. */
+    seq_stop(&s_la.seq);
+    seq_locate(&s_la.seq, 0u);
+    step_play_stop(&s_play, &s_la, 0);
+    seq_la_audio_block(&s_la, 0);
+    seq_start(&s_la.seq);
+    (void)seq_la_reset(&s_la, 0);
+    step_play_start(&s_play, &s_la, p, seq_la_audio_block_now(&s_la));
+    s_ons = 0;
+    peak = 0.0f;
+    render(40, &hash, &peak);
+    if (s_ons != 1 || !(peak > 1.0e-3f)) {
+        printf("lane-audio: FAIL STOP->PLAY missed step 0 (ons=%d peak=%.4f)\n",
+               s_ons, (double)peak);
+        return 1;
+    }
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
 
     fails += test_stolen_lane_note_released();
+    fails += test_restart_fires_step_zero();
 
     fails += test_lane_only();
     fails += test_generator();

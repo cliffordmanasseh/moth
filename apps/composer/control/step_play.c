@@ -162,6 +162,14 @@ void step_play_start(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
         sp->has_lane[t] = (uint8_t)lanes_have_on(active_lanes(proj, t));
         sp->check[t] = 0;
         bind_track(sp, la, proj, t, tick, 1);
+        /* bind_track() returns early when already bound to the active pattern
+         * (e.g. after boot idle scan or STOP -> PLAY); start the lane clock
+         * here at tick 0 so step 0 is never skipped. */
+        if (!sp->running[t] && sp->has_lane[t] &&
+            !la->seq.track[t].cfg.mute) {
+            seq_stepseq_start(&sp->ss[t], tick, lane_emit, sp);
+            sp->running[t] = 1;
+        }
         sp->last_tick[t] = tick;
     }
 }
