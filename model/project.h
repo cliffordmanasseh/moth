@@ -274,6 +274,7 @@ int proj_lane_thin(proj_lane_t *lane, float tolerance);
  * simply not written (host model tests stay independent). */
 struct ses_s;
 void proj_set_session(struct ses_s *s);
+struct ses_s *proj_get_session(void);
 
 /* Optional preset-bank and MIDI-settings I/O.  The model does not know
  * the UI bank or the MIDI module; main installs these callbacks.  When they

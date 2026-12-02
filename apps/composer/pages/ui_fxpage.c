@@ -1095,10 +1095,10 @@ static void step_param(ui_ctx_t *c, int knob, int delta, int shift)
                     snapped = 1;
                 }
             } else {
-                nv = *v + (float)delta * (span * (shift ? 0.001f : 0.01f));
+                nv = *v + (float)delta * (span * ((shift || (c && c->fine)) ? 0.001f : 0.01f));
             }
         } else {
-            nv = *v + (float)delta * (span * (shift ? 0.001f : 0.01f));
+            nv = *v + (float)delta * (span * ((shift || (c && c->fine)) ? 0.001f : 0.01f));
         }
         /* FX boards move 1 % of the range per detent, so the shared
          * ui_knob_step_to_default() fine-turn threshold (2.5/256) would call

@@ -577,7 +577,7 @@ static void test_system(proj_project_t *p, play_t *pl)
               dl_has_text_below(&dl, "512/2048K", 110),
               "SAMPLE MEM is drawn as text below the board");
         CHECK(dl_has_text_below(&dl, "VERSION", 110) &&
-              dl_has_text_below(&dl, "0.3.8 BBEEF", 110),
+              dl_has_text_below(&dl, "0.3.9 BBEEF", 110),
               "VERSION is drawn as text below the board");
         CHECK(dl_has_text_below(&dl, "LOOP MAX", 110) &&
               dl_has_text_below(&dl, "0 MS", 110),

@@ -145,7 +145,9 @@ static void filter_step(ui_ctx_t *c, int id, int delta_steps, int shift)
 
         v += (float)(sign * n * steps);
     } else {
-        float d = (float)delta_steps * (shift ? 0.1f : (1.0f / 256.0f));
+        float d = (c && c->fine)
+                ? (float)delta_steps * (1.0f / 1024.0f)
+                : (float)delta_steps * (shift ? 0.1f : (1.0f / 256.0f));
 
         v = ui_knob_step_to_default(v, m->min, m->max, m->def, d);
     }

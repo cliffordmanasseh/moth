@@ -480,11 +480,120 @@ float ui_sound_quantise(ui_ctx_t *c, int id, const param_desc_t *d, float v)
     return v;
 }
 
+/* Musical harmonic ratio grid for FM operators (0.25 .. 16.0):
+ * quarter-steps up to 2.0, half-steps up to 8.0, integers up to 16.0. */
+static const float k_fm_ratios[] = {
+    0.25f, 0.50f, 0.75f, 1.00f, 1.25f, 1.50f, 1.75f, 2.00f,
+    2.50f, 3.00f, 3.50f, 4.00f, 4.50f, 5.00f, 5.50f, 6.00f,
+    6.50f, 7.00f, 7.50f, 8.00f, 9.00f, 10.0f, 11.0f, 12.0f,
+    13.0f, 14.0f, 15.0f, 16.0f
+};
+#define FM_RATIO_COUNT ((int)(sizeof k_fm_ratios / sizeof k_fm_ratios[0]))
+
+static int is_fm_ratio_param(const param_desc_t *d)
+{
+    return d && d->unit && strcmp(d->unit, "x") == 0 &&
+           d->min >= 0.24f && d->min <= 0.26f &&
+           d->max >= 15.9f && d->max <= 16.1f;
+}
+
+static int is_semitone_param(const param_desc_t *d)
+{
+    return d && d->unit &&
+           (strcmp(d->unit, "st") == 0 || strcmp(d->unit, "semitone") == 0);
+}
+
+static float step_fm_ratio(float v, int delta, int coarse, int fine)
+{
+    if (fine) {
+        int dv = ui_sound_clamp_int(delta, -32, 32);
+        float nv = v + (float)dv * 0.01f;
+
+        nv = (float)(int)(nv * 100.0f + (nv >= 0.0f ? 0.5f : -0.5f)) * 0.01f;
+        if (nv < 0.25f) nv = 0.25f;
+        if (nv > 16.0f) nv = 16.0f;
+        return nv;
+    }
+    if (coarse) {
+        static const float k_int_ratios[] = {
+            0.25f, 0.50f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f,
+            9.0f, 10.0f, 11.0f, 12.0f, 13.0f, 14.0f, 15.0f, 16.0f
+        };
+        int n = (int)(sizeof k_int_ratios / sizeof k_int_ratios[0]);
+        int dv = ui_sound_clamp_int(delta, -8, 8);
+        int idx;
+
+        if (dv > 0) {
+            idx = n - 1;
+            for (int i = 0; i < n; i++) {
+                if (k_int_ratios[i] > v + 0.005f) { idx = i + dv - 1; break; }
+            }
+        } else {
+            idx = 0;
+            for (int i = n - 1; i >= 0; i--) {
+                if (k_int_ratios[i] < v - 0.005f) { idx = i + dv + 1; break; }
+            }
+        }
+        return k_int_ratios[ui_sound_clamp_int(idx, 0, n - 1)];
+    }
+    {
+        int dv = ui_sound_clamp_int(delta, -8, 8);
+        int idx;
+
+        if (dv > 0) {
+            idx = FM_RATIO_COUNT - 1;
+            for (int i = 0; i < FM_RATIO_COUNT; i++) {
+                if (k_fm_ratios[i] > v + 0.005f) { idx = i + dv - 1; break; }
+            }
+        } else {
+            idx = 0;
+            for (int i = FM_RATIO_COUNT - 1; i >= 0; i--) {
+                if (k_fm_ratios[i] < v - 0.005f) { idx = i + dv + 1; break; }
+            }
+        }
+        return k_fm_ratios[ui_sound_clamp_int(idx, 0, FM_RATIO_COUNT - 1)];
+    }
+}
+
+static float step_semitone(float v, const param_desc_t *d,
+                           int delta, int coarse, int fine)
+{
+    float nv;
+
+    if (fine) {
+        int dv = ui_sound_clamp_int(delta, -32, 32);
+
+        nv = v + (float)dv * 0.1f;
+        nv = (float)(int)(nv * 10.0f + (nv >= 0.0f ? 0.5f : -0.5f)) * 0.1f;
+    } else if (coarse) {
+        int dv = ui_sound_clamp_int(delta, -8, 8);
+        int cur = (int)(v + (v >= 0.0f ? 0.5f : -0.5f));
+
+        nv = (float)(cur + dv * 12);
+    } else {
+        int dv = ui_sound_clamp_int(delta, -8, 8);
+
+        if (dv > 0) {
+            int base = (int)v;
+            if ((float)base > v + 0.005f) base--;
+            nv = (float)(base + dv);
+        } else {
+            int base = (int)v;
+            if ((float)base < v - 0.005f) base++;
+            nv = (float)(base + dv);
+        }
+    }
+    if (nv < d->min) nv = d->min;
+    if (nv > d->max) nv = d->max;
+    return nv;
+}
+
 void ui_sound_step_value(ui_ctx_t *c, int id, int delta, int coarse)
 {
     param_desc_t d;
     float v;
     float old;
+    int fine = c ? (c->fine != 0) : 0;
 
     if (ui_sound_desc_for(c, id, &d) != 0) return;
     v = ui_sound_value(c, id);
@@ -496,19 +605,20 @@ void ui_sound_step_value(ui_ctx_t *c, int id, int delta, int coarse)
         int n = coarse ? ui_shift_step_count(steps) : 1;
 
         v = v + (float)(ui_sound_clamp_int(delta, -8, 8) * n);
+    } else if (is_fm_ratio_param(&d)) {
+        v = step_fm_ratio(v, delta, coarse, fine);
+    } else if (is_semitone_param(&d)) {
+        v = step_semitone(v, &d, delta, coarse, fine);
     } else {
-        /* Continuous: one detent is 1/256 of the declared range and Shift is
-         * exactly 10% of it.  The dial's
-         * 0-100 is the same (v - min) / (max - min) position (ui_knob_norm_
-         * range), so the arc, the takeover bar and the pickup percentage
-         * move with the knob on every parameter, not only on the linear
-         * ones. */
+        /* Continuous: one detent is 1/256 of the declared range, Shift is
+         * 10%, and encoder fine-tune is 1/1024 (4x finer). */
         int dv = ui_sound_clamp_int(delta, -32, 32);
+        float dnorm = fine ? (float)dv * (1.0f / 1024.0f)
+                           : (coarse ? ui_shift_step_frac(dv)
+                                     : (float)dv * (1.0f / 256.0f));
 
         if (!(d.max > d.min)) return;
-        v = ui_knob_step_to_default(v, d.min, d.max, d.def,
-                                 coarse ? ui_shift_step_frac(dv)
-                                        : (float)dv * (1.0f / 256.0f));
+        v = ui_knob_step_to_default(v, d.min, d.max, d.def, dnorm);
     }
     /* The exact default is kept as it is, never rounded off it. */
     ui_sound_param_changed(c, id, v == d.def ? v
@@ -562,8 +672,9 @@ void ui_sound_env_field_step(ui_ctx_t *c, int target, int field,
      * step from the floor, so the first detent is a real step. */
     v = ui_knob_step_to_default(old < lo ? lo : (old > hi ? hi : old),
                                 lo, hi, env_field_default(field, lo),
-                                coarse ? ui_shift_step_frac(dv)
-                                       : (float)dv * (1.0f / 256.0f));
+                                (c && c->fine) ? (float)dv * (1.0f / 1024.0f)
+                                               : (coarse ? ui_shift_step_frac(dv)
+                                                         : (float)dv * (1.0f / 256.0f)));
     ui_sound_env_ext_set(c, target, field, v);
     /* The extension is packed (2 ms, int8 offsets): a detent that rounded
      * back to the stored byte steps on until the value moves. */

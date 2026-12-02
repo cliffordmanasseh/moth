@@ -6,6 +6,7 @@
 #include "rt/cmd.h"
 #include "model/autom.h"
 #include "model/boundary.h"
+#include "model/session.h"
 #include "engine/engine.h"
 #include "engine/dsp_filter.h"
 #include "fx/fx.h"
@@ -606,6 +607,8 @@ typedef struct {
     uint32_t group_id;
     uint32_t stamp_ms;
     char label[24];
+    uint8_t extra_pages;
+    int16_t extra_idx[SEQ_LANE_MAX_PAGES - 1];
     u3_data_t d;
 } composer_undo_slot_t;
 
@@ -623,8 +626,12 @@ typedef struct {
 #define U3_PROJ_SDRAM
 #endif
 
+#define U3_UNDO_EXTRA_PAGES 64
+
 static composer_undo_ring_t g_u3_undo U3_PROJ_SDRAM;
 static u3_data_t s_u3_swap_tmp U3_PROJ_SDRAM;
+static seq_lane_page_t s_u3_pages[U3_UNDO_EXTRA_PAGES] U3_PROJ_SDRAM;
+static uint8_t s_u3_page_used[U3_UNDO_EXTRA_PAGES];
 static struct engine *s_u3_engine;
 static composer_undo_fx_get_fn s_u3_fx_get;
 static composer_undo_fx_set_fn s_u3_fx_set;
@@ -682,6 +689,85 @@ static void u3_copy_label(char *dst, size_t cap, const char *src)
     dst[i] = '\0';
 }
 
+static int u3_page_alloc(void)
+{
+    for (int i = 0; i < U3_UNDO_EXTRA_PAGES; i++) {
+        if (!s_u3_page_used[i]) {
+            s_u3_page_used[i] = 1u;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void u3_slot_free_pages(composer_undo_slot_t *slot)
+{
+    if (!slot) return;
+    for (int i = 0; i < (int)slot->extra_pages && i < SEQ_LANE_MAX_PAGES - 1; i++) {
+        int idx = (int)slot->extra_idx[i];
+        if (idx >= 0 && idx < U3_UNDO_EXTRA_PAGES)
+            s_u3_page_used[idx] = 0u;
+        slot->extra_idx[i] = -1;
+    }
+    slot->extra_pages = 0u;
+}
+
+static void u3_drop_redo_pages(void)
+{
+    for (int i = 0; i < (int)g_u3_undo.redo_len; i++) {
+        int ri = ((int)g_u3_undo.ring_start + (int)g_u3_undo.undo_len + i) &
+                 (COMPOSER_UNDO_CAP - 1);
+        u3_slot_free_pages(&g_u3_undo.slots[ri]);
+    }
+    g_u3_undo.redo_len = 0u;
+}
+
+static void u3_capture_pat_cells(const proj_pattern_t *src,
+                                 proj_pattern_t *dst,
+                                 int16_t extra_idx[SEQ_LANE_MAX_PAGES - 1],
+                                 uint8_t *extra_pages)
+{
+    int steps = (int)src->lanes.steps;
+    int npages;
+
+    if (steps < 1) steps = SEQ_LANE_STEPS;
+    if (steps > SEQ_LANE_MAX_STEPS) steps = SEQ_LANE_MAX_STEPS;
+    npages = (steps + SEQ_LANE_STEPS - 1) / SEQ_LANE_STEPS;
+
+    *dst = *src;
+    /* Undo snapshots never own seq/lane.c pool grants directly. */
+    dst->lanes.pages = 1u;
+    dst->lanes.page_base = -1;
+    dst->lanes.grant = 0u;
+
+    for (int l = 0; l < SEQ_LANE_COUNT; l++) {
+        for (int s = 0; s < SEQ_LANE_STEPS; s++) {
+            const seq_lane_step_t *c = seq_lane_cell_const(&src->lanes, l, s);
+            if (c) dst->lanes.step[l][s] = *c;
+            else seq_lane_defaults(&dst->lanes.step[l][s]);
+        }
+    }
+
+    *extra_pages = 0u;
+    for (int p = 0; p < SEQ_LANE_MAX_PAGES - 1; p++)
+        extra_idx[p] = -1;
+
+    for (int p = 1; p < npages; p++) {
+        int pi = u3_page_alloc();
+        if (pi < 0) break;
+        extra_idx[p - 1] = (int16_t)pi;
+        *extra_pages = (uint8_t)p;
+        for (int l = 0; l < SEQ_LANE_COUNT; l++) {
+            for (int col = 0; col < SEQ_LANE_STEPS; col++) {
+                const seq_lane_step_t *c =
+                    seq_lane_cell_const(&src->lanes, l, p * SEQ_LANE_STEPS + col);
+                if (c) s_u3_pages[pi].cell[l][col] = *c;
+                else seq_lane_defaults(&s_u3_pages[pi].cell[l][col]);
+            }
+        }
+    }
+}
+
 static composer_undo_slot_t *u3_alloc_slot(void)
 {
     int idx;
@@ -695,6 +781,7 @@ static composer_undo_slot_t *u3_alloc_slot(void)
         g_u3_undo.ring_start = (uint8_t)((g_u3_undo.ring_start + 1u) &
                                          (COMPOSER_UNDO_CAP - 1u));
     }
+    u3_slot_free_pages(&g_u3_undo.slots[idx]);
     return &g_u3_undo.slots[idx];
 }
 
@@ -711,7 +798,7 @@ static int u3_should_coalesce(uint8_t kind, int track, uint32_t group_id)
     composer_undo_slot_t *top;
     int ti = u3_slot_top();
 
-    g_u3_undo.redo_len = 0;
+    u3_drop_redo_pages();
     if (ti < 0) return 0;
     top = &g_u3_undo.slots[ti];
     if (!top->used || top->kind != kind) return 0;
@@ -726,6 +813,7 @@ void composer_undo_init(void)
 {
     memset(&g_u3_undo, 0, sizeof g_u3_undo);
     memset(&s_u3_swap_tmp, 0, sizeof s_u3_swap_tmp);
+    memset(s_u3_page_used, 0, sizeof s_u3_page_used);
 }
 
 void composer_undo_push(int track, int pat_idx, const proj_pattern_t *before,
@@ -749,7 +837,7 @@ void composer_undo_push(int track, int pat_idx, const proj_pattern_t *before,
             }
         }
     }
-    g_u3_undo.redo_len = 0;
+    u3_drop_redo_pages();
     slot = u3_alloc_slot();
     memset(slot, 0, sizeof *slot);
     slot->used = 1u;
@@ -759,7 +847,8 @@ void composer_undo_push(int track, int pat_idx, const proj_pattern_t *before,
     slot->group_id = group_id;
     slot->stamp_ms = u3_now_ms();
     u3_copy_label(slot->label, sizeof slot->label, label);
-    slot->d.pat = *before;
+    u3_capture_pat_cells(before, &slot->d.pat,
+                         slot->extra_idx, &slot->extra_pages);
 }
 
 static void u3_capture_track(u3_track_state_t *st, proj_project_t *proj,
@@ -901,11 +990,86 @@ static void u3_restore_global_state(const u3_global_state_t *g,
 static void u3_swap_slot(composer_undo_slot_t *slot, proj_project_t *proj)
 {
     if (slot->kind == U3_UNDO_PATTERN) {
-        proj_pattern_t *live = &proj->track[slot->track].pattern[slot->pat_idx];
+        ses_t *ses = proj_get_session();
+        int ses_attached = (ses != NULL && ses->live.attached != 0u);
+        int pidx = (int)slot->pat_idx;
+        proj_pattern_t *live;
+        int16_t cur_extra_idx[SEQ_LANE_MAX_PAGES - 1];
+        uint8_t cur_extra_pages = 0u;
+        int cur_steps, want_steps, want_npages;
+        uint8_t live_pages;
+        int16_t live_base;
+        uint16_t live_grant;
 
-        s_u3_swap_tmp.pat = *live;
+        if (ses_attached) {
+            int a = (int)proj->track[slot->track].active;
+            if (a >= 0 && a < PROJ_PATTERNS) pidx = a;
+        }
+        live = &proj->track[slot->track].pattern[pidx];
+        cur_steps = (int)live->lanes.steps;
+        want_steps = (int)slot->d.pat.lanes.steps;
+        if (want_steps < 1) want_steps = SEQ_LANE_STEPS;
+        if (want_steps > SEQ_LANE_MAX_STEPS) want_steps = SEQ_LANE_MAX_STEPS;
+        want_npages = (want_steps + SEQ_LANE_STEPS - 1) / SEQ_LANE_STEPS;
+
+        /* Capture live state (including session clip cells) for redo/swap. */
+        u3_capture_pat_cells(live, &s_u3_swap_tmp.pat,
+                             cur_extra_idx, &cur_extra_pages);
+
+        /* Restore metadata onto live, preserving its seq/lane.c pool grant. */
+        live_pages = live->lanes.pages;
+        live_base = live->lanes.page_base;
+        live_grant = live->lanes.grant;
         *live = slot->d.pat;
+        live->lanes.pages = live_pages;
+        live->lanes.page_base = live_base;
+        live->lanes.grant = live_grant;
+
+        if (ses_attached) {
+            if (want_steps != cur_steps) {
+                proj_autom_rev++;
+                ses_live_sync(ses);
+                {
+                    int a = (int)proj->track[slot->track].active;
+                    if (a >= 0 && a < PROJ_PATTERNS)
+                        live = &proj->track[slot->track].pattern[a];
+                }
+            }
+        } else {
+            (void)seq_lane_pattern_resize(&live->lanes, want_steps);
+        }
+
+        /* Write restored cells through seq_lane_cell() so a live session
+         * mirror updates its underlying clip storage. */
+        for (int l = 0; l < SEQ_LANE_COUNT; l++) {
+            for (int s = 0; s < SEQ_LANE_STEPS; s++) {
+                seq_lane_step_t *dst = seq_lane_cell(&live->lanes, l, s);
+                if (dst) *dst = slot->d.pat.lanes.step[l][s];
+            }
+        }
+        for (int p = 1; p < want_npages; p++) {
+            int pi = (p - 1 < (int)slot->extra_pages)
+                   ? (int)slot->extra_idx[p - 1] : -1;
+            for (int l = 0; l < SEQ_LANE_COUNT; l++) {
+                for (int col = 0; col < SEQ_LANE_STEPS; col++) {
+                    seq_lane_step_t *dst =
+                        seq_lane_cell(&live->lanes, l, p * SEQ_LANE_STEPS + col);
+                    if (!dst) continue;
+                    if (pi >= 0 && pi < U3_UNDO_EXTRA_PAGES)
+                        *dst = s_u3_pages[pi].cell[l][col];
+                    else
+                        seq_lane_defaults(dst);
+                }
+            }
+        }
+
+        u3_slot_free_pages(slot);
         slot->d.pat = s_u3_swap_tmp.pat;
+        slot->extra_pages = cur_extra_pages;
+        for (int p = 0; p < SEQ_LANE_MAX_PAGES - 1; p++)
+            slot->extra_idx[p] = cur_extra_idx[p];
+
+        proj_autom_rev++;
     } else if (slot->kind == U3_UNDO_TRACK) {
         u3_track_state_t cur;
 

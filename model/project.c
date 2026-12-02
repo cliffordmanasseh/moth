@@ -150,6 +150,11 @@ void proj_set_session(struct ses_s *s)
     if (s_session) ses_attach_project(s_session, proj_get());
 }
 
+struct ses_s *proj_get_session(void)
+{
+    return s_session;
+}
+
 volatile uint32_t proj_autom_rev = 1u;
 _Atomic uint32_t proj_autom_busy_mask = 0u;
 
@@ -432,7 +437,7 @@ int proj_pattern_set_length(proj_pattern_t *pat, uint32_t ticks)
 void proj_pattern_clear_steps(proj_pattern_t *pat)
 {
     uint16_t steps;
-    int lane, step, total_steps;
+    int lane, step, total_steps, clear_steps;
 
     if (!pat) return;
     /* The lane grid is content: clear the cells but keep the pattern's page
@@ -443,24 +448,33 @@ void proj_pattern_clear_steps(proj_pattern_t *pat)
     for (lane = 0; lane < SEQ_LANE_COUNT; lane++)
         for (step = 0; step < SEQ_LANE_STEPS; step++)
             seq_lane_defaults(&pat->lanes.step[lane][step]);
+    total_steps = SEQ_LANE_STEPS;
     if (steps > SEQ_LANE_STEPS && steps <= SEQ_LANE_MAX_STEPS) {
         total_steps = seq_lane_pattern_resize(&pat->lanes, (int)steps);
-        for (lane = 0; lane < SEQ_LANE_COUNT; lane++)
-            for (step = SEQ_LANE_STEPS; step < total_steps; step++) {
-                seq_lane_step_t *c = seq_lane_cell(&pat->lanes, lane, step);
-                if (c) seq_lane_defaults(c);
-            }
     } else if (steps >= 1u && steps < SEQ_LANE_STEPS) {
         pat->lanes.steps = steps;
+        total_steps = (int)steps;
     }
+    /* Clear through seq_lane_cell() as well so a live session mirror
+     * clears its underlying clip cells (including page 0, steps 0..15). */
+    clear_steps = (int)steps > total_steps ? (int)steps : total_steps;
+    if (clear_steps < SEQ_LANE_STEPS) clear_steps = SEQ_LANE_STEPS;
+    if (clear_steps > SEQ_LANE_MAX_STEPS) clear_steps = SEQ_LANE_MAX_STEPS;
+    for (lane = 0; lane < SEQ_LANE_COUNT; lane++)
+        for (step = 0; step < clear_steps; step++) {
+            seq_lane_step_t *c = seq_lane_cell(&pat->lanes, lane, step);
+            if (c) seq_lane_defaults(c);
+        }
     proj_autom_rev++;
 }
 
 void proj_pattern_clear(proj_pattern_t *pat)
 {
     int l;
+    uint16_t prev_steps;
 
     if (!pat) return;
+    prev_steps = pat->lanes.steps;
     pat->lane_mask = 0;
     /* The lane grid is content: clear the cells but keep the pattern's
      * playhead mode, zoom and seed (they are page settings, not notes).  A
@@ -469,10 +483,18 @@ void proj_pattern_clear(proj_pattern_t *pat)
     pat->lanes.steps = SEQ_LANE_STEPS;
     {
         int lane, step;
+        int clear_steps = prev_steps > SEQ_LANE_STEPS
+                        ? (int)prev_steps : SEQ_LANE_STEPS;
 
-        for (lane = 0; lane < SEQ_LANE_COUNT; lane++)
+        if (clear_steps > SEQ_LANE_MAX_STEPS) clear_steps = SEQ_LANE_MAX_STEPS;
+        for (lane = 0; lane < SEQ_LANE_COUNT; lane++) {
             for (step = 0; step < SEQ_LANE_STEPS; step++)
                 seq_lane_defaults(&pat->lanes.step[lane][step]);
+            for (step = 0; step < clear_steps; step++) {
+                seq_lane_step_t *c = seq_lane_cell(&pat->lanes, lane, step);
+                if (c) seq_lane_defaults(c);
+            }
+        }
     }
     proj_autom_rev++;
     for (l = 0; l < PROJ_LANES; l++) {

@@ -1808,6 +1808,12 @@ int ui_sound_encoder_takeover_cell(const ui_ctx_t *c, int cell)
     return id <= SND_ENV_TGT && id >= SND_RAND;
 }
 
+int ui_sound_cell_is_choice(const ui_ctx_t *c, int cell)
+{
+    if (!c || cell < 0 || cell >= 15 || c->page <= 0) return 0;
+    return ui_sound_choice_count(c, cell) > 0 ? 1 : 0;
+}
+
 
 int ui_sound_knob(ui_ctx_t *c, int knob, int delta, int shift)
 {
@@ -1929,6 +1935,17 @@ int ui_sound_knob_discrete(const ui_ctx_t *c, int knob)
     if (id < 0) return 0;
     pi = engine_param_info((int)tr->engine, id);
     if (pi && pi->kind == ENGINE_PARAM_DISCRETE) return 1;
+    /* FM ratios (0.25..16x) and semitone tune params ("st") snap to a
+     * rational/musical grid on normal turns, so shape them like stepped
+     * controls instead of accelerating past target values. */
+    if (pi && pi->unit) {
+        if (strcmp(pi->unit, "st") == 0 || strcmp(pi->unit, "semitone") == 0)
+            return 1;
+        if (strcmp(pi->unit, "x") == 0 &&
+            pi->min >= 0.24f && pi->min <= 0.26f &&
+            pi->max >= 15.9f && pi->max <= 16.1f)
+            return 1;
+    }
     /* The drum RANDOMIZER is a seed step, not a pot: one detent is one
      * integer step, never a soft-takeover wait. */
     if (ui_sound_drum_engine(ui_sound_engine_type_of(c)) && id == DRUM_PARAM_RAND) return 1;

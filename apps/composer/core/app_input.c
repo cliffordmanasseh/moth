@@ -19,8 +19,16 @@ UI_SIZE u4_overlay_t u4_active_overlay(void)
     return U4_OV_NONE;
 }
 
+/* Encoder fine-tune state: hold encoder + turn works on any dial board;
+ * quick click on a continuous cell (SOUND / FX level 2) toggles fine latch. */
+static uint8_t s_enc_down;
+static uint8_t s_enc_turned;
+static uint8_t s_enc_deferred;
+static uint8_t s_enc_fine_latch;
+
 UI_SIZE void u4_clear_overlays(void)
 {
+    s_enc_fine_latch = 0;
     g_u1.page = 0;
     g_u1_master_overlay = 0;
     g_u1_project_overlay = 0;
@@ -36,6 +44,40 @@ typedef struct {
 /* STEP pad gesture: tap places/erases, hold (350 ms) selects for Step Lock,
  * a second pad on the same lane paints.  Main context only. */
 static step_lane_gesture_t g_u2_step_gesture;
+
+UI_SIZE static int u1_enc_active_cell(void)
+{
+    if (g_u1_hl_knob >= 0 && g_u1_hl_knob < 15) return g_u1_hl_knob;
+    return g_ui_ctx.hl;
+}
+
+UI_SIZE static int u1_enc_can_fine(void)
+{
+    u4_overlay_t ov = u4_active_overlay();
+
+    if (ov == U4_OV_NONE) {
+        if (g_u1.mode == UI_MODE_SOUND)
+            return ui_sound_encoder_takeover_cell(&g_ui_ctx, u1_enc_active_cell());
+        if (g_u1.mode == UI_MODE_FILTER) return 1;
+        return 0;
+    }
+    if (ov == U4_OV_MASTER) return ui_fxpage_level() == 2;
+    if (ov == U4_OV_MOD) return ui_mod_page() == UI_MOD_PAGE_KNOBS;
+    return 0;
+}
+
+UI_SIZE static int u1_enc_can_latch_fine(void)
+{
+    u4_overlay_t ov = u4_active_overlay();
+
+    if (ov == U4_OV_NONE && g_u1.mode == UI_MODE_SOUND) {
+        int cell = u1_enc_active_cell();
+        return ui_sound_encoder_takeover_cell(&g_ui_ctx, cell) &&
+               !ui_sound_cell_is_choice(&g_ui_ctx, cell);
+    }
+    if (ov == U4_OV_MASTER && ui_fxpage_level() == 2) return 1;
+    return 0;
+}
 
 UI_SIZE static void u1_step_undo(void *user, const proj_pattern_t *pat)
 {
@@ -427,9 +469,13 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             return;
         }
         if (detents != 0) {
-            int steps = detents * (g_shift ? 4 : 1);
+            int fine = (s_enc_down || s_enc_fine_latch) ? 1 : 0;
+            int steps = fine ? detents : (detents * (g_shift ? 4 : 1));
+            if (s_enc_down) s_enc_turned = 1;
             g_u1_knob_caught[s][k] = 1;
+            g_ui_ctx.fine = fine;
             u1_apply_knob_turn(k, s, steps, 1, 0, 0.0f);
+            g_ui_ctx.fine = 0;
             /* The clicky encoder shows the same overlay a printed knob
              * would: Shift on the encoder is coarse, not the Shift layer. */
             if (g_u1.mode == UI_MODE_SOUND &&
@@ -443,8 +489,11 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
 
     if (!is_push && !is_reset && detents != 0 &&
         u4_mode_ops(g_u1.mode, u4_active_overlay(), &mops) && mops.encoder) {
+        if (s_enc_down) s_enc_turned = 1;
         u4_sync_ui_ctx(0);
+        g_ui_ctx.fine = (s_enc_down || s_enc_fine_latch) ? 1 : 0;
         mops.encoder(&g_ui_ctx, detents);
+        g_ui_ctx.fine = 0;
         u4_after_mops();
         /* The MOD board's values live on the dial tiles and in the top
          * popup; arm the same takeover a printed knob would so the encoder
@@ -706,6 +755,7 @@ UI_SIZE void select_track(int track)
     ui_mod_set_track(track);     /* the MOD page follows the selected track */
     g_u1.track_type = track_type();
     g_u1_hl_knob = -1;
+    s_enc_fine_latch = 0;
     g_step_page = 0;
     g_step_held = -1;
     g_u1.step_held_row = -1;
@@ -1348,6 +1398,7 @@ UI_SIZE static void u1_page_move(int dir)
 
     u4_sync_ui_ctx(0);
     if (frame_page_step(fs, &g_ui_ctx, dir)) {
+        s_enc_fine_latch = 0;
         g_u1.page = g_ui_ctx.page;
         if (fs == FRAME_SCREEN_STEP) {
             int lane = -1, step = -1;
@@ -1475,6 +1526,44 @@ UI_SIZE void button_event(const hal_event *ev)
 
     if (ev->id != BTN_SHIFT && g_shift) g_shift_used = 1;
     if (ev->id == BTN_ENC) {
+        if (down) {
+            s_enc_down = 1;
+            s_enc_turned = 0;
+            u4_sync_ui_ctx(0);
+            if (!g_shift && u1_enc_can_fine()) {
+                /* Defer click action until release so hold+scroll fine-tunes
+                 * without triggering a reset or menu first. */
+                s_enc_deferred = 1;
+                return;
+            }
+            s_enc_deferred = 0;
+        } else {
+            int was_turned = s_enc_turned;
+            int was_deferred = s_enc_deferred;
+            s_enc_down = 0;
+            s_enc_turned = 0;
+            s_enc_deferred = 0;
+            if (was_deferred) {
+                if (was_turned) return;
+                u4_sync_ui_ctx(0);
+                if (u1_enc_can_latch_fine()) {
+                    s_enc_fine_latch = (uint8_t)!s_enc_fine_latch;
+                    u3_toast(s_enc_fine_latch ? "FINE ON" : "FINE OFF",
+                             "ENCODER");
+                    ui_snprintf(g_status, sizeof g_status, "%s",
+                                s_enc_fine_latch ? "FINE ON" : "FINE OFF");
+                    g_ui_sent_sig = 0;
+                    return;
+                }
+                if (has_mops && mops.button) {
+                    mops.button(&g_ui_ctx, UI_BTN_ENC, true);
+                    mops.button(&g_ui_ctx, UI_BTN_ENC, false);
+                    u4_after_mops();
+                    g_ui_sent_sig = 0;
+                }
+                return;
+            }
+        }
         if (has_mops && mops.button) {
             u4_sync_ui_ctx(0);
             mops.button(&g_ui_ctx, UI_BTN_ENC, down != 0);
@@ -1631,6 +1720,7 @@ UI_SIZE void button_event(const hal_event *ev)
 
     if (ev->id == 8 || ev->id == 11) {
         int ki = (ev->id == 8) ? 0 : 1;
+        if (down) s_enc_fine_latch = 0;
         g_u1_key_held[ki] = (uint8_t)down;
         /* Keep the key timing fresh for the repeat path. */
         g_u1_key_ms[ki] = hal_millis();

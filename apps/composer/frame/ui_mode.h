@@ -70,6 +70,7 @@ typedef struct {
     int track;              /* selected track 0..15 (side column 16/17) */
     int focus_track;        /* session track pad asked for this track, -1 */
     int shift;              /* Shift currently held */
+    int fine;               /* Fine-tune active (encoder hold+turn or toggle) */
     int playing;            /* frame transport state (play->running wins) */
     int blink;              /* frame blink phase 0/1, for screen cursors */
     int bar;                /* 1-based bar for the header/screen */

@@ -180,11 +180,13 @@ UI_SIZE void ui_randomize_page(ui_ctx_t *c, int mutate)
     if (page == UI_RAND_PAGE_STEP) {
         u2_request_pat_sync(track);
         step_lane_publish(&g_u1, track, -1);
+        led_frame_invalidate();
     } else if (page == UI_RAND_PAGE_AUTOM) {
         proj_pattern_t *pat = u2_active_pattern(track);
 
         if (pat)
             composer_autom_sync_view(&g_u1, pat, g_la.seq.tick);
+        led_frame_invalidate();
     }
     g_proj_dirty = 1;
     g_ui_sent_sig = 0;

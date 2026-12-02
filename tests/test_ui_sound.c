@@ -594,7 +594,8 @@ static void test_board_norm_rule(proj_project_t *p, play_t *pl)
                 if (!pi) continue;
                 if (id == engine_ui_param_id((int)tr->engine, "sample"))
                     continue;              /* the loaded list: sample test */
-                if (pi->kind == ENGINE_PARAM_DISCRETE) {
+                if (pi->kind == ENGINE_PARAM_DISCRETE ||
+                    ui_sound_knob_discrete(&c, k)) {
                     float span = pi->max - pi->min;
                     float vals[5];
 
@@ -1188,7 +1189,8 @@ static void test_board_shift_all(proj_project_t *p, play_t *pl)
                 for (int j = 0; j < (int)vt->param_count; j++)
                     tr->param[vt->param_info[j].id] =
                         (vt->param_info[j].min + vt->param_info[j].max) * 0.5f;
-                if (pi->kind == ENGINE_PARAM_DISCRETE) {
+                if (pi->kind == ENGINE_PARAM_DISCRETE ||
+                    ui_sound_knob_discrete(&c, k)) {
                     float before = tr->param[id];
 
                     CHECK(ui_sound_knob(&c, k, 1, 1) == 1,
@@ -2392,6 +2394,80 @@ static void test_shots(proj_project_t *p, play_t *pl, const char *dir)
     }
 }
 
+static void test_rational_snap_and_fine(proj_project_t *p, play_t *pl)
+{
+    ui_ctx_t c;
+    proj_track_t *tr;
+    int fm = engine_type_find("fm");
+    int wt = engine_type_find("wavetable");
+    int r1 = engine_ui_param_id(fm, "ratio1");
+    int lvl1 = engine_ui_param_id(fm, "level1");
+    int o1t = engine_ui_param_id(wt, "o1_tune");
+
+    /* 1) FM operator ratios snap along the rational harmonic grid. */
+    fresh(&c, p, pl);
+    tr = &p->track[0];
+    tr->engine = (uint8_t)fm;
+    ui_sound_enter(&c);
+    c.page = 1;
+    c.hl = 0; /* RATIO 1 */
+    tr->param[r1] = 1.0f;
+    (void)ui_sound_knob(&c, 0, 1, 0);
+    CHECK(fabsf(tr->param[r1] - 1.25f) < 1e-4f, "FM ratio 1.0 +1 -> 1.25");
+    (void)ui_sound_knob(&c, 0, 3, 0);
+    CHECK(fabsf(tr->param[r1] - 2.0f) < 1e-4f, "FM ratio 1.25 +3 -> 2.00");
+    (void)ui_sound_knob(&c, 0, -4, 0);
+    CHECK(fabsf(tr->param[r1] - 1.0f) < 1e-4f, "FM ratio 2.00 -4 -> 1.00");
+    (void)ui_sound_knob(&c, 0, 1, 1);
+    CHECK(fabsf(tr->param[r1] - 2.0f) < 1e-4f, "FM ratio Shift +1 -> 2.00");
+    (void)ui_sound_knob(&c, 0, 1, 1);
+    CHECK(fabsf(tr->param[r1] - 3.0f) < 1e-4f, "FM ratio Shift +1 -> 3.00");
+
+    /* Fine-tune (c.fine = 1) steps FM ratio by 0.01x, and normal turn snaps back. */
+    tr->param[r1] = 1.40f;
+    c.fine = 1;
+    ui_sound_encoder(&c, 1);
+    CHECK(fabsf(tr->param[r1] - 1.41f) < 1e-4f, "FM ratio fine +1 -> 1.41");
+    c.fine = 0;
+    (void)ui_sound_knob(&c, 0, 1, 0);
+    CHECK(fabsf(tr->param[r1] - 1.50f) < 1e-4f,
+          "FM ratio normal +1 from 1.41 snaps to 1.50");
+    tr->param[r1] = 1.41f;
+    (void)ui_sound_knob(&c, 0, -1, 0);
+    CHECK(fabsf(tr->param[r1] - 1.25f) < 1e-4f,
+          "FM ratio normal -1 from 1.41 snaps to 1.25");
+
+    /* Generic continuous control fine-tune (1/1024 vs 1/256). */
+    tr->param[lvl1] = 0.5f;
+    c.hl = 5; /* LEVEL 1 */
+    c.fine = 1;
+    ui_sound_encoder(&c, 1);
+    c.fine = 0;
+    CHECK(fabsf(tr->param[lvl1] - (0.5f + 1.0f / 1024.0f)) < 1e-4f,
+          "continuous fine-tune moves by 1/1024 of range");
+
+    /* 2) Semitone tune params snap to integer semitones, Shift = octave, fine = 0.1 st. */
+    fresh(&c, p, pl);
+    tr = &p->track[0];
+    tr->engine = (uint8_t)wt;
+    ui_sound_enter(&c);
+    select_param(&c, o1t);
+    tr->param[o1t] = 0.0f;
+    ui_sound_encoder(&c, 1);
+    CHECK(fabsf(tr->param[o1t] - 1.0f) < 1e-4f, "semitone +1 -> +1.00 st");
+    c.shift = 1;
+    ui_sound_encoder(&c, 1);
+    c.shift = 0;
+    CHECK(fabsf(tr->param[o1t] - 13.0f) < 1e-4f, "semitone Shift +1 -> +13.00 st");
+    c.fine = 1;
+    ui_sound_encoder(&c, 3);
+    c.fine = 0;
+    CHECK(fabsf(tr->param[o1t] - 13.3f) < 1e-4f, "semitone fine +3 -> +13.30 st");
+    ui_sound_encoder(&c, -1);
+    CHECK(fabsf(tr->param[o1t] - 13.0f) < 1e-4f,
+          "semitone normal -1 from 13.30 snaps to 13.00 st");
+}
+
 int main(int argc, char **argv)
 {
     proj_project_t *p = proj_get();
@@ -2431,6 +2507,7 @@ int main(int argc, char **argv)
     test_env_detent_moves(p, &pl);
     test_smp_env_target_switch(p, &pl);
     test_drum_pages(p, &pl);
+    test_rational_snap_and_fine(p, &pl);
     test_shots(p, &pl, shots);
     test_drum_shots(p, &pl, shots);
 

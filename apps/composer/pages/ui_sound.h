@@ -140,6 +140,7 @@ int ui_sound_knob(ui_ctx_t *c, int knob, int delta, int shift);
  * knob overlay / strip shows, exactly as a printed knob).  Navigation (the
  * START page, the sample rack row, an open menu) and blank cells answer 0. */
 int ui_sound_encoder_takeover_cell(const ui_ctx_t *c, int cell);
+int ui_sound_cell_is_choice(const ui_ctx_t *c, int cell);
 /* The FM core page: the one board page where every physical knob, K0 and K5
  * included, belongs to the FM engine instead of the frame's VOL/TEMPO.
  * The frame's knob dispatch asks this before routing K0/K5 to the fixed

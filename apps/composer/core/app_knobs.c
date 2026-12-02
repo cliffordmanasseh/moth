@@ -265,9 +265,12 @@ UI_SIZE void u3_apply_undo_redo(int is_redo)
     if (tr >= 0 && tr < 16) {
         /* The lane view is rebuilt from the restored pattern. */
         step_lane_invalidate();
-        if (tr == g_track && g_u1.mode == UI_MODE_STEP)
+        if (tr == g_track && g_u1.mode == UI_MODE_STEP) {
+            step_lane_enter(g_track, u2_active_pattern(g_track));
             step_lane_publish(&g_u1, g_track, -1);
+        }
     }
+    led_frame_invalidate();
     {
         char detail[40];
         ui_snprintf(detail, sizeof detail, "T%02u · %.16s",

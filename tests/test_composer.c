@@ -15,6 +15,8 @@
 #include "model/play.h"
 #include "model/project.h"
 #include "model/autom.h"
+#include "model/session.h"
+#include "gen_board.h"
 #include "fx/fx_params.h"
 
 #include <math.h>
@@ -2341,6 +2343,108 @@ int main(int argc, char **argv)
             check(lc && (lc->flags & SEQ_LANE_FLAG_ON) && lc->note == 60u,
                   "Bug 6: recorded note lands in STEP lane step 3");
         }
+    }
+
+    /* Regression: STEP CLEAR and STEP RANDOMIZE -> UNDO/REDO with live
+     * session clip mirror attached (seq_lane_set_source active). */
+    {
+        static ses_t ses;
+        proj_project_t *p = proj_get();
+        proj_pattern_t *pat;
+        composer_ui_state_t st;
+        int tr = 0;
+        char lbl[24];
+
+        proj_init(p);
+        composer_undo_init();
+        step_lane_init();
+        composer_ui_state_init(&st);
+        ses_init(&ses);
+        proj_set_session(&ses);
+
+        pat = proj_pattern(p, 0, (int)p->track[0].active);
+        step_lane_enter(0, pat);
+
+        /* 1) RANDOMIZE -> UNDO -> REDO from empty live clip. */
+        composer_undo_push(0, (int)p->track[0].active, pat, 101u, "RANDOMIZE");
+        check(gen_board_step_randomize_seeded(0, pat, 0, 0, 12345u,
+                                              NULL, NULL) > 0,
+              "live session: STEP RANDOMIZE places notes");
+        check(proj_pattern_has_lanes(pat) == 1,
+              "live session: randomized pattern has live lane notes");
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1,
+              "live session: UNDO after STEP RANDOMIZE succeeds");
+        check(proj_pattern_has_lanes(pat) == 0,
+              "live session: UNDO after STEP RANDOMIZE removes all random notes");
+        step_lane_invalidate();
+        step_lane_enter(0, proj_pattern(p, 0, (int)p->track[0].active));
+        step_lane_publish(&st, 0, -1);
+        {
+            uint16_t any_mask = 0u;
+            for (int l = 0; l < STEP_LANES; l++) any_mask |= st.step_grid_mask[l];
+            check(any_mask == 0u,
+                  "live session: published step grid is empty after UNDO");
+        }
+        check(composer_redo_apply(p, &tr, lbl, sizeof lbl) == 1,
+              "live session: REDO after UNDO restores random notes");
+        check(proj_pattern_has_lanes(pat) == 1,
+              "live session: random notes are back after REDO");
+
+        /* 2) CLEAR -> UNDO -> REDO on 16-step live clip. */
+        pat = proj_pattern(p, 0, (int)p->track[0].active);
+        composer_undo_push(0, (int)p->track[0].active, pat, 0u, "CLEAR");
+        proj_pattern_clear_steps(pat);
+        check(proj_pattern_has_lanes(pat) == 0,
+              "live session: CLEAR empties all page-0 steps in live clip");
+        step_lane_invalidate();
+        step_lane_enter(0, pat);
+        step_lane_publish(&st, 0, -1);
+        {
+            uint16_t any_mask = 0u;
+            for (int l = 0; l < STEP_LANES; l++) any_mask |= st.step_grid_mask[l];
+            check(any_mask == 0u,
+                  "live session: published step grid is empty after CLEAR");
+        }
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1,
+              "live session: UNDO after CLEAR succeeds");
+        check(proj_pattern_has_lanes(pat) == 1,
+              "live session: UNDO after CLEAR restores cleared steps");
+
+        /* 3) Multi-page (32-step) CLEAR -> UNDO on live clip. */
+        {
+            ses_bank_t *sb = ses_active(&ses);
+            int cidx = ses_clip_index(0, sb->live[0]);
+            seq_lane_step_t *c0, *c1;
+
+            check(ses_clip_resize(sb, cidx, 32, SEQ_LANE_ZOOM_16) == SES_OK,
+                  "live session: resize clip to 32 steps");
+            ses_live_sync(&ses);
+            pat = proj_pattern(p, 0, (int)p->track[0].active);
+            proj_pattern_clear_steps(pat);
+            c0 = seq_lane_cell(&pat->lanes, 0, 3);
+            c1 = seq_lane_cell(&pat->lanes, 1, 20);
+            check(c0 != NULL && c1 != NULL,
+                  "live session: page 0 and page 1 cells resolve");
+            if (c0) { c0->flags = SEQ_LANE_FLAG_ON; c0->note = 48; }
+            if (c1) { c1->flags = SEQ_LANE_FLAG_ON; c1->note = 67; }
+
+            composer_undo_push(0, (int)p->track[0].active, pat, 0u, "CLEAR");
+            proj_pattern_clear_steps(pat);
+            check(proj_pattern_has_lanes(pat) == 0,
+                  "live session: CLEAR empties 32-step live clip");
+            check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1,
+                  "live session: UNDO restores 32-step live clip");
+            pat = proj_pattern(p, 0, (int)p->track[0].active);
+            c0 = seq_lane_cell(&pat->lanes, 0, 3);
+            c1 = seq_lane_cell(&pat->lanes, 1, 20);
+            check(c0 && (c0->flags & SEQ_LANE_FLAG_ON) && c0->note == 48,
+                  "live session: 32-step UNDO restores page 0 step 3");
+            check(c1 && (c1->flags & SEQ_LANE_FLAG_ON) && c1->note == 67,
+                  "live session: 32-step UNDO restores page 1 step 20");
+        }
+
+        proj_set_session(NULL);
+        seq_lane_set_source(NULL, NULL);
     }
 
     printf("%d composer checks, %d failures\n", checks, failures);
