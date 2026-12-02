@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Moth Web Flasher — Polyend Play (1st Gen)</title>
+<title>Moth Web Flasher</title>
 <style>
   :root {
     --paper: #f6f4ef;
@@ -24,53 +24,24 @@
     background: var(--paper);
     color: var(--ink);
     font-family: var(--sans);
-    line-height: 1.5;
+    line-height: 1.45;
   }
-  .wrap {
-    max-width: 820px;
-    margin: 0 auto;
-    padding: 32px 20px 64px;
-  }
+  .wrap { max-width: 680px; margin: 0 auto; padding: 28px 18px 48px; }
   header {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     border-bottom: 3px solid var(--ink);
-    padding-bottom: 16px;
-    margin-bottom: 24px;
+    padding-bottom: 12px;
+    margin-bottom: 18px;
   }
-  .brand {
-    display: flex;
-    align-items: baseline;
-    gap: 14px;
-  }
-  .logo {
-    font-size: 42px;
-    font-weight: 900;
-    letter-spacing: -0.03em;
-    line-height: 1;
-  }
-  .dot {
-    display: inline-block;
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    background: var(--red);
-    margin-left: 3px;
-  }
-  .sub {
-    font-size: 15px;
-    color: var(--grey);
-    font-weight: 600;
-  }
-  .links {
-    display: flex;
-    gap: 14px;
-    font-size: 14px;
-    font-weight: 600;
-  }
+  .brand { display: flex; align-items: baseline; gap: 12px; }
+  .logo { font-size: 36px; font-weight: 900; letter-spacing: -0.03em; line-height: 1; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--red); margin-left: 3px; }
+  .sub { font-size: 14px; color: var(--grey); font-weight: 600; }
+  .links { display: flex; gap: 14px; font-size: 14px; font-weight: 600; }
   .links a { color: var(--ink); text-decoration: none; border-bottom: 1.5px solid var(--faint); }
   .links a:hover { border-color: var(--red); color: var(--red); }
 
@@ -78,231 +49,166 @@
     background: var(--soft-red);
     border: 1.5px solid #f0c2be;
     border-radius: 10px;
-    padding: 14px 16px;
-    margin-bottom: 20px;
-    font-size: 14px;
+    padding: 10px 14px;
+    margin-bottom: 16px;
+    font-size: 13.5px;
   }
-  .banner strong { color: var(--ink); }
 
   .card {
     background: var(--card);
     border: 1.5px solid var(--faint);
     border-radius: 12px;
-    padding: 20px 22px;
-    margin-bottom: 18px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
   }
   .card h2 {
-    margin: 0 0 12px;
-    font-size: 17px;
+    margin: 0 0 10px;
+    font-size: 16px;
     font-weight: 800;
-    letter-spacing: 0.01em;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
   }
   .step-num {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     border-radius: 6px;
     background: var(--ink);
     color: var(--card);
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 800;
   }
 
   .drop {
+    display: block;
+    width: 100%;
     border: 2px dashed var(--faint);
     border-radius: 10px;
-    padding: 24px 16px;
+    padding: 20px 14px;
     text-align: center;
     cursor: pointer;
     transition: border-color 0.15s, background 0.15s;
   }
   .drop:hover, .drop.drag { border-color: var(--ink); background: #faf9f6; }
   .drop input { display: none; }
-  .drop p { margin: 4px 0; color: var(--grey); font-size: 14px; }
+  .drop p { margin: 3px 0; color: var(--grey); font-size: 14px; }
   .drop strong { color: var(--ink); }
 
-  .checks {
-    margin-top: 14px;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-    gap: 8px;
-    font-size: 13px;
-  }
-  .chk {
-    padding: 7px 10px;
-    border-radius: 7px;
-    background: #f5f4f0;
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    font-family: var(--mono);
-  }
-  .chk.ok { background: var(--soft-green); color: var(--green); }
-  .chk.bad { background: var(--soft-red); color: var(--red); }
-
-  .meta {
-    margin-top: 12px;
-    font-family: var(--mono);
-    font-size: 12.5px;
-    color: var(--grey);
-    background: #faf9f6;
-    border: 1px solid var(--faint);
-    border-radius: 8px;
-    padding: 10px 12px;
-    word-break: break-all;
-  }
-
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    margin-top: 12px;
-  }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   button {
     font-family: var(--sans);
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
-    padding: 11px 20px;
-    border-radius: 9px;
+    padding: 10px 18px;
+    border-radius: 8px;
     border: 2px solid var(--ink);
     background: var(--ink);
     color: var(--card);
     cursor: pointer;
   }
-  button.secondary {
-    background: var(--card);
-    color: var(--ink);
-  }
-  button.danger {
-    background: var(--red);
-    border-color: var(--red);
-  }
-  button:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
-  }
+  button.secondary { background: var(--card); color: var(--ink); }
+  button.danger { background: var(--red); border-color: var(--red); }
+  button:disabled { opacity: 0.35; cursor: not-allowed; }
+
   .pill {
     font-family: var(--mono);
-    font-size: 13px;
+    font-size: 12.5px;
     padding: 5px 10px;
     border-radius: 999px;
     background: #efede8;
     color: var(--grey);
   }
-  .pill.connected { background: var(--soft-green); color: var(--green); font-weight: 700; }
+  .pill.ok { background: var(--soft-green); color: var(--green); font-weight: 700; }
+  .pill.bad { background: var(--soft-red); color: var(--red); font-weight: 700; }
 
   .bar-wrap {
     width: 100%;
-    height: 14px;
+    height: 12px;
     background: #ece9e1;
     border-radius: 999px;
     overflow: hidden;
-    margin-top: 14px;
+    margin-top: 12px;
   }
-  .bar {
-    height: 100%;
-    width: 0%;
-    background: var(--red);
-    transition: width 0.1s linear;
-  }
+  .bar { height: 100%; width: 0%; background: var(--red); transition: width 0.1s linear; }
   .bar.done { background: var(--green); }
 
   pre.log {
-    margin: 14px 0 0;
+    margin: 12px 0 0;
     background: #18181a;
     color: #e9e7e2;
     font-family: var(--mono);
-    font-size: 12.5px;
-    padding: 12px 14px;
+    font-size: 12px;
+    padding: 10px 12px;
     border-radius: 8px;
-    max-height: 220px;
+    max-height: 150px;
     overflow-y: auto;
     white-space: pre-wrap;
   }
-  .note { font-size: 13.5px; color: var(--grey); margin: 8px 0 0; }
-  details { margin-top: 10px; font-size: 13.5px; color: var(--grey); }
+  .note { font-size: 13px; color: var(--grey); margin: 0 0 10px; }
+  details { margin-top: 10px; font-size: 12.5px; color: var(--grey); }
   summary { cursor: pointer; font-weight: 700; color: var(--ink); }
-  code { font-family: var(--mono); font-size: 12.5px; background: #efede8; padding: 1px 5px; border-radius: 4px; }
+  code { font-family: var(--mono); font-size: 12px; background: #efede8; padding: 1px 5px; border-radius: 4px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div>
-      <div class="brand">
-        <span class="logo">MOTH<span class="dot"></span></span>
-        <span class="sub">Web Flasher (No Python, No Drivers)</span>
-      </div>
+    <div class="brand">
+      <span class="logo">MOTH<span class="dot"></span></span>
+      <span class="sub">Web Flasher</span>
     </div>
     <nav class="links">
-      <a href="https://github.com/cliffordmanasseh/moth/releases/latest" target="_blank" rel="noopener">Download .ppf</a>
-      <a href="MANUAL.html" target="_blank" rel="noopener">Full Manual</a>
+      <a href="https://github.com/cliffordmanasseh/moth/releases/latest" target="_blank" rel="noopener">Get .ppf</a>
+      <a href="MANUAL.html" target="_blank" rel="noopener">Manual</a>
       <a href="https://github.com/cliffordmanasseh/moth" target="_blank" rel="noopener">GitHub</a>
     </nav>
   </header>
 
   <div class="banner">
-    <strong>First-gen Polyend Play only (NXP MK66F18 @ 180 MHz) — NOT for Polyend Play+.</strong><br>
-    Requires Chrome, Edge, or Brave on Windows, macOS, or Linux (WebHID). Moth only writes the
-    <code>0x0..0xB1000</code> app window — the Play bootloader is never touched, so you can flash official
-    Polyend firmware back at any time. Unofficial community project; install at your own risk.
+    <strong>1st-gen Polyend Play only</strong> (NXP MK66, 180 MHz — not Play+). Use Chrome, Edge, or Brave.
+    Bootloader is never touched; flash official firmware back anytime.
   </div>
 
   <div id="no-hid" class="banner" style="display:none; border-color: var(--red);">
-    <strong>WebHID is not available in this browser or context.</strong>
-    Open this page over <strong>HTTPS</strong> (e.g. <code>https://cliffordmanasseh.github.io/moth/</code>)
-    in <strong>Chrome, Edge, or Brave</strong>. (Safari and Firefox do not support WebHID, and Chrome blocks WebHID on <code>file://</code> URLs.)
+    <strong>WebHID unavailable.</strong> Open this page over HTTPS in Chrome, Edge, or Brave.
   </div>
 
-  <!-- STEP 1 -->
   <section class="card">
-    <h2><span class="step-num">1</span> Select a Moth <code>.ppf</code> firmware file</h2>
-    <p class="note" style="margin-top:0; margin-bottom:12px;">
-      Download the latest <code>moth-v*_p0_0xb1000.ppf</code> from
-      <a href="https://github.com/cliffordmanasseh/moth/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>,
-      then drop it below. Every safety check runs locally in your browser before USB is opened.
-    </p>
+    <h2><span class="step-num">1</span> Select <code>.ppf</code> firmware</h2>
     <label class="drop" id="drop">
       <input type="file" id="file-in" accept=".ppf">
-      <p><strong>Click to choose</strong> or drag &amp; drop a <code>.ppf</code> file here</p>
+      <p><strong>Click to choose</strong> or drop a <code>.ppf</code> file here</p>
       <p id="file-name">No file selected</p>
     </label>
-    <div class="checks" id="checks" style="display:none;"></div>
-    <div class="meta" id="meta" style="display:none;"></div>
+    <div class="row" style="margin-top:10px; display:none;" id="file-status-row">
+      <span class="pill" id="file-status"></span>
+    </div>
   </section>
 
-  <!-- STEP 2 -->
   <section class="card">
-    <h2><span class="step-num">2</span> Connect Play in USB Update Mode</h2>
-    <p class="note" style="margin-top:0;">
-      Connect your Play via USB, put it into <strong>USB update mode</strong> (recessed reset button / bootloader mode — screen stays dark), then click <strong>Connect Play</strong> and select the bootloader device (<code>16D0:0EA0</code>).
-    </p>
+    <h2><span class="step-num">2</span> Connect Play</h2>
+    <p class="note">Put your Play into USB update mode (screen dark), then connect.</p>
     <div class="row">
       <button id="btn-connect" class="secondary">Connect Play</button>
       <span class="pill" id="dev-status">Not connected</span>
     </div>
     <details>
-      <summary>Linux users: hidraw permission rule</summary>
-      <p>If Chrome sees the device but cannot open it on Linux, add a udev rule and replug:</p>
+      <summary>Linux hidraw rule</summary>
       <p><code>echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="16d0", ATTRS{idProduct}=="0ea0", MODE="0666", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-play-hid.rules &amp;&amp; sudo udevadm control --reload-rules</code></p>
     </details>
   </section>
 
-  <!-- STEP 3 -->
   <section class="card">
-    <h2><span class="step-num">3</span> Flash Moth</h2>
+    <h2><span class="step-num">3</span> Flash</h2>
     <div class="row">
       <button id="btn-flash" class="danger" disabled>Flash Firmware</button>
       <span class="pill" id="progress-txt">Idle</span>
     </div>
     <div class="bar-wrap"><div class="bar" id="bar"></div></div>
-    <pre class="log" id="log">Ready. Select a .ppf file and connect your Play in update mode.</pre>
+    <pre class="log" id="log">Ready.</pre>
   </section>
 </div>
 
@@ -316,8 +222,9 @@
   const $ = (id) => document.getElementById(id);
   const logEl = $("log"), barEl = $("bar"), progTxt = $("progress-txt");
   const btnConnect = $("btn-connect"), btnFlash = $("btn-flash"), devStatus = $("dev-status");
+  const fileStatusRow = $("file-status-row"), fileStatus = $("file-status");
 
-  let imageData = null; // Uint8Array(0xB1000) when valid
+  let imageData = null;
   let device = null;
   let flashing = false;
   let respWaiter = null;
@@ -338,7 +245,6 @@
     btnConnect.disabled = true;
   }
 
-  // ---------------- CRC32 (IEEE 802.3, matches zlib.crc32) ----------------
   const CRC_TABLE = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
     let c = i;
@@ -351,22 +257,15 @@
     return (c ^ 0xFFFFFFFF) >>> 0;
   }
 
-  async function sha256Hex(bytes) {
-    if (!crypto.subtle) return "(requires HTTPS)";
-    const buf = await crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
-  }
-
-  // ---------------- Intel HEX / PPF parser + contract checks --------------
   function parsePpf(text) {
     const data = new Uint8Array(APP_WINDOW);
     data.fill(0xFF);
-    let ext = 0, minAddr = Infinity, maxAddr = -1, byteCount = 0;
+    let ext = 0, byteCount = 0;
     const lines = text.split(/\r?\n/);
     for (let ln = 0; ln < lines.length; ln++) {
       const s = lines[ln].trim();
       if (!s) continue;
-      if (s[0] !== ":") throw new Error(`Line ${ln + 1}: not an Intel HEX record`);
+      if (s[0] !== ":") throw new Error(`Line ${ln + 1}: invalid record`);
       const hex = s.slice(1);
       if (hex.length < 10 || hex.length % 2 !== 0) throw new Error(`Line ${ln + 1}: bad length`);
       const raw = new Uint8Array(hex.length / 2);
@@ -379,16 +278,14 @@
       }
       if (sum !== 0) throw new Error(`Line ${ln + 1}: bad checksum`);
       const n = raw[0], addr = (raw[1] << 8) | raw[2], rectype = raw[3];
-      if (raw.length !== n + 5) throw new Error(`Line ${ln + 1}: truncated record`);
+      if (raw.length !== n + 5) throw new Error(`Line ${ln + 1}: truncated`);
       if (rectype === 0x00) {
         for (let i = 0; i < n; i++) {
           const a = ext + addr + i;
           if (a < APP_BASE || a >= APP_WINDOW) {
-            throw new Error(`Address 0x${a.toString(16)} is outside app window 0x0..0x${(APP_WINDOW - 1).toString(16)}; refusing to touch bootloader`);
+            throw new Error(`Address 0x${a.toString(16)} outside app window — refusing to touch bootloader`);
           }
           data[a] = raw[4 + i];
-          if (a < minAddr) minAddr = a;
-          if (a > maxAddr) maxAddr = a;
           byteCount++;
         }
       } else if (rectype === 0x01) {
@@ -399,8 +296,8 @@
         ext = (((raw[4] << 8) | raw[5]) << 16) >>> 0;
       }
     }
-    if (byteCount === 0) throw new Error("Empty PPF image");
-    return { data, minAddr, maxAddr, byteCount };
+    if (byteCount === 0) throw new Error("Empty image");
+    return data;
   }
 
   function validateContract(data) {
@@ -414,61 +311,44 @@
     for (let i = 0; i < 16; i++) if (data[0x400 + i] !== FLASH_CONFIG[i]) cfgOk = false;
     let vecOk = false;
     for (let i = 0; i < 0x20; i++) if (data[i] !== 0) vecOk = true;
-
     const storedId = dv.getUint32(APP_ID_OFFSET, true);
     const copy = new Uint8Array(data);
     copy.fill(0, APP_ID_OFFSET, APP_ID_OFFSET + 4);
-    const calcId = crc32(copy);
-    const idOk = (storedId !== 0 && storedId !== 0xFFFFFFFF && storedId === calcId);
-
-    const checks = [
-      { name: "0xB1000 app window", ok: data.length === APP_WINDOW },
-      { name: "SP in SRAM (8B aligned)", ok: spOk },
-      { name: "Thumb reset vector", ok: rvOk },
-      { name: "FTFE flash-config", ok: cfgOk },
-      { name: "Vector table present", ok: vecOk },
-      { name: "CRC32 app_id match", ok: idOk },
-    ];
-    return { ok: checks.every(c => c.ok), checks, sp, rv, appId: storedId };
+    const idOk = (storedId !== 0 && storedId !== 0xFFFFFFFF && storedId === crc32(copy));
+    return { ok: data.length === APP_WINDOW && spOk && rvOk && cfgOk && vecOk && idOk, appId: storedId };
   }
 
   async function handleFile(file) {
     imageData = null;
     updateButtons();
     $("file-name").textContent = file.name;
-    const checksEl = $("checks"), metaEl = $("meta");
-    checksEl.style.display = "none";
-    metaEl.style.display = "none";
+    fileStatusRow.style.display = "flex";
+    fileStatus.className = "pill";
 
     if (!file.name.toLowerCase().endsWith(".ppf")) {
-      log(`ERROR: ${file.name} is not a .ppf file.`);
+      fileStatus.textContent = "Not a .ppf file";
+      fileStatus.classList.add("bad");
       return;
     }
     try {
-      const text = await file.text();
-      const parsed = parsePpf(text);
-      const v = validateContract(parsed.data);
-      checksEl.innerHTML = v.checks.map(c =>
-        `<div class="chk ${c.ok ? "ok" : "bad"}"><span>${c.name}</span><strong>${c.ok ? "PASS" : "FAIL"}</strong></div>`
-      ).join("");
-      checksEl.style.display = "grid";
-
-      const sha = await sha256Hex(parsed.data);
-      metaEl.textContent =
-        `region: 0x${parsed.minAddr.toString(16)}..0x${parsed.maxAddr.toString(16)} (bootloader untouched)\n` +
-        `SP: 0x${v.sp.toString(16).padStart(8, "0")}  reset: 0x${v.rv.toString(16)}  app_id: 0x${v.appId.toString(16).padStart(8, "0")}\n` +
-        `image sha256: ${sha}`;
-      metaEl.style.display = "block";
-
+      const data = parsePpf(await file.text());
+      const v = validateContract(data);
       if (!v.ok) {
-        log(`FAIL: ${file.name} did not pass safety checks — flashing blocked.`);
+        fileStatus.textContent = "Safety check failed — blocked";
+        fileStatus.classList.add("bad");
+        log(`FAIL: ${file.name} failed bootloader contract check.`);
         return;
       }
-      imageData = parsed.data;
-      log(`Loaded ${file.name} (app_id=0x${v.appId.toString(16).padStart(8, "0")}) — all 6 safety checks passed.`);
+      imageData = data;
+      const idHex = "0x" + v.appId.toString(16).padStart(8, "0");
+      fileStatus.textContent = `Valid image · app_id ${idHex}`;
+      fileStatus.classList.add("ok");
+      log(`Loaded ${file.name} (app_id ${idHex}).`);
       updateButtons();
     } catch (err) {
-      log(`ERROR parsing ${file.name}: ${err.message}`);
+      fileStatus.textContent = err.message;
+      fileStatus.classList.add("bad");
+      log(`ERROR: ${err.message}`);
     }
   }
 
@@ -482,10 +362,9 @@
     if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
   });
 
-  // ---------------- WebHID KBOOT protocol (matches play_flash.py) ---------
   function onInputReport(ev) {
     if (ev.reportId !== 3) return;
-    const dv = ev.data; // 35 bytes (reportId 3 is separated by WebHID)
+    const dv = ev.data;
     if (dv.byteLength < 15) return;
     const plen = dv.getUint16(1, true);
     if (plen < 12 || 3 + plen > dv.byteLength) return;
@@ -506,8 +385,7 @@
   function waitResp(timeoutMs, expectOpcode) {
     const check = (r, resolve, reject) => {
       const ok = (r.magic === 0xA0 && r.status === 0 && r.opcode === expectOpcode);
-      log(`  <- status=${r.status} opcode=${r.opcode} ${ok ? "OK" : "BAD"}`);
-      if (!ok) reject(new Error(`unexpected bootloader response (magic=0x${r.magic.toString(16)} status=${r.status} opcode=${r.opcode})`));
+      if (!ok) reject(new Error(`bootloader error (status=${r.status} opcode=${r.opcode})`));
       else resolve(r);
     };
     if (respQueue.length > 0) {
@@ -516,19 +394,13 @@
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (respWaiter) { respWaiter = null; reject(new Error(`timeout waiting for opcode ${expectOpcode}`)); }
+        if (respWaiter) { respWaiter = null; reject(new Error(`timeout (opcode ${expectOpcode})`)); }
       }, timeoutMs);
-      respWaiter = {
-        resolve: (r) => {
-          clearTimeout(timer);
-          check(r, resolve, reject);
-        }
-      };
+      respWaiter = { resolve: (r) => { clearTimeout(timer); check(r, resolve, reject); } };
     });
   }
 
   async function sendCmd(payload) {
-    // 35 bytes after reportId=1: [0, len_lo, len_hi, ...payload, 0...]
     const buf = new Uint8Array(35);
     buf[0] = 0;
     buf[1] = payload.length & 0xFF;
@@ -548,9 +420,9 @@
       device = devs[0];
       if (!device.opened) await device.open();
       device.addEventListener("inputreport", onInputReport);
-      devStatus.textContent = `Connected: ${device.productName || "Play Bootloader"} (16D0:0EA0)`;
-      devStatus.classList.add("connected");
-      log(`Connected to ${device.productName || "Polyend Play bootloader"} (16D0:0EA0).`);
+      devStatus.textContent = "Connected (16D0:0EA0)";
+      devStatus.className = "pill ok";
+      log("Connected to Play bootloader.");
       updateButtons();
     } catch (err) {
       log(`Connect error: ${err.message}`);
@@ -562,7 +434,7 @@
       if (device && ev.device === device) {
         device = null;
         devStatus.textContent = "Disconnected";
-        devStatus.classList.remove("connected");
+        devStatus.className = "pill";
         log("Device disconnected.");
         updateButtons();
       }
@@ -575,17 +447,18 @@
     respQueue.length = 0;
     barEl.classList.remove("done");
     barEl.style.width = "0%";
+    progTxt.className = "pill";
     progTxt.textContent = "Erasing...";
     updateButtons();
 
     try {
       const eraseLen = (imageData.length + SECTOR - 1) & ~(SECTOR - 1);
-      log(`erase: base=0x0 length=0x${eraseLen.toString(16)}`);
+      log("Erasing app window...");
       let pResp = waitResp(60000, 2);
       await sendCmd(new Uint8Array([2, 0, 0x00, 0x02, ...u32le(APP_BASE), ...u32le(eraseLen)]));
       await pResp;
 
-      log(`init:  start=0x0 size=0x${imageData.length.toString(16)}`);
+      log("Writing firmware...");
       progTxt.textContent = "Writing...";
       pResp = waitResp(5000, 4);
       await sendCmd(new Uint8Array([4, 1, 0x00, 0x02, ...u32le(APP_BASE), ...u32le(imageData.length)]));
@@ -611,19 +484,19 @@
           progTxt.textContent = `${pct}% (${sec}s)`;
         }
       }
-      const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
-      log(`data:  ${sent} reports, ${total} bytes (${elapsed}s)`);
-      log("final: waiting for bootloader verification...");
+      log("Verifying...");
       progTxt.textContent = "Verifying...";
       await waitResp(240000, 4);
 
       barEl.style.width = "100%";
       barEl.classList.add("done");
-      progTxt.textContent = "DONE — Power-cycle Play!";
-      log("flash: PASS! Power-cycle your Play to boot Moth.");
+      progTxt.className = "pill ok";
+      progTxt.textContent = "Done — power-cycle Play";
+      log("Flash PASS! Power-cycle your Play to boot Moth.");
     } catch (err) {
-      progTxt.textContent = "FAILED";
-      log(`FLASH ERROR: ${err.message}`);
+      progTxt.className = "pill bad";
+      progTxt.textContent = "Failed";
+      log(`ERROR: ${err.message}`);
     } finally {
       flashing = false;
       updateButtons();
