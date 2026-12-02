@@ -609,6 +609,12 @@ UI_SIZE void push_param(int track, int id, float value)
     c.a = (uint16_t)id;
     c.value = value;
     if (cmd_push(&g_cmd, &c) != 0) g_drops++;
+    /* Selecting a sample on SOUND / TAPE RACK sets the STEP brush for new
+     * steps without altering already-placed steps on the grid. */
+    if (id == SMP_PARAM_SAMPLE && track >= 0 && track < 16 &&
+        composer_is_sample_track(g_engine.tracks[track].type)) {
+        step_lane_set_sample_brush(track, (int)(value + 0.5f) + 1);
+    }
 }
 
 /* Master FX page edits: CMD_PARAM_SET(domain FX, scope global) -> the

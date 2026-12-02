@@ -593,6 +593,13 @@ int step_lane_set(int track, proj_pattern_t *pat, int param, int value,
     return 1;
 }
 
+void step_lane_set_sample_brush(int track, int slot_1based)
+{
+    step_lane_track_t *t = step_lane_track(track);
+
+    t->brush.v[STEP_PARAM_GLIDE] = (int16_t)clamp_int(slot_1based, 1, 64);
+}
+
 int step_lane_tap(int track, proj_pattern_t *pat, int lane, int step,
                   int is_sample)
 {
@@ -878,12 +885,24 @@ void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
             st->step_playhead_col = (int8_t)cc;
         }
     }
-    for (int lane = 0; lane < STEP_LANES; lane++) {
-        st->step_grid_mask[lane] = (uint16_t)step_lane_lane_cols(track, lane, page);
-        st->step_lock_mask[lane] = 0;
-        for (int col = 0; col < STEP_PAGE_STEPS; col++) {
-            if (step_lane_locked(track, lane, page * STEP_PAGE_STEPS + col))
-                st->step_lock_mask[lane] |= (uint16_t)(1u << col);
+    {
+        int is_sample = (st->track_type == (uint8_t)ENGINE_ID_SAMPLE);
+
+        for (int lane = 0; lane < STEP_LANES; lane++) {
+            st->step_grid_mask[lane] = (uint16_t)step_lane_lane_cols(track, lane, page);
+            st->step_lock_mask[lane] = 0;
+            for (int col = 0; col < STEP_PAGE_STEPS; col++) {
+                int step = page * STEP_PAGE_STEPS + col;
+
+                if (step_lane_locked(track, lane, step))
+                    st->step_lock_mask[lane] |= (uint16_t)(1u << col);
+                if (is_sample && t->cell[lane][step].on) {
+                    st->step_sample_slot[lane][col] = (uint8_t)clamp_int(
+                        t->cell[lane][step].v[STEP_PARAM_GLIDE], 1, 64);
+                } else {
+                    st->step_sample_slot[lane][col] = 0u;
+                }
+            }
         }
     }
 }

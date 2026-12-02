@@ -73,6 +73,7 @@ typedef struct composer_ui_state_s {
     uint16_t step_out_below;        /* col mask: notes below visible rows */
     uint16_t step_grid_mask[8];     /* row 0..7 active note column mask */
     uint16_t step_lock_mask[8];     /* row 0..7 locked/FX note column mask */
+    uint8_t step_sample_slot[8][16]; /* 0 = track colour, 1..64 = sample slot+1 */
     uint8_t step_vel_bars[16];      /* column velocities 0..127 for bars */
     uint8_t step_hl_lock_param;     /* selected engine param idx for lock */
 
