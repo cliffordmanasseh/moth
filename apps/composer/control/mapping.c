@@ -1957,10 +1957,14 @@ static void render_step_leds(const composer_ui_state_t *st,
             } else if (on && play_col) {
                 set_rgb(rgb[r][c], 64, 64, 64);
             } else if (on) {
+                uint8_t sslot = st->step_sample_slot[r][c];
+                const uint8_t *sc = (sslot > 0u)
+                    ? s_track_palette[(sslot - 1u) & 15u]
+                    : tc;
                 if (lock) {
-                    scale_rgb(rgb[r][c], tc, 1, 1);
+                    scale_rgb(rgb[r][c], sc, 1, 1);
                 } else {
-                    scale_rgb(rgb[r][c], tc, 3, 4);
+                    scale_rgb(rgb[r][c], sc, 3, 4);
                 }
             } else if (play_col) {
                 set_rgb(rgb[r][c], 20, 4, 4);

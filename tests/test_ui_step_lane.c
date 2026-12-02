@@ -299,6 +299,33 @@ static void test_sample_track(void)
     step_lane_enter(0, s_pat);
     CHECK(step_lane_at(0, 0, 0, STEP_PARAM_GLIDE) == 2,
           "re-entering the sample pattern restores 1-based slot #02");
+
+    /* Switching the sample brush updates new steps without altering existing ones,
+     * and different sample slots render in distinct pad LED colours. */
+    step_lane_set_sample_brush(0, 3);
+    (void)step_lane_pad(&g, 0, s_pat, 1, 0, 1, 200u, 0, 1, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 1, 0, 0, 250u, 0, 1, test_undo, NULL);
+    CHECK(step_lane_at(0, 0, 0, STEP_PARAM_GLIDE) == 2,
+          "brush change preserves existing step's sample slot #02");
+    CHECK(step_lane_at(0, 1, 0, STEP_PARAM_GLIDE) == 3,
+          "new step stamps the updated sample brush #03");
+    {
+        composer_ui_state_t st;
+        uint8_t rgb[8][20][3];
+
+        memset(&st, 0, sizeof st);
+        st.mode = UI_MODE_STEP;
+        st.track = 0;
+        st.track_type = (uint8_t)ENGINE_ID_SAMPLE;
+        step_lane_publish(&st, 0, -1);
+        CHECK(st.step_sample_slot[0][0] == 2u && st.step_sample_slot[1][0] == 3u,
+              "publish exposes per-step sample slots for LED colouring");
+        composer_render_leds(&st, rgb);
+        CHECK(rgb[0][0][0] != rgb[1][0][0] ||
+              rgb[0][0][1] != rgb[1][0][1] ||
+              rgb[0][0][2] != rgb[1][0][2],
+              "steps with different samples render in different pad colours");
+    }
 }
 
 static void test_pages(void)

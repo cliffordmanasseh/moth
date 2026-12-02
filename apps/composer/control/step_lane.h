@@ -113,6 +113,8 @@ int step_lane_value(int track, int lane, int step, int param);
 int step_lane_at(int track, int lane, int step, int param);
 int step_lane_set(int track, proj_pattern_t *pat, int param, int value,
                   int is_sample);
+/* Update only the track's sample brush (1..64) without altering existing steps. */
+void step_lane_set_sample_brush(int track, int slot_1based);
 /* Tap: place with the brush defaults when empty, erase when present.
  * Returns 1 placed, 2 erased, 0 no-op. */
 int step_lane_tap(int track, proj_pattern_t *pat, int lane, int step,
