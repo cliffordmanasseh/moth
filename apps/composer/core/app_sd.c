@@ -1,0 +1,1316 @@
+/* SD block hooks, mount, project load/save, undo, set load and project IO.
+ *
+ * Moved verbatim out of main.c.
+ */
+#include "composer_internal.h"
+#include "step_lane.h"
+#include "usb_syslog.h"
+#include "sd_retry.h"
+#include "model/session_file.h"
+
+#include "engine/engines/fm.h"
+#include "engine/engines/wavetable.h"
+
+/* ------------------------------------------------------------------ SD ---- */
+
+static int sd_read_raw(uint32_t lba, void *buf)
+{
+    return hal_sd_read_block(lba, buf);
+}
+
+/* Single-sector reads retry, then drop the card to the slow clock for the
+ * session (sd_retry.h).  The FAT layer's bulk path falls back to these on a
+ * failed CMD18, so it inherits the same recovery. */
+static sd_retry_t s_sd_retry = { sd_read_raw, hal_sd_set_clock, 0, 0, 0, 0 };
+
+static int sd_read(void *ctx, uint32_t lba, void *buf)
+{
+    int down = 0;
+    int rc;
+
+    (void)ctx;
+    rc = sd_retry_read(&s_sd_retry, lba, buf, &down);
+    if (down) {
+        char line[40];
+
+        hal_debug_misc[0] = 0u;           /* the card is now at 375 kHz */
+        ui_snprintf(line, sizeof line, "SD SLOW lba=%u", (unsigned)lba);
+        usb_syslog_emit(line);
+    }
+    return rc;
+}
+
+static int sd_read_multi(void *ctx, uint32_t lba, void *buf, uint32_t count)
+{
+    (void)ctx;
+    return hal_sd_read_blocks(lba, buf, count);
+}
+
+static int sd_write(void *ctx, uint32_t lba, const void *buf)
+{
+    (void)ctx;
+    return hal_sd_write_block(lba, buf);
+}
+
+/* Project-load phase marks (SOAK image only): backup, read, apply, FX/finish.
+ * The line is emitted after stage 9; the project-list refresh logs separately
+ * as LDL so a slow scan cannot hide in the total. */
+#if SOAK
+static uint32_t s_load_us[10];
+static uint32_t s_load_bytes;
+#define LOAD_MARK(i) (s_load_us[i] = (uint32_t)hal_micros())
+#else
+#define LOAD_MARK(i) ((void)0)
+#endif
+
+int mount_sd(void)
+{
+    fat32_dev_t dev = { sd_read, sd_write, NULL, NULL, NULL, sd_read_multi };
+    int rc = hal_sd_init();
+    int fast = 0;
+
+    if (rc != 0) {
+        ui_snprintf(g_status, sizeof g_status, "SD INIT %d", rc);
+        return -1;
+    }
+    /* Init runs at 375 kHz (10 ms per 512-byte block).  The card and the
+     * 4-bit bus support 6 MHz, which is what makes a 200 KB project load in
+     * under a second instead of eight.  Mount at the fast clock; if the
+     * card does not take it, fall back before anything is read again. */
+    if (hal_sd_set_clock(1) == 0) fast = 1;
+    rc = fat32_mount(&g_fs, &dev);
+    if (rc != 0 && fast) {
+        fast = 0;
+        (void)hal_sd_set_clock(0);
+        rc = fat32_mount(&g_fs, &dev);
+    }
+    if (rc != 0) {
+        ui_snprintf(g_status, sizeof g_status, "SD MOUNT FAIL");
+        return -1;
+    }
+    hal_debug_misc[0] = (uint32_t)fast;
+    s_sd_retry.fast = fast;
+    /* A power cut between the atomic rename steps can leave the project as
+     * .BAK (target missing) or a stale .TMP; recover before the first load. */
+    if (fat32_recover_atomic(&g_fs, g_proj_path) != 0)
+        ui_snprintf(g_status, sizeof g_status, "SD RECOVER ERR");
+    else
+        ui_snprintf(g_status, sizeof g_status, "SD READY");
+    return 0;
+}
+
+static int seq_wait_ack(uint32_t sent, uint32_t timeout_ms)
+{
+    uint32_t deadline = hal_millis() + timeout_ms;
+    uint32_t spins = 0;
+
+    while ((int32_t)(g_seq_ack - sent) < 0) {
+#ifdef SIM_BUILD
+        control_pendsv();       /* the simulator runs control inline */
+#endif
+        if ((int32_t)(hal_millis() - deadline) >= 0) return -1;
+        if (++spins > 2000000u) return -1;
+    }
+    return 0;
+}
+
+static void pendsv_mask(void)
+{
+#ifndef SIM_BUILD
+    __asm volatile("msr basepri, %0" :: "r"(0xF0u) : "memory");
+    __asm volatile("dsb 0xf" ::: "memory");
+#endif
+}
+
+static void pendsv_unmask(void)
+{
+#ifndef SIM_BUILD
+    uint32_t zero = 0;
+
+    __asm volatile("msr basepri, %0" :: "r"(zero) : "memory");
+    __asm volatile("dsb 0xf" ::: "memory");
+#endif
+}
+
+/* Runtime project I/O: stop the sequencer through the control ring and wait
+ * for the acknowledgment before touching seq_t.  PendSV is then masked at
+ * its own priority; the audio DMA IRQ is higher and keeps running. */
+static int seq_stop_for_io(void)
+{
+    if (seq_cmd_push(CMD_SEQ_STOP, 0, 0, 0, 0.0f) != 0) {
+        ui_snprintf(g_status, sizeof g_status, "SEQ CMD FULL");
+        return -1;
+    }
+    g_playing = 0;
+    if (seq_wait_ack(g_seq_sent, 250) != 0) {
+        ui_snprintf(g_status, sizeof g_status, "SEQ BUSY");
+        return -1;
+    }
+    return 0;
+}
+
+/* Saving/loading stops the sequencer through the ring so the control
+ * context is not writing seq_t while the main context snapshots it.  The
+ * instrument must start playing again afterwards: the old path left it
+ * stopped and F5 looked like a mute button. */
+static void seq_resume(int was_playing)
+{
+    if (!was_playing) return;
+    if (seq_cmd_push(CMD_SEQ_START, 0, 0, 0, 0.0f) == 0)
+        g_playing = 1;
+    else
+        ui_snprintf(g_status, sizeof g_status, "RESUME CMD FULL");
+}
+
+/* The engines' envelope extension tables live in the engines themselves
+ * (ENGINE_MAX_PARAMS has no room for ~90 values), so the project's per-track
+ * blob is filled from them just before a save snapshot and imported back
+ * after a load.  A track on another engine keeps a zero blob. */
+static void sd_export_env_tables(void)
+{
+    proj_project_t *p = proj_get();
+    int t;
+
+    if (!p) return;
+    for (t = 0; t < PROJ_TRACKS; t++) {
+        proj_track_t *tr = &p->track[t];
+
+        memset(tr->env_ext, 0, PROJ_ENV_BYTES);
+        if (tr->engine == (uint8_t)engine_type_find("fm"))
+            (void)fm_env_export(t, tr->env_ext, PROJ_ENV_BYTES);
+        else if (tr->engine == (uint8_t)engine_type_find("wavetable"))
+            (void)wt_env_export(t, tr->env_ext, PROJ_ENV_BYTES);
+        else if (tr->engine == (uint8_t)engine_type_find("sample"))
+            (void)smp_env_export(t, tr->env_ext, PROJ_ENV_BYTES);
+    }
+}
+
+/* The project's send levels onto the live audio state.  fx_setup() (every
+ * runtime load) resets every send to 0, so this runs both when the project is
+ * applied and again after the FX reset: without the second call a loaded
+ * project had a reverb and a delay that received no signal (BUG_HUNT P9). */
+static void apply_project_sends(void)
+{
+    proj_project_t *p = proj_get();
+    int t;
+
+    if (!p) return;
+    for (t = 0; t < PROJ_TRACKS; t++) {
+        const proj_track_t *tr = &p->track[t];
+
+        g_fx.trk_sends[t].send_a = tr->send_a;
+        g_fx.trk_sends[t].send_b = tr->send_b;
+        g_fx.trk_sends[t].send_c = 0.0f;
+        g_fx.trk_sends[t].post_fader = tr->send_post ? 1u : 0u;
+        (void)fx_track_control_set(t, FX_PARAM_TRK_SEND_A, tr->send_a * 100.0f);
+        (void)fx_track_control_set(t, FX_PARAM_TRK_SEND_B, tr->send_b * 100.0f);
+    }
+}
+
+/* Apply a v2 project to the engine/sequencer after load.  The UI owns
+ * editing; this is the runtime sync: tempo/scale, mixer, track sound params,
+ * mute and pattern mode. */
+void project_v2_apply(void)
+{
+    proj_project_t *p = proj_get();
+    int t, i;
+
+    seq_set_tempo(&g_la.seq, p->tempo);
+    seq_scale_init(&g_la.seq.scale, p->scale_root, p->scale_type);
+    for (t = 0; t < PROJ_TRACKS; t++) {
+        proj_track_t *tr = &p->track[t];
+        int n = tr->param_count;
+
+        if (n > PROJ_PARAMS) n = PROJ_PARAMS;
+        for (i = 0; i < n; i++)
+            engine_param(&g_engine, t, i, tr->param[i]);
+        engine_filter_apply(&g_engine, t, p->filter[t].v);
+        /* The track's engine extension blob (the FM or wavetable envelope
+         * table; versioned, clamped by the engine's import).  A missing or
+         * foreign blob lands neutral. */
+        if (tr->engine == (uint8_t)engine_type_find("fm")) {
+            if (fm_env_import(t, tr->env_ext, PROJ_ENV_BYTES) != 0)
+                fm_env_reset(t);
+        } else if (tr->engine == (uint8_t)engine_type_find("wavetable")) {
+            if (wt_env_import(t, tr->env_ext, PROJ_ENV_BYTES) != 0)
+                wt_env_reset(t);
+        } else if (tr->engine == (uint8_t)engine_type_find("sample")) {
+            if (smp_env_import(t, tr->env_ext, PROJ_ENV_BYTES) != 0)
+                smp_env_reset(t);
+        }
+        engine_set_volume(&g_engine, t, tr->level);
+        engine_set_pan(&g_engine, t, tr->pan);
+        /* The MIX fader shadow and its 0..127 LED copy must follow a loaded
+         * project too, or the fader popup/bar would still show the previous
+         * project's level. */
+        {
+            int tv;
+
+            g_u1_trk_base_vol[t] = tr->level;
+            tv = (int)(tr->level / MIX_LEVEL_FULL * 127.0f + 0.5f);
+            if (tv < 0) tv = 0;
+            if (tv > 127) tv = 127;
+            g_u1.track_vol[t] = (uint8_t)tv;
+            if (tr->muted) g_u1.mix_mute_mask |= (uint16_t)(1u << t);
+            else g_u1.mix_mute_mask &= (uint16_t)~(1u << t);
+            if (tr->soloed) g_u1.mix_solo_mask |= (uint16_t)(1u << t);
+            else g_u1.mix_solo_mask &= (uint16_t)~(1u << t);
+        }
+        seq_set_mute(&g_la.seq, t, tr->muted);
+    }
+    apply_project_sends();
+    engine_flush_params(&g_engine);
+    /* The masks now mirror muted/soloed (or a fresh project's zeros); push
+     * them once so a muted or non-soloed track is silent from the first
+     * block and its notes are released normally. */
+    u1_apply_track_audibility();
+    play_set_project(&g_play, p);
+    ses_view_publish(&g_ses);
+    /* A loaded project re-seeds the STEP lane view from its patterns. */
+    step_lane_invalidate();
+    g_sample_restore_pending = 1;
+}
+
+/* Cooperative SD save.  The snapshot is built in g_project (short, the only
+ * part that stops the sequencer); the card write then runs 8 KB per main-loop
+ * pass so the display, buttons and knobs keep working, and the old file stays
+ * valid until the final rename (temp file + backup swap, as the atomic write).
+ * g_project belongs to the job until it ends: anything else that uses the
+ * buffer calls save_drain() first. */
+enum { SAVE_IDLE = 0, SAVE_WRITE = 1 };
+#define SAVE_CHUNK 8192u
+static struct {
+    uint8_t state;
+    uint8_t mark;
+    int8_t rc;
+    fat32_file_t f;
+    uint32_t pos;
+    uint32_t len;
+    char target[32];
+    char tmp[48];
+    char bak[48];
+} g_save UI_SDRAM;
+static uint32_t g_save_snap_cycles;   /* snapshot build, DWT cycles */
+
+static const char *save_basename(const char *p)
+{
+    const char *s = strrchr(p, '/');
+    return s ? s + 1 : p;
+}
+
+static void save_fail(const char *msg)
+{
+    (void)fat32_file_close(&g_save.f);
+    (void)fat32_unlink(&g_fs, g_save.tmp);
+    if (g_save.mark) g_proj_dirty = 1;
+    g_save.state = SAVE_IDLE;
+    g_save.rc = -1;
+    ui_snprintf(g_status, sizeof g_status, "%s", msg);
+}
+
+static void save_commit(void)
+{
+    int had;
+
+    (void)fat32_file_close(&g_save.f);
+    if (fat32_sync(&g_fs) != 0) { save_fail("SAVE SYNC ERR"); return; }
+    had = fat32_exists(&g_fs, g_save.target);
+    if (had) {
+        if (fat32_rename(&g_fs, g_save.target, save_basename(g_save.bak)) != 0 ||
+            fat32_sync(&g_fs) != 0) {
+            save_fail("SAVE SWAP ERR");
+            return;
+        }
+    }
+    if (fat32_rename(&g_fs, g_save.tmp, save_basename(g_save.target)) != 0) {
+        if (had)
+            (void)fat32_rename(&g_fs, g_save.bak, save_basename(g_save.target));
+        save_fail("SAVE RENAME ERR");
+        return;
+    }
+    (void)fat32_sync(&g_fs);
+    if (had) {
+        (void)fat32_unlink(&g_fs, g_save.bak);
+        (void)fat32_sync(&g_fs);
+    }
+    if (g_save.mark) {
+        if (strcmp(g_save.target, g_proj_path) != 0)
+            ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", g_save.target);
+        ui_snprintf(g_status, sizeof g_status, "SAVED %u B",
+                    (unsigned)g_save.len);
+    } else {
+        ui_snprintf(g_status, sizeof g_status, "AUTOSAVE %u B",
+                    (unsigned)g_save.len);
+    }
+    g_save.state = SAVE_IDLE;
+    g_save.rc = 0;
+    /* The file only exists now: the PROJECT list scanned the card when the
+     * save started, so it must look again. */
+    ui_project_files_changed();
+}
+
+/* One bounded step (<= 8 KB of card write).  Safe to call every pass. */
+void save_service(void)
+{
+    uint32_t n, put = 0;
+
+    if (g_save.state != SAVE_WRITE) return;
+    n = g_save.len - g_save.pos;
+    if (n > SAVE_CHUNK) n = SAVE_CHUNK;
+    if (n) {
+        if (fat32_file_write(&g_save.f, g_project + g_save.pos, n, &put) != 0 ||
+            put == 0) {
+            save_fail("SAVE WRITE ERR");
+            return;
+        }
+        g_save.pos += put;
+    }
+    if (g_save.len)
+        ui_snprintf(g_status, sizeof g_status, "SAVING %u%%",
+                    (unsigned)(g_save.pos * 100u / g_save.len));
+    if (g_save.pos >= g_save.len) save_commit();
+}
+
+static void save_drain(void)
+{
+    while (g_save.state != SAVE_IDLE) save_service();
+}
+
+/* Build the snapshot and open the temp file; the write is left to
+ * save_service().  Returns 0 when the job started. */
+static int save_begin(const char *path, int mark)
+{
+    const char *target = (path && path[0]) ? path : g_proj_path;
+    size_t len;
+    int was_playing;
+
+    if (!hal_sd_ready()) {
+        ui_snprintf(g_status, sizeof g_status, "NO SD CARD");
+        return -1;
+    }
+    /* Never drain a running save here: that wrote the rest of the file in
+     * one main-loop pass (the PROJECT freeze).  Refuse; autosave retries. */
+    if (g_save.state != SAVE_IDLE) {
+        ui_snprintf(g_status, sizeof g_status, "SAVE BUSY");
+        return -1;
+    }
+    if (strlen(target) >= sizeof g_save.target ||
+        fat32_sibling_name(target, "TMP", g_save.tmp, sizeof g_save.tmp) != 0 ||
+        fat32_sibling_name(target, "BAK", g_save.bak, sizeof g_save.bak) != 0) {
+        ui_snprintf(g_status, sizeof g_status, "SAVE NAME ERR");
+        return -1;
+    }
+    was_playing = g_playing;
+    if (seq_stop_for_io() != 0) {
+        seq_resume(was_playing);
+        return -1;
+    }
+    pendsv_mask();
+    g_loop_op = mark ? "SAVE-SNAP" : "AUTOSAVE-SNAP";
+    {
+        uint32_t t_snap = DWT_CYCCNT;
+
+        sd_export_env_tables();
+        len = project_file_save(&g_engine, proj_get(), g_project,
+                                sizeof g_project);
+        g_save_snap_cycles = DWT_CYCCNT - t_snap;
+    }
+    pendsv_unmask();
+    /* The sequencer runs again before the slow card write. */
+    seq_resume(was_playing);
+    if (len == 0) {
+        ui_snprintf(g_status, sizeof g_status, "SAVE BUILD FAIL");
+        return -1;
+    }
+    if (fat32_recover_atomic(&g_fs, target) != 0 ||
+        fat32_open_write_size(&g_fs, g_save.tmp, (uint32_t)len,
+                              &g_save.f) != 0) {
+        ui_snprintf(g_status, sizeof g_status, "SAVE OPEN ERR");
+        return -1;
+    }
+    ui_snprintf(g_save.target, sizeof g_save.target, "%s", target);
+    g_save.pos = 0;
+    g_save.len = (uint32_t)len;
+    g_save.mark = (uint8_t)(mark != 0);
+    g_save.rc = 0;
+    /* Edits made while the card is written must stay "unsaved". */
+    if (mark) g_proj_dirty = 0;
+    g_save.state = SAVE_WRITE;
+    ui_snprintf(g_status, sizeof g_status, "SAVING...");
+    return 0;
+}
+
+void save_project(void)
+{
+    if (g_save.state != SAVE_IDLE) return;     /* a save is already running */
+    (void)save_begin(g_proj_path, 1);
+}
+
+static int load_project_read_path(const char *path, uint32_t *len_out)
+{
+    const char *target = (path && path[0]) ? path : PROJECT_PATH;
+    uint32_t len = 0;
+
+    save_drain();
+    if (!hal_sd_ready()) {
+        ui_snprintf(g_status, sizeof g_status, "NO SD CARD");
+        return -1;
+    }
+    if (fat32_read_file(&g_fs, target, g_project, sizeof g_project,
+                        &len) != 0) {
+        ui_snprintf(g_status, sizeof g_status, "NO %s", target);
+        return -1;
+    }
+    if (len == 0) {
+        ui_snprintf(g_status, sizeof g_status, "EMPTY PROJECT");
+        return -1;
+    }
+#if SOAK
+    s_load_bytes = len;
+#endif
+    *len_out = len;
+    return 0;
+}
+
+UI_SIZE static int load_project_apply(uint32_t len)
+{
+    int r;
+
+    g_fx_project_valid = 0;
+    g_fx_reload_pending = 1;
+    g_fx_cmd_sent = 0;
+    SOAK_STAGE(60);
+    r = project_file_load(&g_engine, proj_get(), g_project, len);
+    SOAK_STAGE(61);
+
+    if (r < 0) {
+        ui_snprintf(g_status, sizeof g_status, "PROJECT: %s",
+                    proj_last_error());
+        return -1;
+    }
+    seq_stop(&g_la.seq);
+    play_set_running(&g_play, 0);
+    SOAK_STAGE(62);
+    project_v2_apply();
+    SOAK_STAGE(63);
+    ses_view_publish(&g_ses);
+    g_proj_dirty = 0;
+    ui_snprintf(g_status, sizeof g_status, "PROJECT LOADED");
+    return 0;
+}
+
+/* fx_setup()/fx_track_control_init() rewrite live FX state.  The
+ * audio callback may still be inside a block, so raise the engine hold and
+ * wait for a callback entry that sees it (that entry returns silence without
+ * touching the FX chain) before resetting anything. */
+UI_SIZE static void audio_quiesce_for_fx_reset(void)
+{
+    uint32_t n = hal_audio_cb_count;
+    uint32_t t0 = hal_millis();
+
+    g_engine_hold = 1;
+    while (hal_audio_cb_count == n && (uint32_t)(hal_millis() - t0) < 30u)
+        ;
+}
+
+UI_SIZE static void project_load_finish(void)
+{
+    int was_hold = g_engine_hold;
+
+    audio_quiesce_for_fx_reset();
+    engine_flush_params(&g_engine);
+    fx_setup();
+    if (g_fx_project_valid) {
+        (void)fx_global_set_values(g_fx_project_values, FX_PARAM_GLOB_COUNT);
+        g_fx_project_valid = 0;
+    } else {
+        fx_global_init();
+    }
+    (void)fx_global_apply(&g_fx, (float)g_la.seq.bpm_milli * 0.001f);
+    apply_project_sends();      /* fx_setup() zeroed them */
+    g_fx_reload_pending = 0;
+    g_fx_cmd_sent = 0;
+    g_engine_hold = was_hold;
+    /* A load (or a project-undo restore) is a different set of lanes; the
+     * runtime bypass must not silence the new project's automation. */
+    autom_bypass_clear_all();
+}
+
+/* Project-operation undo: capture the full session (project + seq +
+ * model + engine) into an 8.3 file on the SD card.  RAM cannot hold two
+ * 768 KB copies (the SDRAM window is 4 MB), and project ops already require
+ * the card.  The sequencer is stopped only for the RAM build, then resumed. */
+UI_SIZE static size_t proj_swap_capture(int slot)
+{
+    save_drain();
+    int was_playing = g_playing;
+    size_t len;
+
+    if (slot < 0 || slot > 1 || !hal_sd_ready()) return 0;
+    if (seq_stop_for_io() != 0) return 0;
+    pendsv_mask();
+    g_loop_op = "SWAP-SNAP";
+    {
+        uint32_t t_snap = DWT_CYCCNT;
+
+        sd_export_env_tables();
+        len = project_file_save(&g_engine, proj_get(), g_project,
+                                sizeof g_project);
+        g_save_snap_cycles = DWT_CYCCNT - t_snap;
+    }
+    pendsv_unmask();
+    seq_resume(was_playing);
+    if (len == 0) return 0;
+    if (fat32_write_file_atomic(&g_fs, g_proj_swap_name[slot], g_project,
+                                (uint32_t)len) != 0)
+        return 0;
+    ui_snprintf(g_proj_swap_path[slot], sizeof g_proj_swap_path[slot],
+                "%s", g_proj_path);
+    g_proj_swap_dirty[slot] = g_proj_dirty;
+    g_proj_swap_have[slot] = 1;
+    return len;
+}
+
+/* Mark the current session as the one before a NEW/LOAD operation.  The
+ * snapshot is one level only: a second project operation replaces it. */
+UI_SIZE static int proj_swap_backup(void)
+{
+    if (proj_swap_capture(0) == 0) {
+        ui_snprintf(g_status, sizeof g_status, "PROJECT BACKUP FAIL");
+        return -1;
+    }
+    g_proj_swap_have[1] = 0;
+    g_proj_swap_cur = -1;
+    g_proj_swap_valid = 1;
+    return 0;
+}
+
+/* Swap the live session with snapshot `target`.  The current session is
+ * captured into the other slot first, which makes the operation redoable. */
+UI_SIZE static int proj_swap_restore(int target)
+{
+    save_drain();
+    int other = 1 - target;
+    uint32_t len = 0;
+    int rc;
+
+    if (!g_proj_swap_valid || !g_proj_swap_have[target]) return -1;
+    audio_quiesce_for_fx_reset();       /* see u4_proj_io_load */
+    if (proj_swap_capture(other) == 0) {
+        g_engine_hold = 0;
+        return -1;
+    }
+    if (fat32_read_file(&g_fs, g_proj_swap_name[target], g_project,
+                        sizeof g_project, &len) != 0 || len == 0) {
+        g_engine_hold = 0;
+        return -1;
+    }
+    audio_quiesce_for_fx_reset();
+    pendsv_mask();
+    rc = load_project_apply(len);
+    if (rc == 0) {
+        step_lookahead_refresh(atomic_load_explicit(&g_la.audio,
+                                                    memory_order_acquire));
+    }
+    pendsv_unmask();
+    g_engine_hold = 0;
+    if (rc != 0) return -1;
+    project_load_finish();
+    ui_snprintf(g_proj_path, sizeof g_proj_path, "%s",
+                g_proj_swap_path[target]);
+    g_proj_dirty = g_proj_swap_dirty[target];
+    g_proj_swap_cur = (int8_t)target;
+    composer_undo_init();
+    return 0;
+}
+
+UI_SIZE int proj_swap_apply(int is_redo)
+{
+    int target;
+
+    if (!g_proj_swap_valid) return -1;
+    if (is_redo) {
+        if (g_proj_swap_cur < 0) return -1;
+        target = 1 - (int)g_proj_swap_cur;
+    } else {
+        target = g_proj_swap_cur < 0 ? 0 : 1 - (int)g_proj_swap_cur;
+    }
+    if (!g_proj_swap_have[target]) return -1;
+    return proj_swap_restore(target);
+}
+
+int load_project(void)
+{
+    uint32_t len;
+    int rc;
+
+    if (load_project_read_path(PROJECT_PATH, &len) != 0) return -1;
+    rc = load_project_apply(len);
+    if (rc == 0) project_load_finish();
+    return rc;
+}
+
+/* Runtime load: read the SD file with audio and PendSV still running, then
+ * mask PendSV only for the RAM apply.  The slow part must never sit inside
+ * the mask. */
+UI_SIZE static int load_project_path_runtime(const char *path)
+{
+    const char *target = (path && path[0]) ? path : g_proj_path;
+    uint32_t len;
+    int rc;
+    int was_playing = g_playing;
+
+    SOAK_STAGE(3);
+    LOAD_MARK(3);
+    if (seq_stop_for_io() != 0) {
+        seq_resume(was_playing);
+        return -1;
+    }
+    SOAK_STAGE(4);
+    LOAD_MARK(4);
+    if (load_project_read_path(target, &len) != 0) {
+        seq_resume(was_playing);
+        return -1;
+    }
+    SOAK_STAGE(5);
+    LOAD_MARK(5);
+    audio_quiesce_for_fx_reset();
+    SOAK_STAGE(6);
+    LOAD_MARK(6);
+    pendsv_mask();
+    rc = load_project_apply(len);
+    pendsv_unmask();
+    SOAK_STAGE(7);
+    LOAD_MARK(7);
+    g_engine_hold = 0;
+    if (rc == 0) {
+        project_load_finish();
+        SOAK_STAGE(8);
+        LOAD_MARK(8);
+        if (target != g_proj_path)
+            ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", target);
+        g_proj_dirty = 0;
+        composer_undo_init();
+        {
+            proj_project_t *p = proj_get();
+
+            for (int t = 0; p && t < PROJ_TRACKS; t++) {
+                cmd_t vc;
+
+                memset(&vc, 0, sizeof vc);
+                vc.type = CMD_VOICE_MODE;
+                vc.scope = (uint8_t)t;
+                vc.a = (uint16_t)(p->track[t].voice_mode ? 1 : 0);
+                (void)cmd_push(&g_cmd, &vc);
+            }
+        }
+    }
+    seq_resume(was_playing);
+    return rc;
+}
+
+int load_project_runtime(void)
+{
+    return load_project_path_runtime(g_proj_path);
+}
+
+/* ----------------------------------------------------------- CUE (seamless) */
+#if defined(__arm__)
+uint8_t g_cue_file[PROJECT_CAP] __attribute__((section(".project_bss"), aligned(16)));
+#else
+uint8_t g_cue_file[PROJECT_CAP];
+#endif
+cue_track_snap_t g_cue_snap[PROJ_TRACKS] UI_SDRAM;
+_Atomic uint8_t g_cue_ready;
+_Atomic uint8_t g_cue_swapped;
+uint8_t g_cue_have_ses;
+
+#define CUE_READ_CHUNK 8192u
+static struct {
+    uint8_t state;
+    uint8_t file_open;
+    uint8_t ses_active;
+    uint8_t smp_loading;
+    uint8_t smp_track;
+    fat32_file_t f;
+    uint32_t pos;
+    uint32_t len;
+    char path[32];
+} g_cue UI_SDRAM;
+
+int cue_state(void)
+{
+    return (int)g_cue.state;
+}
+
+const char *cue_path(void)
+{
+    return g_cue.path;
+}
+
+void cue_cancel(void)
+{
+    atomic_store_explicit(&g_cue_ready, 0u, memory_order_release);
+    atomic_store_explicit(&g_cue_swapped, 0u, memory_order_release);
+    g_cue_have_ses = 0;
+    if (g_cue.file_open) {
+        (void)fat32_file_close(&g_cue.f);
+        g_cue.file_open = 0;
+    }
+    g_cue.ses_active = 0;
+    g_cue.smp_loading = 0;
+    g_cue.state = CUE_IDLE;
+    ui_snprintf(g_status, sizeof g_status, "CUE CANCELLED");
+}
+
+int cue_begin(const char *path)
+{
+    if (g_save.state != SAVE_IDLE) {
+        ui_snprintf(g_status, sizeof g_status, "SAVE BUSY");
+        return -1;
+    }
+    if (!hal_sd_ready()) {
+        ui_snprintf(g_status, sizeof g_status, "NO SD CARD");
+        return -1;
+    }
+    if (!path || !path[0] || strlen(path) >= sizeof g_cue.path) {
+        ui_snprintf(g_status, sizeof g_status, "CUE NAME ERR");
+        return -1;
+    }
+    if (g_cue.state != CUE_IDLE)
+        cue_cancel();
+    if (fat32_open_read(&g_fs, path, &g_cue.f) != 0) {
+        ui_snprintf(g_status, sizeof g_status, "NO %s", path);
+        return -1;
+    }
+    if (g_cue.f.size == 0 || g_cue.f.size > sizeof g_cue_file) {
+        (void)fat32_file_close(&g_cue.f);
+        ui_snprintf(g_status, sizeof g_status, "CUE SIZE ERR");
+        return -1;
+    }
+    ui_snprintf(g_cue.path, sizeof g_cue.path, "%s", path);
+    g_cue.file_open = 1;
+    g_cue.ses_active = 0;
+    g_cue.smp_loading = 0;
+    g_cue.smp_track = 0;
+    g_cue.pos = 0;
+    g_cue.len = g_cue.f.size;
+    g_cue_have_ses = 0;
+    atomic_store_explicit(&g_cue_ready, 0u, memory_order_release);
+    atomic_store_explicit(&g_cue_swapped, 0u, memory_order_release);
+    g_cue.state = CUE_READING;
+    ui_snprintf(g_status, sizeof g_status, "CUE: LOADING");
+    return 0;
+}
+
+static void cue_fail(const char *msg)
+{
+    if (g_cue.file_open) {
+        (void)fat32_file_close(&g_cue.f);
+        g_cue.file_open = 0;
+    }
+    g_cue.ses_active = 0;
+    g_cue.smp_loading = 0;
+    g_cue.state = CUE_IDLE;
+    atomic_store_explicit(&g_cue_ready, 0u, memory_order_release);
+    ui_snprintf(g_status, sizeof g_status, "%s", msg);
+}
+
+static int cue_check_ses(const uint8_t *buf, size_t len, int *has_ses)
+{
+    seq_persist_reader_t r;
+    uint32_t id;
+    const uint8_t *data;
+    size_t size;
+
+    *has_ses = 0;
+    if (seq_persist_open(&r, buf, len) != 0) return -1;
+    while (seq_persist_next(&r, &id, &data, &size) > 0) {
+        (void)data;
+        (void)size;
+        if (id == SES_CHUNK_BANK_A) *has_ses = 1;
+    }
+    return 0;
+}
+
+static int cue_find_loaded_slot(const char *name)
+{
+    int slot;
+
+    for (slot = 0; slot < SAMPLE_POOL_MAX_SAMPLES; slot++) {
+        const char *sn;
+
+        if (sample_lib_slot_sample(slot) < 0) continue;
+        sn = sample_lib_slot_name(slot);
+        if (sn && strcmp(sn, name) == 0) return slot;
+    }
+    return -1;
+}
+
+static int cue_find_free_slot(void)
+{
+    int slot;
+
+    for (slot = 0; slot < SAMPLE_POOL_MAX_SAMPLES; slot++) {
+        if (sample_lib_slot_sample(slot) < 0) return slot;
+    }
+    return -1;
+}
+
+static void cue_prepare_snapshots(void)
+{
+    proj_project_t *p = proj_back();
+    int t;
+
+    for (t = 0; t < PROJ_TRACKS; t++) {
+        const proj_track_t *tr = &p->track[t];
+        cue_track_snap_t *sn = &g_cue_snap[t];
+        int n = tr->param_count;
+
+        if (n > PROJ_PARAMS) n = PROJ_PARAMS;
+        memset(sn, 0, sizeof *sn);
+        sn->engine = tr->engine;
+        sn->param_count = (uint16_t)n;
+        sn->voice_mode = tr->voice_mode ? 1u : 0u;
+        if (n > 0) memcpy(sn->param, tr->param, (size_t)n * sizeof(float));
+        memcpy(sn->filter, p->filter[t].v, sizeof sn->filter);
+        memcpy(sn->env_ext, tr->env_ext, sizeof sn->env_ext);
+        sn->level = tr->level;
+        sn->pan = tr->pan;
+    }
+}
+
+void cue_service(void)
+{
+    if (atomic_exchange_explicit(&g_cue_swapped, 0u, memory_order_acq_rel)) {
+        cue_finish_main();
+        return;
+    }
+    switch (g_cue.state) {
+    case CUE_IDLE:
+    case CUE_READY:
+        break;
+    case CUE_READING: {
+        uint32_t left = g_cue.len - g_cue.pos;
+        uint32_t chunk = left > CUE_READ_CHUNK ? CUE_READ_CHUNK : left;
+        uint32_t got = 0;
+
+        if (chunk > 0) {
+            if (fat32_file_read(&g_cue.f, g_cue_file + g_cue.pos,
+                                chunk, &got) != 0) {
+                cue_fail("CUE FAILED: READ ERR");
+                return;
+            }
+            g_cue.pos += got;
+        }
+        if (got == 0 || g_cue.pos >= g_cue.len) {
+            (void)fat32_file_close(&g_cue.f);
+            g_cue.file_open = 0;
+            g_cue.len = g_cue.pos;
+            if (proj_bg_begin(g_cue_file, g_cue.len) != 0) {
+                cue_fail("CUE FAILED: BAD FILE");
+                return;
+            }
+            g_cue.state = CUE_PARSING;
+        }
+        break;
+    }
+    case CUE_PARSING:
+        if (!proj_bg_done()) {
+            int rc = proj_bg_step(4096u);
+
+            if (rc < 0) {
+                char msg[40];
+
+                ui_snprintf(msg, sizeof msg, "CUE FAILED: %.24s",
+                            proj_last_error());
+                cue_fail(msg);
+                return;
+            }
+            if (!proj_bg_done()) return;
+            {
+                int has_ses = 0;
+
+                if (cue_check_ses(g_cue_file, g_cue.len, &has_ses) != 0) {
+                    cue_fail("CUE FAILED: FILE");
+                    return;
+                }
+                if (has_ses) {
+                    if (ses_bg_begin(&g_ses, g_cue_file, g_cue.len) != 0) {
+                        cue_fail("CUE FAILED: SESSION");
+                        return;
+                    }
+                    g_cue.ses_active = 1;
+                }
+            }
+        }
+        if (g_cue.ses_active) {
+            int rc = ses_bg_step(&g_ses, 8192u);
+
+            if (rc < 0) {
+                cue_fail("CUE FAILED: SESSION");
+                return;
+            }
+            if (rc > 0) return;
+            g_cue.ses_active = 0;
+            g_cue_have_ses = 1;
+        }
+        g_cue.smp_track = 0;
+        g_cue.smp_loading = 0;
+        g_cue.state = CUE_SAMPLES;
+        break;
+    case CUE_SAMPLES:
+        if (sample_lib_status() == SAMPLE_LIB_LOADING) return;
+        if (g_cue.smp_loading) {
+            g_cue.smp_loading = 0;
+            if (sample_lib_status() == SAMPLE_LIB_ERROR) {
+                cue_fail("CUE: SAMPLES DON'T FIT, USE LOAD");
+                return;
+            }
+        }
+        while (g_cue.smp_track < PROJ_TRACKS) {
+            int t = g_cue.smp_track++;
+            proj_track_t *tr = &proj_back()->track[t];
+            int slot, idx;
+
+            if (!tr->sample_name[0]) continue;
+            slot = cue_find_loaded_slot(tr->sample_name);
+            if (slot >= 0) {
+                tr->sample_slot = (uint8_t)slot;
+                tr->param[SMP_PARAM_SAMPLE] = (float)slot;
+                continue;
+            }
+            idx = sample_lib_find(tr->sample_name);
+            if (idx < 0) continue;
+            slot = cue_find_free_slot();
+            if (slot < 0 || sample_lib_load(idx, slot) != 0) {
+                cue_fail("CUE: SAMPLES DON'T FIT, USE LOAD");
+                return;
+            }
+            tr->sample_slot = (uint8_t)slot;
+            tr->param[SMP_PARAM_SAMPLE] = (float)slot;
+            g_cue.smp_loading = 1;
+            return;
+        }
+        cue_prepare_snapshots();
+        g_cue.state = CUE_READY;
+        {
+            const char *when = "NEXT BAR";
+
+            if (g_ses.tr.swap_quant == SES_QUANT_NOW ||
+                g_ses.tr.swap_quant == SES_QUANT_INST) {
+                when = "NOW";
+            } else if (g_ses.tr.swap_quant == SES_QUANT_PAT) {
+                when = "PAT END";
+            }
+            ui_snprintf(g_status, sizeof g_status, "CUED: %.14s (%s)",
+                        g_cue.path, when);
+        }
+        atomic_store_explicit(&g_cue_ready, 1u, memory_order_release);
+        break;
+    }
+}
+
+void cue_finish_main(void)
+{
+    proj_project_t *p = proj_get();
+    int t;
+
+    for (t = 0; t < PROJ_TRACKS; t++) {
+        cmd_t c;
+        const proj_track_t *tr = &p->track[t];
+        int tv;
+
+        memset(&c, 0, sizeof c);
+        c.type = CMD_TRACK_SNAPSHOT;
+        c.scope = (uint8_t)t;
+        (void)cmd_push(&g_cmd, &c);
+
+        g_u1_trk_base_vol[t] = tr->level;
+        tv = (int)(tr->level / MIX_LEVEL_FULL * 127.0f + 0.5f);
+        if (tv < 0) tv = 0;
+        if (tv > 127) tv = 127;
+        g_u1.track_vol[t] = (uint8_t)tv;
+        if (tr->muted) g_u1.mix_mute_mask |= (uint16_t)(1u << t);
+        else g_u1.mix_mute_mask &= (uint16_t)~(1u << t);
+        if (tr->soloed) g_u1.mix_solo_mask |= (uint16_t)(1u << t);
+        else g_u1.mix_solo_mask &= (uint16_t)~(1u << t);
+
+        g_fx.trk_sends[t].send_a = tr->send_a;
+        g_fx.trk_sends[t].send_b = tr->send_b;
+        g_fx.trk_sends[t].send_c = 0.0f;
+        (void)fx_track_control_set(t, FX_PARAM_TRK_SEND_A,
+                                   tr->send_a * 100.0f);
+        (void)fx_track_control_set(t, FX_PARAM_TRK_SEND_B,
+                                   tr->send_b * 100.0f);
+    }
+    u1_apply_track_audibility();
+    g_fx_reload_pending = 1;
+    ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", g_cue.path);
+    g_proj_dirty = 0;
+    composer_undo_init();
+    step_lane_invalidate();
+    ses_view_publish(&g_ses);
+    g_ui_sent_sig = 0;
+    ui_snprintf(g_status, sizeof g_status, "SWITCHED: %.24s", g_cue.path);
+    g_cue.state = CUE_IDLE;
+}
+
+typedef struct {
+    ui_project_entry_t *out;
+    int max;
+    int count;
+} u4_proj_list_ctx_t;
+
+UI_SIZE static int u4_has_ext_ci(const char *name, const char *ext)
+{
+    size_t nl = strlen(name);
+    size_t el = strlen(ext);
+    const char *p;
+
+    if (nl < el) return 0;
+    p = name + nl - el;
+    for (size_t i = 0; i < el; i++) {
+        char a = p[i];
+        char b = ext[i];
+        if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+UI_SIZE static void u4_proj_list_cb(void *ctx, const fat32_entry_t *e)
+{
+    u4_proj_list_ctx_t *lc = (u4_proj_list_ctx_t *)ctx;
+    const char *name;
+
+    if (!lc || !e || lc->count >= lc->max) return;
+    if (e->attr & 0x10u) return;
+    name = (const char *)e->name;
+    if (!u4_has_ext_ci(name, ".PS2") && !u4_has_ext_ci(name, ".SYN")) return;
+    memset(&lc->out[lc->count], 0, sizeof lc->out[0]);
+    ui_snprintf(lc->out[lc->count].name, sizeof lc->out[lc->count].name,
+             "%s", name);
+    lc->out[lc->count].size = e->size;
+    lc->count++;
+}
+
+UI_SIZE static int u4_proj_io_list(void *user, ui_project_entry_t *out, int max)
+{
+    u4_proj_list_ctx_t lc;
+
+    (void)user;
+    g_loop_op = "PROJECT-LIST";
+    if (!hal_sd_ready()) return -1;
+    if (!out || max <= 0) return 0;
+    lc.out = out;
+    lc.max = max;
+    lc.count = 0;
+#if SOAK
+    {
+        uint32_t t0 = (uint32_t)hal_micros();
+        int rc = fat32_list(&g_fs, "/", u4_proj_list_cb, &lc);
+        char line[64];
+
+        ui_snprintf(line, sizeof line, "LDL ms=%u n=%d",
+                    (unsigned)(((uint32_t)hal_micros() - t0) / 1000u),
+                    lc.count);
+        usb_syslog_emit(line);
+        if (rc != 0) return -1;
+    }
+#else
+    if (fat32_list(&g_fs, "/", u4_proj_list_cb, &lc) != 0) return -1;
+#endif
+    return lc.count;
+}
+
+UI_SIZE static int u4_proj_io_load(void *user, const char *name)
+{
+    int rc;
+
+    (void)user;
+    if (cue_state() != CUE_IDLE)
+        cue_cancel();
+    SOAK_STAGE(1);
+    LOAD_MARK(0);
+    /* The whole operation runs with the audio callback held: it returns
+     * silence at once, so the card work gets the whole CPU.  A project with
+     * a full MOD matrix and many inserts otherwise leaves the main loop so
+     * little time that the load stalls for good (BUG_HUNT P7/P8).  Slow is
+     * fine; stuck is not. */
+    audio_quiesce_for_fx_reset();
+    if (proj_swap_backup() != 0) {
+        g_engine_hold = 0;
+        return -1;
+    }
+    SOAK_STAGE(2);
+    LOAD_MARK(1);
+    rc = load_project_path_runtime(name);
+    g_engine_hold = 0;
+    SOAK_STAGE(9);
+    LOAD_MARK(9);
+#if SOAK
+    {
+        char line[112];
+        uint32_t t = (uint32_t)hal_micros();
+
+        if (rc == 0) {
+            ui_snprintf(line, sizeof line,
+                        "LD %s b=%u tot=%u bak=%u rd=%u ap=%u fx=%u",
+                        name ? name : "?", (unsigned)s_load_bytes,
+                        (unsigned)((t - s_load_us[0]) / 1000u),
+                        (unsigned)((s_load_us[1] - s_load_us[0]) / 1000u),
+                        (unsigned)((s_load_us[5] - s_load_us[4]) / 1000u),
+                        (unsigned)((s_load_us[7] - s_load_us[5]) / 1000u),
+                        (unsigned)((s_load_us[8] - s_load_us[7]) / 1000u));
+        } else {
+            ui_snprintf(line, sizeof line, "LD %s FAIL",
+                        name ? name : "?");
+        }
+        usb_syslog_emit(line);
+    }
+#endif
+    if (rc != 0) g_proj_swap_valid = 0;
+    return rc;
+}
+
+UI_SIZE static int u4_proj_io_save_as(void *user, const char *name)
+{
+    (void)user;
+    g_loop_op = "SAVE";
+    return save_begin(name, 1);
+}
+
+UI_SIZE static int u4_proj_io_remove(void *user, const char *name)
+{
+    (void)user;
+    if (!hal_sd_ready() || !name) return -1;
+    return fat32_unlink(&g_fs, name);
+}
+
+/* The state a boot without a card project starts in: an empty project
+ * model, a fresh session (SONG A/B with only the C001 set), empty STEP lanes
+ * and GEN boards, the factory track sounds and FX.  NEW PROJECT and FACTORY
+ * RESET share it, so neither keeps any part of the previous project.  The
+ * caller holds the audio (g_engine_hold) and masks PendSV. */
+UI_SIZE static void composer_fresh_state(void)
+{
+    proj_project_t *p = proj_get();
+
+    proj_lane_pool_release_all(p);      /* proj_init would leak the pages */
+    proj_init(p);
+    ses_init(&g_ses);
+    proj_set_session(&g_ses);           /* ses_init cleared the attach */
+    step_lane_init();
+    gen_board_init();
+    load_demo();
+    autom_bypass_clear_all();
+    autom_win_reset(&g_autom_win);
+    (void)autom_win_eval(&g_autom_win, p, 0, NULL, NULL);
+    ses_view_publish(&g_ses);
+    composer_undo_init();
+    g_playing = 0;
+    g_u1.playing = 0;
+}
+
+UI_SIZE static int u4_proj_io_new(void *user)
+{
+    int was_playing = g_playing;
+
+    (void)user;
+    if (cue_state() != CUE_IDLE)
+        cue_cancel();
+    audio_quiesce_for_fx_reset();       /* see u4_proj_io_load */
+    if (proj_swap_backup() != 0) {
+        g_engine_hold = 0;
+        return -1;
+    }
+    if (seq_stop_for_io() != 0) {
+        g_engine_hold = 0;
+        seq_resume(was_playing);
+        g_proj_swap_valid = 0;
+        return -1;
+    }
+    audio_quiesce_for_fx_reset();
+    pendsv_mask();
+    composer_fresh_state();
+    pendsv_unmask();
+    g_engine_hold = 0;
+    ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", PROJECT_PATH);
+    g_proj_dirty = 0;
+    select_track(0);
+    u1_sync_project_state();
+    ui_snprintf(g_status, sizeof g_status, "NEW PROJECT");
+    return 0;
+}
+
+UI_SIZE void composer_factory_reset(void)
+{
+    save_drain();
+    (void)seq_stop_for_io();
+    audio_quiesce_for_fx_reset();
+    pendsv_mask();
+    composer_fresh_state();
+    pendsv_unmask();
+    g_engine_hold = 0;
+    ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", PROJECT_PATH);
+    g_proj_dirty = 0;
+    select_track(0);
+    u1_sync_project_state();
+}
+
+UI_SIZE static int u4_proj_io_dirty(void *user)
+{
+    (void)user;
+    return g_proj_dirty != 0;
+}
+
+UI_SIZE static int u4_proj_io_autosave(void *user)
+{
+    (void)user;
+    return save_begin("AUTOSAVE.SYN", 0);
+}
+
+UI_SIZE static void u4_proj_io_saved(void *user, const char *name)
+{
+    (void)user;
+    if (name && name[0])
+        ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", name);
+    g_proj_dirty = 0;
+}
+
+UI_SIZE static int u4_proj_io_cue(void *user, const char *name)
+{
+    (void)user;
+    return cue_begin(name);
+}
+
+UI_SIZE static void u4_proj_io_cue_cancel(void *user)
+{
+    (void)user;
+    cue_cancel();
+}
+
+UI_SIZE static int u4_proj_io_cue_state(void *user)
+{
+    (void)user;
+    return cue_state();
+}
+
+/* SET list on the card: COMPOSER.SET.  If it is missing, seed it from the
+ * project files so the SET screen is useful on first boot. */
+const ui_project_io_t s_u4_proj_io = {
+    .user = NULL,
+    .list = u4_proj_io_list,
+    .load = u4_proj_io_load,
+    .save_as = u4_proj_io_save_as,
+    .remove = u4_proj_io_remove,
+    .new_project = u4_proj_io_new,
+    .dirty = u4_proj_io_dirty,
+    .autosave = u4_proj_io_autosave,
+    .saved = u4_proj_io_saved,
+    .cue = u4_proj_io_cue,
+    .cue_cancel = u4_proj_io_cue_cancel,
+    .cue_state = u4_proj_io_cue_state,
+};

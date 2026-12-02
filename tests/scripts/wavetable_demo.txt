@@ -1,0 +1,27 @@
+# wavetable demo: two notes, a PWM second oscillator, unison, a little
+# X-Mod drive and the ENV page's amp envelope.  The filter section has no
+# page, so the demo leaves it at its neutral (bypassed) defaults.
+rate 44100
+duration 2.2
+seed 1
+pool 128
+
+track 1 engine wavetable
+track 1 volume 0.8
+track 1 pan -0.15
+track 1 poly 8
+track 1 param 1 0.75
+track 1 param 2 1
+track 1 param 3 0.3
+track 1 param 9 0.45
+track 1 param 12 10
+track 1 param 14 0.35
+track 1 param 15 0.01
+track 1 param 16 0.25
+track 1 param 17 0.65
+track 1 param 18 0.4
+
+0.000 note_on 1 48 96
+0.700 note_on 1 55 80
+1.400 note_off 1 48
+1.800 note_off 1 55

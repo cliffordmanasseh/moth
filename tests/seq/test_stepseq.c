@@ -1,0 +1,930 @@
+/* Step-sequencer core: playhead state machine, actions, lane voice tracking.
+ *
+ * The playhead orders are checked against the spec's formulas for N = 1, 2, 5
+ * and 16 (at least 3N ticks), the stateful modes against their invariants
+ * (SHUF covers every step before it reshuffles, DRUNK walks +-1, RAND stays in
+ * range), and the lane voice test drives the real engine through
+ * seq_apply_event_state() so a glide that keeps its voice is counted, not
+ * assumed.
+ */
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "engine.h"
+#include "engine/engines/wavetable.h"
+#include "seq/lane.h"
+#include "seq/out.h"
+#include "seq/stepseq.h"
+
+static int checks;
+static int fails;
+
+#define CHECK(cond, msg) do { \
+    checks++; \
+    if (!(cond)) { fails++; printf("FAIL: %s (line %d)\n", msg, __LINE__); } \
+} while (0)
+
+/* ---------------------------------------------------------------- capture --- */
+
+typedef struct {
+    uint8_t lane;
+    uint8_t note;
+    uint8_t velocity;
+    uint8_t flags;
+    int16_t cents;
+    int glide_ms;
+    int vibrato;
+    uint32_t tick;
+} cap_ev_t;
+
+typedef struct {
+    cap_ev_t ev[4096];
+    int n;
+    uint32_t tick;
+} cap_t;
+
+static void cap_emit(void *user, const seq_event_t *ev)
+{
+    cap_t *c = user;
+
+    if (c->n >= (int)(sizeof c->ev / sizeof c->ev[0])) return;
+    c->ev[c->n].lane = ev->lane ? (uint8_t)(ev->lane - 1) : 0xFFu;
+    c->ev[c->n].note = ev->note;
+    c->ev[c->n].velocity = ev->velocity;
+    c->ev[c->n].flags = ev->flags;
+    c->ev[c->n].cents = ev->cents;
+    c->ev[c->n].glide_ms = (int)ev->lane_glide_ms;
+    c->ev[c->n].vibrato = (int)ev->lane_vibrato;
+    c->ev[c->n].tick = c->tick;
+    c->n++;
+}
+
+static int cap_count_on(const cap_t *c, int lane)
+{
+    int i, n = 0;
+
+    for (i = 0; i < c->n; i++)
+        if (c->ev[i].lane == (uint8_t)lane &&
+            (c->ev[i].flags & SEQ_EVF_ON))
+            n++;
+    return n;
+}
+
+static const cap_ev_t *cap_first_on(const cap_t *c, int lane)
+{
+    int i;
+
+    for (i = 0; i < c->n; i++)
+        if (c->ev[i].lane == (uint8_t)lane && (c->ev[i].flags & SEQ_EVF_ON))
+            return &c->ev[i];
+    return NULL;
+}
+
+static void cap_clear(cap_t *c)
+{
+    memset(c, 0, sizeof *c);
+}
+
+/* Advance one tick at a time and record the playhead step whenever it moves
+ * (the first step counts). */
+static int run_collect(seq_stepseq_t *ss, seq_lane_pattern_t *pat, cap_t *cap,
+                       uint8_t *steps, int max_steps, int windows)
+{
+    cap_t local;
+    seq_stepseq_cfg_t cfg;
+    int n = 0;
+    int w;
+
+    if (!cap) { cap = &local; }
+    cap_clear(cap);
+    seq_stepseq_cfg_defaults(&cfg);
+    cfg.track = 0;
+    seq_stepseq_bind(ss, pat, &cfg);
+    seq_stepseq_start(ss, 0, cap_emit, cap);
+    cap->tick = 0;
+    seq_stepseq_advance(ss, 1, cap_emit, cap);
+    cap->tick = 1;
+    for (w = 0; w < windows; w++) {
+        if (n < max_steps) steps[n++] = (uint8_t)seq_stepseq_step(ss);
+        {
+            uint32_t d = seq_stepseq_step_ticks(ss);
+            uint32_t t;
+
+            for (t = 0; t < d; t++) {
+                cap->tick = ss->tick;
+                seq_stepseq_advance(ss, 1, cap_emit, cap);
+            }
+        }
+    }
+    return n;
+}
+
+/* --------------------------------------------------------------- orders --- */
+
+static void test_orders(void)
+{
+    static const int ns[] = { 1, 2, 5, 16 };
+    int mi, ni;
+
+    for (mi = 0; mi <= SEQ_PH_2F_1B; mi++) {
+        for (ni = 0; ni < 4; ni++) {
+            seq_lane_pattern_t pat;
+            seq_stepseq_t ss;
+            uint8_t expect[128];
+            uint8_t got[512];
+            int n = ns[ni];
+            int elen, want, i, k;
+            char what[96];
+
+            seq_lane_pattern_defaults(&pat);
+            pat.steps = (uint8_t)n;
+            pat.zoom = SEQ_LANE_ZOOM_16;   /* 24 ticks */
+            pat.playhead = (uint8_t)mi;
+            pat.seed = 0x1234u;
+            elen = seq_ph_order(mi, n, expect, (int)sizeof expect);
+            CHECK(elen > 0, "deterministic mode has an order");
+            want = 3 * n;
+            run_collect(&ss, &pat, NULL, got, (int)sizeof got, want + elen);
+            for (k = 0; k < want; k++) {
+                snprintf(what, sizeof what,
+                         "%s N=%d tick %d is %d, expected %d",
+                         seq_lane_playhead_name(mi), n, k, got[k],
+                         expect[k % elen]);
+                CHECK(got[k] == expect[k % elen], what);
+            }
+            /* The cycle repeats exactly: one more full cycle matches. */
+            for (i = 0; i < elen; i++) {
+                k = want + i;
+                if (k >= (int)sizeof got) break;
+                snprintf(what, sizeof what, "%s N=%d repeats exactly",
+                         seq_lane_playhead_name(mi), n);
+                CHECK(got[k] == expect[k % elen], what);
+            }
+        }
+    }
+}
+
+/* The literal spec formulas for the short Ns, so a systematic error in
+ * seq_ph_order() cannot hide behind itself. */
+static void test_order_literals(void)
+{
+    static const struct {
+        int mode;
+        int n;
+        const char *order;
+    } cases[] = {
+        { SEQ_PH_FWD, 5, "0 1 2 3 4" },
+        { SEQ_PH_REV, 5, "4 3 2 1 0" },
+        { SEQ_PH_PING, 5, "0 1 2 3 4 3 2 1" },
+        { SEQ_PH_PING, 2, "0 1" },
+        { SEQ_PH_PING_PLUS, 3, "0 1 2 2 1 0" },
+        { SEQ_PH_ODD_EVN, 5, "0 2 4 1 3" },
+        { SEQ_PH_IN_OUT, 5, "0 4 1 3 2" },
+        { SEQ_PH_OUT_IN, 5, "2 3 1 4 0" },
+        { SEQ_PH_2F_1B, 3, "0 1 2 1 1 2 0 2 2 0 1 0" },
+        { SEQ_PH_FWD, 1, "0" },
+    };
+    unsigned ci;
+
+    for (ci = 0; ci < sizeof cases / sizeof cases[0]; ci++) {
+        uint8_t out[64];
+        char want[128];
+        char got[256];
+        int len = seq_ph_order(cases[ci].mode, cases[ci].n, out,
+                               (int)sizeof out);
+        int i, p = 0;
+
+        got[0] = '\0';
+        for (i = 0; i < len && p < (int)sizeof got - 4; i++)
+            p += snprintf(got + p, sizeof got - (size_t)p, "%s%d",
+                          i ? " " : "", out[i]);
+        snprintf(want, sizeof want, "%s", cases[ci].order);
+        CHECK(len > 0 && strcmp(want, got) == 0,
+              "literal order matches the spec formula");
+    }
+}
+
+/* -------------------------------------------------------- stateful modes --- */
+
+static void test_drunk(void)
+{
+    static const int ns[] = { 1, 2, 5, 16 };
+    int ni;
+
+    for (ni = 0; ni < 4; ni++) {
+        seq_lane_pattern_t pat;
+        seq_stepseq_t ss;
+        uint8_t got[128];
+        int n = ns[ni];
+        int count, i;
+
+        seq_lane_pattern_defaults(&pat);
+        pat.steps = (uint8_t)n;
+        pat.playhead = SEQ_PH_DRUNK;
+        pat.seed = 0xBEEF01u;
+        count = run_collect(&ss, &pat, NULL, got, (int)sizeof got, 5 * n + 4);
+        CHECK(got[0] == 0, "drunk starts on step 0");
+        for (i = 1; i < count; i++) {
+            int d = ((int)got[i] - (int)got[i - 1] + n) % n;
+
+            if (d != 1 && d != n - 1) break;
+        }
+        CHECK(i == count, "drunk moves exactly one step each tick, wrapping");
+    }
+}
+
+static void test_shuf(void)
+{
+    static const int ns[] = { 1, 2, 5, 16 };
+    int ni;
+
+    for (ni = 0; ni < 4; ni++) {
+        seq_lane_pattern_t pat;
+        seq_stepseq_t ss;
+        uint8_t got[512];
+        int n = ns[ni];
+        int count, i, bag;
+
+        seq_lane_pattern_defaults(&pat);
+        pat.steps = (uint8_t)n;
+        pat.playhead = SEQ_PH_SHUF;
+        pat.seed = 0xF00D11u;
+        count = run_collect(&ss, &pat, NULL, got, (int)sizeof got, 3 * n);
+        CHECK(count == 3 * n, "shuf produced a step per window");
+        for (bag = 0; bag + n <= count; bag += n) {
+            uint8_t seen[SEQ_LANE_STEPS];
+
+            memset(seen, 0, sizeof seen);
+            for (i = 0; i < n; i++) seen[got[bag + i]]++;
+            for (i = 0; i < n; i++)
+                if (seen[i] != 1) break;
+            CHECK(i == n, "shuf bag covers every step before it reshuffles");
+        }
+    }
+}
+
+static void test_rand(void)
+{
+    static const int ns[] = { 1, 2, 5, 16 };
+    int ni;
+
+    for (ni = 0; ni < 4; ni++) {
+        seq_lane_pattern_t pat;
+        seq_stepseq_t ss;
+        uint8_t got[256];
+        int n = ns[ni];
+        int count, i;
+
+        seq_lane_pattern_defaults(&pat);
+        pat.steps = (uint8_t)n;
+        pat.playhead = SEQ_PH_RAND;
+        pat.seed = 0xC0DE01u;
+        count = run_collect(&ss, &pat, NULL, got, (int)sizeof got, 4 * n + 4);
+        for (i = 0; i < count; i++)
+            if (got[i] >= n) break;
+        CHECK(i == count, "rand stays inside N");
+    }
+}
+
+/* --------------------------------------------------------------- actions --- */
+
+static void test_actions(void)
+{
+    seq_lane_pattern_t pat;
+    seq_stepseq_t ss;
+    cap_t cap;
+    const cap_ev_t *ev;
+    int lane;
+
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 8;
+    pat.zoom = SEQ_LANE_ZOOM_16;
+    pat.playhead = SEQ_PH_FWD;
+    pat.seed = 0xACE01u;
+    for (lane = 0; lane < SEQ_LANE_COUNT; lane++) {
+        seq_lane_step_t *c = &pat.step[lane][0];
+
+        c->flags = SEQ_LANE_FLAG_ON;
+        c->note = 60;
+        c->velocity = 100;
+        c->length = 50;
+        c->humanize = 0;
+        c->chance = 100;
+    }
+    pat.step[1][0].action = SEQ_LANE_ACT_SKIP;
+    pat.step[2][0].action = SEQ_LANE_ACT_OCT_UP;
+    pat.step[3][0].action = SEQ_LANE_ACT_OCT_DOWN;
+    pat.step[4][0].action = SEQ_LANE_ACT_RATCH;
+    pat.step[4][0].ratchet = 1;         /* the action forces a burst */
+    pat.step[5][0].note = 61;
+    pat.step[5][0].action = SEQ_LANE_ACT_R_NOTE;
+    pat.step[6][0].action = SEQ_LANE_ACT_R_VEL;
+    pat.step[7][0].chance = 0;
+
+    run_collect(&ss, &pat, &cap, NULL, 0, 2);
+    CHECK(cap_count_on(&cap, 0) == 1, "PLAY fires one note");
+    CHECK(cap_count_on(&cap, 1) == 0, "SKIP fires nothing");
+    ev = cap_first_on(&cap, 2);
+    CHECK(ev && ev->note == 72, "OCT+1 transposes the lane note up an octave");
+    ev = cap_first_on(&cap, 3);
+    CHECK(ev && ev->note == 48, "OCT-1 transposes the lane note down");
+    ev = cap_first_on(&cap, 4);
+    CHECK(cap_count_on(&cap, 4) == 4, "RATCH fires a 4-repeat burst");
+    if (ev) {
+        int i, seen = 0, gaps_ok = 1;
+        uint32_t last = 0;
+
+        for (i = 0; i < cap.n; i++) {
+            if (cap.ev[i].lane != 4 || !(cap.ev[i].flags & SEQ_EVF_ON))
+                continue;
+            if (seen > 0 && cap.ev[i].tick <= last) gaps_ok = 0;
+            last = cap.ev[i].tick;
+            seen++;
+        }
+        CHECK(seen == 4, "the burst has four attacks");
+        CHECK(gaps_ok, "ratchet repeats are spaced, not simultaneous");
+    }
+    ev = cap_first_on(&cap, 5);
+    CHECK(ev != NULL, "R-NOTE still plays a note");
+    if (ev) {
+        int semi = ev->note % 12;
+        int in_set = semi == 0 || semi == 2 || semi == 4 || semi == 5 ||
+                     semi == 7 || semi == 9 || semi == 11;
+
+        CHECK(in_set, "R-NOTE picks from the C major set");
+        CHECK(ev->note / 12 == 61 / 12, "R-NOTE stays in the cell's octave");
+    }
+    ev = cap_first_on(&cap, 6);
+    CHECK(ev && ev->velocity >= 80 && ev->velocity <= 120,
+          "R-VEL stays within +-20 % of the stored velocity");
+    CHECK(cap_count_on(&cap, 7) == 0, "CHANCE 0 never fires");
+}
+
+/* The ratchet curve: rpitch rises across the burst in cents and rslope
+ * moves the velocity per repeat; the glide/vibrato fields reach the event. */
+static void test_ratchet_curve(void)
+{
+    seq_lane_pattern_t pat;
+    seq_stepseq_t ss;
+    cap_t cap;
+    const cap_ev_t *on[8];
+    int n = 0, i;
+
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 4;
+    pat.zoom = SEQ_LANE_ZOOM_16;
+    pat.playhead = SEQ_PH_FWD;
+    pat.seed = 0x77u;
+    pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][0].note = 60;
+    pat.step[0][0].velocity = 40;
+    pat.step[0][0].length = 100;
+    pat.step[0][0].ratchet = 4;
+    pat.step[0][0].rslope = 100;
+    pat.step[0][0].rpitch = 12;
+    pat.step[0][0].humanize = 0;
+    pat.step[1][0].flags = SEQ_LANE_FLAG_ON;
+    pat.step[1][0].note = 64;
+    pat.step[1][0].glide = 45;
+    pat.step[1][0].vibrato = 40;
+    pat.step[1][0].humanize = 0;
+    run_collect(&ss, &pat, &cap, NULL, 0, 2);
+    for (i = 0; i < cap.n; i++) {
+        if (cap.ev[i].lane == 0 && (cap.ev[i].flags & SEQ_EVF_ON) && n < 8)
+            on[n++] = &cap.ev[i];
+    }
+    CHECK(n == 4, "ratch pitch/slope: four attacks");
+    if (n == 4) {
+        CHECK(on[0]->cents == 0 && on[3]->cents == 1200,
+              "ratch pitch spreads rpitch over the burst in cents");
+        CHECK(on[0]->cents < on[1]->cents && on[1]->cents < on[2]->cents &&
+              on[2]->cents < on[3]->cents, "ratch pitch rises monotonically");
+        CHECK(on[0]->velocity < on[1]->velocity &&
+              on[1]->velocity < on[2]->velocity &&
+              on[2]->velocity < on[3]->velocity, "ratch slope rises");
+        CHECK(on[3]->velocity > on[0]->velocity,
+              "ratch slope +100 % makes the burst louder");
+    }
+    for (i = 0; i < cap.n; i++) {
+        if (cap.ev[i].lane == 1 && (cap.ev[i].flags & SEQ_EVF_ON)) break;
+    }
+    CHECK(i < cap.n, "glide lane fires");
+    if (i < cap.n) {
+        CHECK(cap.ev[i].glide_ms == 450, "glide reaches the event in ms");
+        CHECK(cap.ev[i].vibrato == 40, "vibrato reaches the event in %");
+        CHECK((cap.ev[i].flags & SEQ_EVF_SLIDE) != 0,
+              "a glide step carries the slide flag");
+    }
+}
+
+static void test_jump(void)
+{
+    seq_lane_pattern_t pat;
+    seq_stepseq_t ss;
+    uint8_t got[64];
+    int n, i, found = 0;
+
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 8;
+    pat.playhead = SEQ_PH_FWD;
+    pat.seed = 0x51u;
+    pat.step[0][1].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][1].action = SEQ_LANE_ACT_JUMP;
+    pat.step[0][1].jump = 5;
+    n = run_collect(&ss, &pat, NULL, got, (int)sizeof got, 6);
+    CHECK(got[0] == 0 && got[1] == 1, "fwd plays 0 then 1");
+    CHECK(got[2] == 5, "JUMP sends the shared playhead to the stored target");
+    for (i = 2; i < n; i++)
+        if (got[i] == 6 && got[i - 1] == 5) found = 1;
+    CHECK(found, "after the jump the playhead continues from the target");
+}
+
+static void test_nudge(void)
+{
+    seq_lane_pattern_t pat;
+    seq_stepseq_t ss;
+    cap_t cap;
+    const cap_ev_t *ev;
+
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 4;
+    pat.zoom = SEQ_LANE_ZOOM_16;    /* 24 ticks per step */
+    pat.playhead = SEQ_PH_FWD;
+    pat.seed = 3u;
+    pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][0].humanize = 0;
+    pat.step[0][0].nudge = 50;      /* half a step late = +12 ticks */
+    run_collect(&ss, &pat, &cap, NULL, 0, 2);
+    ev = cap_first_on(&cap, 0);
+    CHECK(ev && ev->tick >= 11 && ev->tick <= 13,
+          "nudge +50 % delays the attack by half a step");
+}
+
+/* ------------------------------------------------------------ determinism --- */
+
+static void test_determinism(void)
+{
+    seq_lane_pattern_t pat;
+    seq_stepseq_t a, b;
+    cap_t ca, cb;
+    uint8_t sa[64], sb[64];
+    int na, nb, i;
+
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 7;
+    pat.playhead = SEQ_PH_SHUF;
+    pat.seed = 0xDEADBEEFu;
+    for (i = 0; i < SEQ_LANE_COUNT; i++) {
+        pat.step[i][(i * 3) % 7].flags = SEQ_LANE_FLAG_ON;
+        pat.step[i][(i * 3) % 7].action =
+            (uint8_t)(i == 2 ? SEQ_LANE_ACT_R_NOTE :
+                      i == 3 ? SEQ_LANE_ACT_R_VEL :
+                      i == 4 ? SEQ_LANE_ACT_RATCH : SEQ_LANE_ACT_PLAY);
+        pat.step[i][(i * 3) % 7].chance = 80;
+        pat.step[i][(i * 3) % 7].humanize = 40;
+    }
+    na = run_collect(&a, &pat, &ca, sa, (int)sizeof sa, 24);
+    nb = run_collect(&b, &pat, &cb, sb, (int)sizeof sb, 24);
+    CHECK(na == nb && memcmp(sa, sb, (size_t)na) == 0,
+          "same seed gives the same playhead order");
+    CHECK(ca.n == cb.n, "same seed gives the same event count");
+    if (ca.n == cb.n) {
+        for (i = 0; i < ca.n; i++) {
+            if (memcmp(&ca.ev[i], &cb.ev[i], sizeof ca.ev[i]) != 0) break;
+        }
+        CHECK(i == ca.n, "same seed gives an identical event stream");
+    }
+}
+
+/* ------------------------------------------------------- lane voice track --- */
+
+static void engine_cfg(engine_t *e)
+{
+    engine_config_t cfg;
+
+    engine_config_defaults(&cfg);
+    cfg.max_voices = 16;
+    cfg.voice_budget = ENGINE_BUDGET_UNLIMITED;
+    cfg.track_type[0] = (uint8_t)engine_type_find("wavetable");
+    cfg.track_polyphony[0] = 8;
+    (void)engine_init(e, &cfg);
+    engine_flush_params(e);
+}
+
+typedef struct {
+    engine_t *e;
+    seq_out_state_t *st;
+} apply_ctx_t;
+
+static void apply_emit(void *user, const seq_event_t *ev)
+{
+    apply_ctx_t *c = user;
+
+    seq_apply_event_state(c->e, ev, c->st);
+}
+
+/* Two steps on one lane; the second has glide > 0 and the first is legato,
+ * so the lane's voice must be retargeted.  The engine must still hold exactly
+ * one voice, and the vibrato/glide must not produce a non-finite sample. */
+static void test_lane_voice(void)
+{
+    static seq_lane_pattern_t pat;
+    static seq_stepseq_t ss;
+    static engine_t e;
+    static seq_out_state_t st;
+    seq_stepseq_cfg_t cfg;
+    apply_ctx_t ctx;
+    float l[ENGINE_BLOCK_FRAMES], r[ENGINE_BLOCK_FRAMES];
+    uint32_t handle0 = ENGINE_VOICE_NONE;
+    int t, b, bad = 0;
+
+    engine_cfg(&e);
+    seq_out_state_init(&st);
+    ctx.e = &e;
+    ctx.st = &st;
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 4;
+    pat.zoom = SEQ_LANE_ZOOM_16;
+    pat.playhead = SEQ_PH_FWD;
+    pat.seed = 9u;
+    /* Step 0: note 60, legato past step 1's attack. */
+    pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][0].note = 60;
+    pat.step[0][0].length = 200;
+    pat.step[0][0].humanize = 0;
+    /* Step 1: note 72, glide 200 ms, vibrato 30 %. */
+    pat.step[0][1].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][1].note = 72;
+    pat.step[0][1].length = 50;
+    pat.step[0][1].glide = 20;
+    pat.step[0][1].vibrato = 30;
+    pat.step[0][1].humanize = 0;
+    seq_stepseq_cfg_defaults(&cfg);
+    cfg.track = 0;
+    seq_stepseq_bind(&ss, &pat, &cfg);
+    seq_stepseq_start(&ss, 0, apply_emit, &ctx);
+
+    /* Run into step 1 (24 ticks per step at 1/16). */
+    for (t = 0; t < 26; t++)
+        seq_stepseq_advance(&ss, 1, apply_emit, &ctx);
+    handle0 = st.lane[0][0].handle;
+    CHECK(st.lane[0][0].active, "the lane keeps a live voice across the glide");
+    CHECK(handle0 != ENGINE_VOICE_NONE, "the lane voice has a handle");
+    CHECK(engine_track_active(&e, 0) == 1,
+          "a glide step does not allocate a second voice");
+    CHECK(engine_active_voices(&e) == 1,
+          "the engine holds exactly one voice for the lane");
+
+    /* Render through the glide and vibrato: one voice, finite output. */
+    for (b = 0; b < 700; b++) {
+        engine_render(&e, l, r, ENGINE_BLOCK_FRAMES);
+        for (t = 0; t < ENGINE_BLOCK_FRAMES; t++) {
+            if (!isfinite(l[t]) || !isfinite(r[t])) bad = 1;
+        }
+    }
+    CHECK(bad == 0, "glide + vibrato never produce NaN/Inf");
+    CHECK(engine_track_active(&e, 0) >= 1, "the retargeted voice is still on");
+
+    /* A legato step with no glide retargets in place too (TIE flag). */
+    pat.step[0][2].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][2].note = 67;
+    pat.step[0][2].length = 200;
+    pat.step[0][2].humanize = 0;
+    while (seq_stepseq_step(&ss) != 2)
+        seq_stepseq_advance(&ss, 1, apply_emit, &ctx);
+    seq_stepseq_advance(&ss, 2, apply_emit, &ctx);
+    CHECK(engine_track_active(&e, 0) == 1,
+          "a legato tie (length > 100 %) reuses the lane's voice");
+
+    /* Stop releases every lane voice, and the engine finishes them. */
+    seq_stepseq_stop(&ss, apply_emit, &ctx);
+    for (b = 0; b < 1400; b++) engine_render(&e, l, r, ENGINE_BLOCK_FRAMES);
+    CHECK(engine_active_voices(&e) == 0, "stop releases the lane voices");
+}
+
+/* BUG_HUNT P3: a long note (length up to 255) and a short one (down to 3) set
+ * on the STEP page survive the load-time sanitise. */
+static void test_length_survives_sanitise(void)
+{
+    static seq_lane_pattern_t pat;
+    const uint8_t keep[] = { 3, 9, 150, 201, 230, 255 };
+    int i;
+
+    memset(&pat, 0, sizeof pat);
+    pat.steps = 16;
+    for (i = 0; i < 16; i++) seq_lane_defaults(&pat.step[0][i]);
+    for (i = 0; i < 6; i++) pat.step[0][i].length = keep[i];
+    seq_lane_pattern_sanitise(&pat);
+    for (i = 0; i < 6; i++)
+        CHECK(pat.step[0][i].length == keep[i], "step length survives the sanitise");
+}
+
+static void init_all_on_pat(seq_lane_pattern_t *pat, int steps, int zoom)
+{
+    int i;
+
+    seq_lane_pattern_defaults(pat);
+    pat->steps = (uint16_t)steps;
+    pat->zoom = (uint8_t)zoom;
+    pat->playhead = SEQ_PH_FWD;
+    pat->seed = 1u;
+    for (i = 0; i < steps; i++) {
+        seq_lane_step_t *c = seq_lane_cell(pat, 0, i);
+
+        if (!c) continue;
+        c->flags = SEQ_LANE_FLAG_ON;
+        c->note = (uint8_t)(48 + (i % 24));
+        c->velocity = 100;
+        c->length = 50;
+        c->humanize = 0;
+    }
+}
+
+/* Changing pat.steps mid-playback must not reset to step 0 and must stay
+ * phase-locked to the global transport clock (tick / d) % steps. */
+static void test_steps_edit_no_restart_and_phase_locked(void)
+{
+    static seq_lane_pattern_t pat1, pat_ref;
+    static seq_stepseq_t ss1, ss_ref;
+    static cap_t cap1, cap_ref;
+    seq_stepseq_cfg_t cfg;
+    uint32_t t;
+    int step_match_ok = 1;
+
+    init_all_on_pat(&pat1, 16, SEQ_LANE_ZOOM_16);
+    init_all_on_pat(&pat_ref, 12, SEQ_LANE_ZOOM_16);
+    cap_clear(&cap1);
+    cap_clear(&cap_ref);
+    seq_stepseq_cfg_defaults(&cfg);
+    cfg.track = 0;
+    seq_stepseq_bind(&ss1, &pat1, &cfg);
+    seq_stepseq_bind(&ss_ref, &pat_ref, &cfg);
+    seq_stepseq_start(&ss1, 0, cap_emit, &cap1);
+    seq_stepseq_start(&ss_ref, 0, cap_emit, &cap_ref);
+
+    for (t = 0; t < 100; t++) {
+        cap1.tick = t;
+        cap_ref.tick = t;
+        seq_stepseq_advance(&ss1, 1, cap_emit, &cap1);
+        seq_stepseq_advance(&ss_ref, 1, cap_emit, &cap_ref);
+    }
+
+    /* Change steps mid-step 4 (tick 100, d = 24). */
+    pat1.steps = 12;
+    cap_clear(&cap1);
+    cap_clear(&cap_ref);
+    for (t = 100; t < 400; t++) {
+        cap1.tick = t;
+        cap_ref.tick = t;
+        seq_stepseq_advance(&ss1, 1, cap_emit, &cap1);
+        seq_stepseq_advance(&ss_ref, 1, cap_emit, &cap_ref);
+        if (t == 120) {
+            CHECK(seq_stepseq_step(&ss1) == 5,
+                  "steps edit does not reset to step 0 at next boundary");
+        }
+        if (t >= 120) {
+            if (seq_stepseq_step(&ss1) != seq_stepseq_step(&ss_ref) ||
+                ss1.window_end != ss_ref.window_end)
+                step_match_ok = 0;
+        }
+    }
+    CHECK(step_match_ok, "steps edit stays phase-locked to global clock");
+}
+
+/* Changing pat.zoom mid-playback keeps step boundaries on multiples of d and
+ * returns in exact phase with a reference track at the original zoom. */
+static void test_zoom_edit_keeps_grid_sync(void)
+{
+    static seq_lane_pattern_t pat1, pat_ref;
+    static seq_stepseq_t ss1, ss_ref;
+    static cap_t cap1, cap_ref;
+    seq_stepseq_cfg_t cfg;
+    uint32_t t;
+    int triplet_aligned = 1, return_aligned = 1, events_match = 1;
+    int i;
+
+    init_all_on_pat(&pat1, 16, SEQ_LANE_ZOOM_16);
+    init_all_on_pat(&pat_ref, 16, SEQ_LANE_ZOOM_16);
+    cap_clear(&cap1);
+    cap_clear(&cap_ref);
+    seq_stepseq_cfg_defaults(&cfg);
+    cfg.track = 0;
+    seq_stepseq_bind(&ss1, &pat1, &cfg);
+    seq_stepseq_bind(&ss_ref, &pat_ref, &cfg);
+    seq_stepseq_start(&ss1, 0, cap_emit, &cap1);
+    seq_stepseq_start(&ss_ref, 0, cap_emit, &cap_ref);
+
+    for (t = 0; t < 50; t++) {
+        cap1.tick = t;
+        cap_ref.tick = t;
+        seq_stepseq_advance(&ss1, 1, cap_emit, &cap1);
+        seq_stepseq_advance(&ss_ref, 1, cap_emit, &cap_ref);
+    }
+
+    /* Switch to 1/16T (16 ticks/step) at tick 50; next boundary must be 64. */
+    pat1.zoom = SEQ_LANE_ZOOM_16T;
+    for (t = 50; t < 120; t++) {
+        cap1.tick = t;
+        cap_ref.tick = t;
+        seq_stepseq_advance(&ss1, 1, cap_emit, &cap1);
+        seq_stepseq_advance(&ss_ref, 1, cap_emit, &cap_ref);
+        if (t == 50)
+            CHECK(ss1.window_end == 64u, "zoom edit snaps window_end to next 16T grid");
+        if (t >= 64 && (t % 16u) == 0u) {
+            if (seq_stepseq_step(&ss1) != (int)((t / 16u) % 16u))
+                triplet_aligned = 0;
+        }
+    }
+    CHECK(triplet_aligned, "1/16T steps stay aligned to global tick / 16");
+
+    /* Switch back to 1/16 (24 ticks/step) at tick 120; next boundary is 144. */
+    pat1.zoom = SEQ_LANE_ZOOM_16;
+    cap_clear(&cap1);
+    cap_clear(&cap_ref);
+    for (t = 120; t < 480; t++) {
+        cap1.tick = t;
+        cap_ref.tick = t;
+        seq_stepseq_advance(&ss1, 1, cap_emit, &cap1);
+        seq_stepseq_advance(&ss_ref, 1, cap_emit, &cap_ref);
+        if (t == 120)
+            CHECK(ss1.window_end == 144u, "zoom return snaps window_end to next 1/16 grid");
+        if (t >= 144) {
+            if (seq_stepseq_step(&ss1) != seq_stepseq_step(&ss_ref) ||
+                ss1.window_end != ss_ref.window_end)
+                return_aligned = 0;
+        }
+    }
+    CHECK(return_aligned, "returning to 1/16 stays in exact phase with reference");
+
+    /* Compare ON events emitted from tick 144 onward. */
+    {
+        int j = 0;
+
+        for (i = 0; i < cap_ref.n; i++) {
+            if (!(cap_ref.ev[i].flags & SEQ_EVF_ON) || cap_ref.ev[i].tick < 144u)
+                continue;
+            while (j < cap1.n &&
+                   (!(cap1.ev[j].flags & SEQ_EVF_ON) || cap1.ev[j].tick < 144u))
+                j++;
+            if (j >= cap1.n ||
+                cap1.ev[j].tick != cap_ref.ev[i].tick ||
+                cap1.ev[j].note != cap_ref.ev[i].note) {
+                events_match = 0;
+                break;
+            }
+            j++;
+        }
+    }
+    CHECK(events_match, "returning to 1/16 emits ON events on exact reference ticks");
+}
+
+/* Starting a track mid-song (on-grid and mid-step) aligns window_end and
+ * deterministic playhead position to the global clock. */
+static void test_mid_song_start_aligns_to_clock(void)
+{
+    static seq_lane_pattern_t pat_ref, pat_a, pat_b;
+    static seq_stepseq_t ss_ref, ss_a, ss_b;
+    static cap_t cap_ref, cap_a, cap_b;
+    seq_stepseq_cfg_t cfg;
+    uint32_t t;
+    int a_ok = 1, b_ok = 1;
+
+    init_all_on_pat(&pat_ref, 16, SEQ_LANE_ZOOM_16);
+    init_all_on_pat(&pat_a, 16, SEQ_LANE_ZOOM_16);
+    init_all_on_pat(&pat_b, 16, SEQ_LANE_ZOOM_16);
+    cap_clear(&cap_ref);
+    cap_clear(&cap_a);
+    cap_clear(&cap_b);
+    seq_stepseq_cfg_defaults(&cfg);
+    cfg.track = 0;
+    seq_stepseq_bind(&ss_ref, &pat_ref, &cfg);
+    seq_stepseq_bind(&ss_a, &pat_a, &cfg);
+    seq_stepseq_bind(&ss_b, &pat_b, &cfg);
+    seq_stepseq_start(&ss_ref, 0, cap_emit, &cap_ref);
+
+    for (t = 0; t < 240; t++) {
+        if (t == 72u) {
+            cap_a.tick = t;
+            seq_stepseq_start(&ss_a, t, cap_emit, &cap_a);
+            CHECK(seq_stepseq_step(&ss_a) == 3 && ss_a.window_end == 96u,
+                  "on-grid mid-song start aligns step and window_end");
+        }
+        if (t == 80u) {
+            cap_b.tick = t;
+            seq_stepseq_start(&ss_b, t, cap_emit, &cap_b);
+            CHECK(ss_b.window_end == 96u && cap_count_on(&cap_b, 0) == 0,
+                  "mid-step start waits for next grid boundary without late ON");
+        }
+        cap_ref.tick = t;
+        seq_stepseq_advance(&ss_ref, 1, cap_emit, &cap_ref);
+        if (t >= 72u) {
+            cap_a.tick = t;
+            seq_stepseq_advance(&ss_a, 1, cap_emit, &cap_a);
+            if (seq_stepseq_step(&ss_a) != seq_stepseq_step(&ss_ref) ||
+                ss_a.window_end != ss_ref.window_end)
+                a_ok = 0;
+        }
+        if (t >= 80u) {
+            cap_b.tick = t;
+            seq_stepseq_advance(&ss_b, 1, cap_emit, &cap_b);
+            if (t >= 96u &&
+                (seq_stepseq_step(&ss_b) != seq_stepseq_step(&ss_ref) ||
+                 ss_b.window_end != ss_ref.window_end))
+                b_ok = 0;
+        }
+    }
+    CHECK(a_ok, "on-grid mid-song start stays in lockstep with reference");
+    CHECK(b_ok, "mid-step mid-song start enters in lockstep on next boundary");
+    CHECK(cap_first_on(&cap_a, 0) && cap_first_on(&cap_a, 0)->tick == 72u,
+          "on-grid mid-song start fires first ON at tick 72");
+    CHECK(cap_first_on(&cap_b, 0) && cap_first_on(&cap_b, 0)->tick == 96u,
+          "mid-step start fires first ON on next boundary tick 96");
+}
+
+/* Editing steps right on a boundary (ss.tick == ss.window_end) must fire that
+ * boundary step instead of dropping it. */
+static void test_boundary_edit_does_not_drop_step(void)
+{
+    static seq_lane_pattern_t pat;
+    static seq_stepseq_t ss;
+    static cap_t cap;
+    seq_stepseq_cfg_t cfg;
+    uint32_t t;
+    const cap_ev_t *ev;
+
+    init_all_on_pat(&pat, 16, SEQ_LANE_ZOOM_16);
+    cap_clear(&cap);
+    seq_stepseq_cfg_defaults(&cfg);
+    cfg.track = 0;
+    seq_stepseq_bind(&ss, &pat, &cfg);
+    seq_stepseq_start(&ss, 0, cap_emit, &cap);
+
+    for (t = 0; t < 96u; t++) {
+        cap.tick = t;
+        seq_stepseq_advance(&ss, 1, cap_emit, &cap);
+    }
+    /* At t = 96, ss.tick == 96 == ss.window_end (boundary step 4 pending). */
+    CHECK(ss.tick == 96u && ss.window_end == 96u,
+          "test setup stops right on step boundary 96");
+    cap_clear(&cap);
+    pat.steps = 12;
+    cap.tick = 96u;
+    seq_stepseq_advance(&ss, 1, cap_emit, &cap);
+    ev = cap_first_on(&cap, 0);
+    CHECK(seq_stepseq_step(&ss) == 4 && ev && ev->tick == 96u &&
+          ev->note == (uint8_t)(48 + 4),
+          "boundary edit fires step 4 on tick 96 without dropping it");
+}
+
+/* Editing steps/zoom while bound and stopped must be picked up by
+ * seq_stepseq_start so the first advance does not cancel the entry step. */
+static void test_start_refreshes_stale_settings(void)
+{
+    static seq_lane_pattern_t pat;
+    static seq_stepseq_t ss;
+    static cap_t cap;
+    seq_stepseq_cfg_t cfg;
+    const cap_ev_t *ev;
+
+    init_all_on_pat(&pat, 16, SEQ_LANE_ZOOM_16);
+    cap_clear(&cap);
+    seq_stepseq_cfg_defaults(&cfg);
+    cfg.track = 0;
+    seq_stepseq_bind(&ss, &pat, &cfg);
+
+    /* Edit while stopped before mid-song start at tick 64 (4 * 16). */
+    pat.steps = 12;
+    pat.zoom = SEQ_LANE_ZOOM_16T;
+    cap.tick = 64u;
+    seq_stepseq_start(&ss, 64u, cap_emit, &cap);
+    seq_stepseq_advance(&ss, 1, cap_emit, &cap);
+    ev = cap_first_on(&cap, 0);
+    CHECK(seq_stepseq_step(&ss) == 4 && ss.window_end == 80u &&
+          ev && ev->tick == 64u && ev->note == (uint8_t)(48 + 4),
+          "mid-song start refreshes stale steps/zoom and fires step 4 at tick 64");
+}
+
+int main(void)
+{
+    test_length_survives_sanitise();
+    test_orders();
+    test_order_literals();
+    test_drunk();
+    test_shuf();
+    test_rand();
+    test_actions();
+    test_ratchet_curve();
+    test_jump();
+    test_nudge();
+    test_determinism();
+    test_lane_voice();
+    test_steps_edit_no_restart_and_phase_locked();
+    test_zoom_edit_keeps_grid_sync();
+    test_mid_song_start_aligns_to_clock();
+    test_boundary_edit_does_not_drop_step();
+    test_start_refreshes_stale_settings();
+    printf("%d checks, %d failures\n", checks, fails);
+    return fails ? 1 : 0;
+}

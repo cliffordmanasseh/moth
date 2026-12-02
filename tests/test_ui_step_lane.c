@@ -1,0 +1,561 @@
+/* STEP page: lane model, pad gesture and the idle page render, headless.
+ *
+ * - tap places a lane step with the brush defaults; hold selects it
+ *   (Step Lock); a knob edit changes only the selected step;
+ * - the pattern mirror (the sequencer's CURRENT storage) gets the note,
+ *   velocity, length, chance, ratchet and nudge, and the project keeps them;
+ * - the idle page (3x5 board + 16-step mini-bar + lock dots) passes the
+ *   panel/text-fit validators and every cell stays in its box.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "apps/composer/control/mapping.h"
+#include "apps/composer/control/step_lane.h"
+#include "apps/composer/frame/ui_knobs.h"
+#include "apps/composer/pages/step_lane_page.h"
+#include "model/project.h"
+#include "engine/engine.h"
+#include "engine/engines/sample_names.h"
+#include "ui/gfx.h"
+#include "ui/theme.h"
+#include "ui/backend_soft.h"
+#include "ui/ui_fmt.h"
+
+static int checks, fails;
+
+#define CHECK(cond, msg) do { \
+    checks++; \
+    if (!(cond)) { fails++; printf("FAIL: %s (line %d)\n", (msg), __LINE__); } \
+} while (0)
+
+static proj_project_t s_proj;
+static proj_pattern_t *s_pat;
+static int s_undos;
+
+/* Optional evidence: STEP_SHOTS_DIR=<dir> writes one PPM per picture. */
+static void shot(const ui_dl_t *dl, const char *name)
+{
+    static uint8_t fb[UI_FB_H][UI_FB_W][3];
+    const ui_theme_t *t = ui_theme_bigtype();
+    const char *dir = getenv("STEP_SHOTS_DIR");
+    const char *err = NULL;
+    char path[256];
+
+    if (!dir || !dir[0]) return;
+    memset(fb, 0, sizeof fb);
+    ui_backend_soft_render(dl, fb);
+    if (!ui_backend_soft_validate_palette(fb, t, &err)) {
+        printf("  palette: %s\n", err ? err : "?");
+        fails++;
+    }
+    ui_snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
+    (void)ui_backend_soft_write_ppm(fb, path);
+}
+
+static void test_undo(void *user, const proj_pattern_t *pat)
+{
+    (void)user;
+    (void)pat;
+    s_undos++;
+}
+
+static void reset(void)
+{
+    proj_init(&s_proj);
+    s_pat = proj_pattern(&s_proj, 0, s_proj.track[0].active);
+    step_lane_init();
+    step_lane_enter(0, s_pat);
+    s_undos = 0;
+}
+
+static int lane_count(void)
+{
+    int lane, step, n = 0;
+
+    for (lane = 0; lane < SEQ_LANE_COUNT; lane++) {
+        for (step = 0; step < (int)s_pat->lanes.steps && step < STEP_MAX_STEPS;
+             step++) {
+            const seq_lane_step_t *lc =
+                seq_lane_cell_const(&s_pat->lanes, lane, step);
+            if (lc && (lc->flags & SEQ_LANE_FLAG_ON)) n++;
+        }
+    }
+    return n;
+}
+
+static const seq_lane_step_t *lane_at(int lane, int step)
+{
+    const seq_lane_step_t *lc = seq_lane_cell_const(&s_pat->lanes, lane, step);
+    return (lc && (lc->flags & SEQ_LANE_FLAG_ON)) ? lc : NULL;
+}
+
+static void test_model_and_pad(void)
+{
+    step_lane_gesture_t g;
+
+    reset();
+    memset(&g, 0, sizeof g);
+
+    /* Brush: the defaults are the spec's, and a tap stamps them. */
+    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_NOTE) == 60, "brush note C4");
+    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_VEL) == 100, "brush velocity");
+    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_LEN) == 75, "brush length");
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_NOTE, 67, 0) == 1,
+          "brush note edit");
+    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_NOTE) == 67,
+          "brush keeps the new default");
+
+    /* Tap lane 2, step 0: places one cell in pat->lanes, nothing else. */
+    CHECK(step_lane_pad(&g, 0, s_pat, 2, 0, 1, 1000, 0, 0, test_undo, NULL)
+          == 0, "pad down only arms the tap");
+    CHECK(step_lane_pad(&g, 0, s_pat, 2, 0, 0, 1100, 0, 0, test_undo, NULL)
+          == 1, "tap places a step");
+    CHECK(s_undos == 1, "the tap pushed one undo snapshot");
+    CHECK(step_lane_on(0, 2, 0) == 1, "lane 2 step 0 is on");
+    CHECK(lane_count() == 1, "one step in pat->lanes");
+    CHECK(lane_at(2, 0) && lane_at(2, 0)->note == 67 &&
+          lane_at(2, 0)->velocity == 100,
+          "the lane step carries the brush defaults");
+    CHECK(lane_at(2, 0) && lane_at(2, 0)->length == 75,
+          "the length is the brush %");
+
+    /* Tap again: erase. */
+    CHECK(step_lane_pad(&g, 0, s_pat, 2, 0, 1, 2000, 0, 0, test_undo, NULL)
+          == 0, "second press arms");
+    CHECK(step_lane_pad(&g, 0, s_pat, 2, 0, 0, 2050, 0, 0, test_undo, NULL)
+          == 2, "a second tap erases");
+    CHECK(lane_count() == 0, "the lane step is gone");
+
+    /* A hold selects for Step Lock and never places or erases. */
+    CHECK(step_lane_pad(&g, 0, s_pat, 1, 4, 1, 3000, 0, 0, test_undo, NULL)
+          == 0, "hold press");
+    CHECK(step_lane_pad(&g, 0, s_pat, 1, 4, 0, 3400, 0, 0, test_undo, NULL)
+          == 3, "a 400 ms hold selects the step");
+    {
+        int lane = -1, step = -1;
+
+        CHECK(step_lane_selected(0, &lane, &step) == 1 && lane == 1 && step == 4,
+              "Step Lock is on lane 2 step 5");
+    }
+    CHECK(lane_count() == 0, "the hold placed nothing");
+
+    /* Shift+tap selects at once. */
+    CHECK(step_lane_pad(&g, 0, s_pat, 0, 0, 1, 4000, 1, 0, test_undo, NULL)
+          == 3, "Shift+tap selects");
+    {
+        int lane = -1, step = -1;
+
+        CHECK(step_lane_selected(0, &lane, &step) == 1 && lane == 0 && step == 0,
+              "Shift+tap moved the lock");
+    }
+
+    /* Drag paint: press lane 3 step 1, then step 2 and 3 place both. */
+    step_lane_clear_selection(0);
+    CHECK(step_lane_pad(&g, 0, s_pat, 3, 1, 1, 5000, 0, 0, test_undo, NULL)
+          == 0, "drag start");
+    CHECK(step_lane_pad(&g, 0, s_pat, 3, 2, 1, 5010, 0, 0, test_undo, NULL)
+          == 1, "drag paints step 2");
+    CHECK(step_lane_on(0, 3, 1) && step_lane_on(0, 3, 2),
+          "both dragged steps are placed");
+    CHECK(!step_lane_on(0, 3, 0), "the lane before the drag stays empty");
+    CHECK(step_lane_pad(&g, 0, s_pat, 3, 2, 0, 5020, 0, 0, test_undo, NULL)
+          == 0, "release after a drag does not toggle");
+}
+
+static void test_step_lock_knob(void)
+{
+    step_lane_gesture_t g;
+    int before;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    /* Three steps with the brush defaults. */
+    for (int c = 0; c < 3; c++) {
+        (void)step_lane_pad(&g, 0, s_pat, 0, c, 1, 100u, 0, 0, test_undo, NULL);
+        (void)step_lane_pad(&g, 0, s_pat, 0, c, 0, 150u, 0, 0, test_undo, NULL);
+    }
+    CHECK(lane_count() == 3, "three steps placed");
+    /* Lock step 1 and raise its velocity. */
+    CHECK(step_lane_pad(&g, 0, s_pat, 0, 1, 1, 1000, 0, 0, test_undo, NULL)
+          == 0, "lock press");
+    CHECK(step_lane_pad(&g, 0, s_pat, 0, 1, 0, 1400, 0, 0, test_undo, NULL)
+          == 3, "lock step 1");
+
+    before = step_lane_value(0, 0, 0, STEP_PARAM_VEL);
+    CHECK(before == 100, "selected step starts at the brush velocity");
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_VEL, 40, 0) == 1,
+          "the knob edits the locked step");
+    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_VEL) == 40,
+          "only the selected step's velocity changed");
+    {
+        int off = 0;
+
+        for (int i = 0; i < 3; i += 2)
+            if (i != 1 && step_lane_at(0, 0, i, STEP_PARAM_VEL) != 100) off++;
+        CHECK(off == 0, "the other steps are untouched");
+        CHECK(step_lane_value(0, 0, 0, STEP_PARAM_VEL) == 40,
+              "the locked step reads back");
+    }
+    CHECK(step_lane_locked(0, 0, 1) == 1, "the edited step carries a lock dot");
+    CHECK(step_lane_locked(0, 0, 0) == 0, "a brush-placed step is unlocked");
+
+    /* Hold, then turn a real knob: RATCHET (K5) edits only the held step. */
+    {
+        ui_ctx_t uc;
+
+        memset(&uc, 0, sizeof uc);
+        uc.p = &s_proj;
+        uc.track = 0;
+        CHECK(ui_step_knob(&uc, 5, 1, 0) == 1,
+              "a knob turn after the hold edits the held step");
+        CHECK(step_lane_at(0, 0, 1, STEP_PARAM_RATCH) == 2,
+              "the held step's ratchet is 2");
+        CHECK(step_lane_at(0, 0, 0, STEP_PARAM_RATCH) == 1 &&
+              step_lane_at(0, 0, 2, STEP_PARAM_RATCH) == 1,
+              "the other steps' ratchets are unchanged");
+        CHECK(ui_step_knob(&uc, 1, 1, 0) == 1,
+              "a second knob turn still edits the held step");
+        CHECK(step_lane_at(0, 0, 1, STEP_PARAM_VEL) == 41,
+              "the held step's velocity moved one point (40 -> 41)");
+    }
+    /* pat->lanes follows the locked edit, including GLIDE round-trip. */
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_GLIDE, 25, 0) == 1,
+          "the knob edits the locked step glide");
+    {
+        const seq_lane_step_t *lc = lane_at(0, 1);
+
+        CHECK(lc && lc->velocity == 41, "the lane velocity follows");
+        CHECK(lc && lc->glide == 25 && !(lc->flags & SEQ_LANE_FLAG_SAMPLE),
+              "synth glide writes directly into pat->lanes");
+    }
+    step_lane_invalidate();
+    step_lane_enter(0, s_pat);
+    CHECK(step_lane_at(0, 0, 1, STEP_PARAM_GLIDE) == 25,
+          "re-entering the pattern preserves synth glide from pat->lanes");
+    (void)step_lane_select(0, 0, 1);
+    /* Track-global cells ignore the selection. */
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_STEPS, 32, 0) == 1,
+          "STEPS is track-global");
+    CHECK(step_lane_steps(0) == 32, "STEPS changed");
+    CHECK(s_pat->length == 32u * (uint32_t)step_zoom_ticks(step_lane_zoom(0)),
+          "the pattern length follows STEPS");
+    CHECK(step_lane_selected(0, NULL, NULL) == 1,
+          "a global knob keeps the step selection");
+}
+
+static void test_zoom_reflow(void)
+{
+    step_lane_gesture_t g;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    for (int c = 0; c < 4; c++) {
+        (void)step_lane_pad(&g, 0, s_pat, 0, c, 1, 100u, 0, 0, test_undo, NULL);
+        (void)step_lane_pad(&g, 0, s_pat, 0, c, 0, 150u, 0, 0, test_undo, NULL);
+    }
+    CHECK(lane_count() == 4, "four steps placed in pat->lanes");
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 13, 0) == 1, "zoom to 1/64");
+    CHECK(lane_count() == 4, "reflow keeps every step in pat->lanes");
+    CHECK(s_pat->lanes.zoom == SEQ_LANE_ZOOM_32,
+          "lane block zoom maps 1/64 to fastest seq zoom");
+    for (int c = 0; c < 4; c++) {
+        CHECK(step_lane_on(0, 0, c) && lane_at(0, c) != NULL,
+              "the lane still holds the reflowed steps");
+    }
+}
+
+static void test_sample_track(void)
+{
+    ui_ctx_t uc;
+    ui_knob_slot_t slots[15];
+    step_lane_gesture_t g;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    memset(&uc, 0, sizeof uc);
+    uc.p = &s_proj;
+    uc.track = 0;
+    /* GLIDE becomes SAMPLE (#01..#64) on a sample-engine track. */
+    s_proj.track[0].engine = (uint8_t)ENGINE_ID_SAMPLE;
+    ui_step_knob_map(&uc, 0, slots);
+    CHECK(strcmp(slots[3].label, "SAMPLE") == 0,
+          "a sample track labels K3 SAMPLE");
+    CHECK(slots[3].value[0] == '#', "the SAMPLE value is #nn");
+    CHECK(ui_step_knob(&uc, 3, 1, 0) == 1, "SAMPLE turns");
+    ui_step_knob_map(&uc, 0, slots);
+    CHECK(strcmp(slots[3].value, "#02") == 0, "SAMPLE #02 is the default");
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 100u, 0, 1, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 150u, 0, 1, test_undo, NULL);
+    {
+        const seq_lane_step_t *lc = lane_at(0, 0);
+
+        CHECK(lc && (lc->flags & SEQ_LANE_FLAG_SAMPLE) && lc->glide == 1u,
+              "the placed step carries the native rack-slot flag (slot 2)");
+    }
+    step_lane_invalidate();
+    step_lane_enter(0, s_pat);
+    CHECK(step_lane_at(0, 0, 0, STEP_PARAM_GLIDE) == 2,
+          "re-entering the sample pattern restores 1-based slot #02");
+}
+
+static void test_pages(void)
+{
+    step_lane_gesture_t g;
+    step_page_view_t v;
+    composer_ui_state_t st;
+    int ticks;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_STEPS, 32, 0) == 1,
+          "STEPS 32 makes two pages");
+    CHECK(step_lane_page_count(0) == 2, "two pages");
+    ticks = step_zoom_ticks(step_lane_zoom(0));
+    /* Place on step 20 (page 2, column 4). */
+    (void)step_lane_pad(&g, 0, s_pat, 3, 20, 1, 100u, 0, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 3, 20, 0, 150u, 0, 0, test_undo, NULL);
+    CHECK(step_lane_on(0, 3, 20), "the step on page 2 is placed");
+    step_lane_page_view(&v, 0, 1, 0u, 0, -1);
+    CHECK(v.lane_count[4] == 1 && v.lane_count[0] == 0,
+          "page 2's mini-bar shows only page 2");
+    {
+        uint32_t tick = (uint32_t)20 * (uint32_t)ticks;
+
+        step_lane_page_view(&v, 0, 0, tick, 1, -1);
+        CHECK(v.play_col == -1, "a playhead on page 2 does not draw on page 1");
+        step_lane_page_view(&v, 0, 1, tick, 1, -1);
+        CHECK(v.play_col == 4, "the playhead lands on page 2 column 5");
+    }
+    /* A selection on page 2 must not light a pad on page 1. */
+    (void)step_lane_select(0, 3, 20);
+    memset(&st, 0, sizeof st);
+    st.mode = UI_MODE_STEP;
+    st.page = 0;
+    step_lane_publish(&st, 0, -1);
+    CHECK(st.step_held_row == -1 && st.step_held_col == -1,
+          "an off-page lock draws no pad");
+    CHECK(st.step_grid_mask[3] == 0, "page 1 shows no page-2 note");
+    st.page = 1;
+    step_lane_publish(&st, 0, -1);
+    CHECK(st.step_held_row == 3 && st.step_held_col == 4,
+          "page 2 lights the locked pad at column 5");
+    CHECK((st.step_grid_mask[3] & (1u << 4)) != 0,
+          "page 2 shows the note at column 5");
+}
+
+static void test_view_and_draw(void)
+{
+    step_lane_gesture_t g;
+    step_page_view_t v;
+    ui_dl_t dl;
+    const ui_theme_t *t = ui_theme_bigtype();
+    const char *err = NULL;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    for (int c = 0; c < 4; c++) {
+        (void)step_lane_pad(&g, 0, s_pat, 0, c, 1, 100u, 0, 0, test_undo, NULL);
+        (void)step_lane_pad(&g, 0, s_pat, 0, c, 0, 150u, 0, 0, test_undo, NULL);
+    }
+    (void)step_lane_pad(&g, 0, s_pat, 2, 2, 1, 200u, 0, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 2, 2, 0, 220u, 0, 0, test_undo, NULL);
+    CHECK(step_lane_pad(&g, 0, s_pat, 1, 6, 1, 300u, 0, 0, test_undo, NULL) == 0,
+          "select for the lock marker");
+    (void)step_lane_pad(&g, 0, s_pat, 1, 6, 0, 700u, 0, 0, test_undo, NULL);
+
+    step_lane_page_view(&v, 0, 0, 0u, 0, 1);
+    CHECK(v.page == 0 && v.pages == 1, "one page at 16 steps");
+    CHECK(v.cell[0].abbr && strcmp(v.cell[0].abbr, "NOTE") == 0,
+          "cell 0 is NOTE");
+    CHECK(v.cell[4].global && v.cell[9].global && v.cell[14].global,
+          "column 5 is track-global");
+    CHECK(strcmp(v.cell[13].value, "PLAY") == 0,
+          "ACTION defaults to PLAY");
+    CHECK(v.cell[0].value[0] == 'C', "NOTE formats as a note name");
+    CHECK(v.cell[4].value[0] != '\0' && v.cell[9].value[0] != '\0',
+          "ZOOM and STEPS have values");
+    CHECK(v.lane_count[2] == 2, "the mini-bar counts lane hits");
+    CHECK(v.sel_lane == 1 && v.sel_col == 6, "the selection reaches the view");
+
+    memset(&dl, 0, sizeof dl);
+    ui_dl_init(&dl);
+    step_lane_page_draw(&dl, t, &v);
+    shot(&dl, "step_idle");
+    {
+        size_t words = ui_dl_eve_entries(&dl);
+
+        printf("  EVE: idle STEP page %u words, %d commands\n",
+               (unsigned)words, dl.count);
+        CHECK(words < 1900, "the idle page stays inside the 1,900-word EVE budget");
+    }
+    CHECK(ui_backend_soft_validate_widget_rects(&dl, &err),
+          "the idle page has no overlapping widgets");
+    if (err) printf("  rect: %s\n", err);
+    err = NULL;
+    CHECK(ui_backend_soft_validate_bt_gaps(&dl, &err),
+          "the idle page has no text collisions");
+    if (err) printf("  gaps: %s\n", err);
+    err = NULL;
+    CHECK(ui_backend_soft_validate_text_fit(&dl, &err),
+          "the idle page passes the text-fit gate");
+    if (err) printf("  fit: %s\n", err);
+
+    /* Audit the picture itself: every cell's label and value is drawn,
+     * the 16 mini-bar columns sit on the bar row, and no ink is outside the
+     * panel (the text-fit validator above checked the last part). */
+    {
+        int bars = 0, labels = 0, values = 0;
+
+        for (int i = 0; i < dl.count; i++) {
+            const gfx_cmd_t *c = &dl.commands[i];
+
+            if (c->type == GFX_CMD_RECT) {
+                int x0 = c->data.rect.x0 < c->data.rect.x1
+                             ? c->data.rect.x0 : c->data.rect.x1;
+                int x1 = c->data.rect.x0 < c->data.rect.x1
+                             ? c->data.rect.x1 : c->data.rect.x0;
+
+                if (x1 - x0 == 12 && c->data.rect.y0 == 216 &&
+                    c->data.rect.y1 == 223)
+                    bars++;
+            } else if (c->type == GFX_CMD_TEXT) {
+                for (int k = 0; k < STEP_PARAM_COUNT; k++) {
+                    if (v.cell[k].label &&
+                        strncmp(c->data.text.text, v.cell[k].label,
+                                strlen(c->data.text.text)) == 0)
+                        labels++;
+                    if (v.cell[k].value[0] &&
+                        strcmp(c->data.text.text, v.cell[k].value) == 0)
+                        values++;
+                }
+            }
+        }
+        CHECK(bars == 16, "all 16 mini-bar columns draw on the bar row");
+        CHECK(labels >= 15, "every one of the 15 cell labels draws");
+        CHECK(values >= 15, "every one of the 15 cell values draws");
+    }
+
+    /* Step Lock: an edited step carries a lock dot in its value cell and on
+     * the mini-bar. */
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_VEL, 40, 0) == 1,
+          "lock-note velocity edit for the shot");
+    step_lane_page_view(&v, 0, 0, 0u, 0, 5);
+    CHECK(v.cell[1].locked == 1, "the edited cell shows its lock dot");
+    CHECK(v.lock_col[6] == 1, "the mini-bar shows the column's lock dot");
+    CHECK(strcmp(v.bot_l, "LOCK V2 S07") == 0, "the footer names the lock");
+    memset(&dl, 0, sizeof dl);
+    ui_dl_init(&dl);
+    step_lane_page_draw(&dl, t, &v);
+    shot(&dl, "step_lock");
+    err = NULL;
+    CHECK(ui_backend_soft_validate_text_fit(&dl, &err),
+          "the locked page also passes text-fit");
+
+    /* Playing: the playhead column is red and lands on page 0 col 5. */
+    {
+        uint32_t tick = 5u * (uint32_t)step_zoom_ticks(step_lane_zoom(0));
+
+        step_lane_page_view(&v, 0, 0, tick, 1, -1);
+        CHECK(v.play_col == 5, "the playhead follows the sequencer tick");
+        memset(&dl, 0, sizeof dl);
+        ui_dl_init(&dl);
+        step_lane_page_draw(&dl, t, &v);
+        shot(&dl, "step_playhead");
+        err = NULL;
+        CHECK(ui_backend_soft_validate_text_fit(&dl, &err),
+              "the playing page also passes text-fit");
+    }
+}
+
+/* BUG_HUNT 29: a pattern with no lane data takes its step count from its
+ * length, not from a stale lanes.steps (the demo had 1 for a 16-step bar,
+ * so only the first STEP pad worked). */
+static void test_steps_from_length(void)
+{
+    reset();
+    if (proj_pattern_has_lanes(s_pat)) {
+        CHECK(0, "fresh pattern has no lane data");
+        return;
+    }
+    s_pat->lanes.steps = 1;
+    s_pat->length = 16u * PROJ_STEP_TICKS;
+    step_lane_init();
+    step_lane_enter(0, s_pat);
+    CHECK(step_lane_steps(0) == 16, "a 16-step pattern shows 16 steps");
+}
+
+/* BUG_HUNT 44: a pattern WITH lane data but a stale lanes.steps of 1 (the
+ * demo's even tracks) must also show its real 16 steps. */
+static void test_steps_from_length_with_lanes(void)
+{
+    reset();
+    step_lane_init();
+    step_lane_enter(0, s_pat);
+    step_lane_tap(0, s_pat, 0, 0, 0);
+    CHECK(proj_pattern_has_lanes(s_pat), "pattern has lane data");
+    s_pat->lanes.steps = 1;
+    s_pat->length = 16u * PROJ_STEP_TICKS;
+    step_lane_init();
+    step_lane_enter(0, s_pat);
+    CHECK(step_lane_steps(0) == 16, "lane data + stale steps=1 shows 16");
+}
+
+static void test_note_scale_quantize(void)
+{
+    proj_project_t *gp = proj_get();
+    uint8_t saved_root = gp->scale_root;
+    uint8_t saved_type = gp->scale_type;
+    int chrom = composer_scale_type_chromatic();
+
+    /* Scale index 0 is major (not chromatic): C major skips C#4 (61) -> D4 (62)
+     * and steps down from C4 (60) -> B3 (59) -> A3 (57). */
+    gp->scale_root = 0;
+    gp->scale_type = 0;
+    CHECK(step_lane_step_value(STEP_PARAM_NOTE, 60, 1, 0, 0) == 62,
+          "C major NOTE +1 goes C4 -> D4");
+    CHECK(step_lane_step_value(STEP_PARAM_NOTE, 60, -1, 0, 0) == 59,
+          "C major NOTE -1 goes C4 -> B3");
+    CHECK(step_lane_step_value(STEP_PARAM_NOTE, 59, -1, 0, 0) == 57,
+          "C major NOTE -1 goes B3 -> A3");
+
+    /* Chromatic steps semitone by semitone. */
+    gp->scale_root = 0;
+    gp->scale_type = (uint8_t)chrom;
+    CHECK(step_lane_step_value(STEP_PARAM_NOTE, 60, 1, 0, 0) == 61,
+          "chromatic NOTE +1 goes C4 -> C#4");
+    CHECK(step_lane_step_value(STEP_PARAM_NOTE, 60, -1, 0, 0) == 59,
+          "chromatic NOTE -1 goes C4 -> B3");
+
+    /* A natural minor (root 9, type 1): A4 (69) -> B4 (71) -> C5 (72). */
+    gp->scale_root = 9;
+    gp->scale_type = 1;
+    CHECK(step_lane_step_value(STEP_PARAM_NOTE, 69, 1, 0, 0) == 71,
+          "A minor NOTE +1 goes A4 -> B4");
+    CHECK(step_lane_step_value(STEP_PARAM_NOTE, 71, 1, 0, 0) == 72,
+          "A minor NOTE +1 goes B4 -> C5");
+
+    /* Shift bypasses scale quantization (uses shift_step). */
+    CHECK(step_lane_step_value(STEP_PARAM_NOTE, 60, 1, 1, 0) == 72,
+          "SHIFT NOTE +1 jumps an octave regardless of scale");
+
+    gp->scale_root = saved_root;
+    gp->scale_type = saved_type;
+}
+
+int main(void)
+{
+    test_steps_from_length_with_lanes();
+    test_steps_from_length();
+    test_note_scale_quantize();
+    test_model_and_pad();
+    test_step_lock_knob();
+    test_zoom_reflow();
+    test_sample_track();
+    test_pages();
+    test_view_and_draw();
+    printf("test_ui_step_lane: %d checks, %d failures\n", checks, fails);
+    return fails ? 1 : 0;
+}

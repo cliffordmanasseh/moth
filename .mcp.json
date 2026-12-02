@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "moth": {
+      "command": "python3",
+      "args": ["tools/moth_mcp.py"]
+    }
+  }
+}

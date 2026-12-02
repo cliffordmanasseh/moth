@@ -1,0 +1,37 @@
+# fm demo: 4-operator chain, 4 -> 3 -> 2 -> 1
+rate 44100
+duration 2.2
+seed 2
+pool 128
+
+track 1 engine fm
+track 1 volume 0.8
+track 1 pan 0.1
+track 1 poly 8
+track 1 param 0 0
+track 1 param 1 1
+track 1 param 2 2
+track 1 param 3 3
+track 1 param 4 4
+track 1 param 5 1.0
+track 1 param 6 0.55
+track 1 param 7 0.45
+track 1 param 8 0.35
+track 1 param 9 0.15
+track 1 param 14 0.4
+track 1 param 15 0.4
+track 1 param 16 0.4
+track 1 param 17 0.4
+track 1 param 18 0.6
+track 1 param 19 0.6
+track 1 param 20 0.6
+track 1 param 21 0.6
+track 1 param 22 0.3
+track 1 param 23 0.3
+track 1 param 24 0.3
+track 1 param 25 0.3
+
+0.000 note_on 1 60 100
+0.900 note_on 1 67 85
+1.500 note_off 1 60
+1.900 note_off 1 67

@@ -1,0 +1,26 @@
+build/
+*.o
+*.d
+*.map
+__pycache__/
+*.pyc
+
+# Profiler dumps
+callgrind.out.*
+config.mk
+
+# Markdown notes (tracked docs like README.md, THIRD_PARTY.md, docs/MANUAL.md remain tracked)
+*.md
+
+# Build outputs, binaries, and local scratch
+tools/ps2fix/ps2fix
+*.elf
+*.bin
+*.ppf
+*.hex
+*.ps2
+*.ppm
+*.log
+*.swp
+.DS_Store
+.claude/
