@@ -1529,6 +1529,7 @@ int main(void)
                                  (rack_status() == RACK_LOADING) ||
                                  (g_ses.bg_state != 0u) ||
                                  (cue_state() != CUE_IDLE) ||
+                                 save_active() ||
                                  (g_proj_dirty != 0u);
             sched_st.input_busy = (uint32_t)(now_ms - s_last_input_ms) < 20u;
 
