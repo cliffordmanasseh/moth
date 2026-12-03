@@ -38,7 +38,9 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
     /* A glide or a legato tie keeps the lane's voice: retarget it and
      * let the engine's cents ramp slew the pitch.  Any other attack (or
      * a per-step sample slot) starts a new voice. */
-    if (ev->lane_sample == 0u &&
+    /* A glide link from another lane is a new attack that slides from the
+     * linked note, so it never takes over this lane's own voice. */
+    if (ev->lane_sample == 0u && ev->lane_glide_from == 0u &&
         (ev->flags & (SEQ_EVF_SLIDE | SEQ_EVF_TIE)) && ls->active &&
         engine_voice_alive(o->engine, ls->handle)) {
         if (engine_voice_retarget(o->engine, ls->handle, ev->note,
@@ -70,10 +72,18 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
         (uint8_t)(vibrato > 0 ? vibrato : 0),
         n > 0 ? vl : NULL, n);
     ls->active = ls->handle != ENGINE_VOICE_NONE;
+    if (ls->active && ls->bend != 0)
+        (void)engine_voice_set_bend(o->engine, ls->handle, ls->bend);
     /* A note that has to steal a voice starts after the fade and has no handle
      * yet: remember it so its OFF still reaches it by note number (P5). */
     ls->pending = ls->active ? 0u : 1u;
     if (ev->lane_sample == 0u && (ev->flags & SEQ_EVF_SLIDE) &&
+        glide_ms > 0 && ev->lane_glide_from != 0u &&
+        ls->handle != ENGINE_VOICE_NONE) {
+        (void)engine_voice_glide_from(o->engine, ls->handle,
+                                      (int)ev->lane_glide_from, 0,
+                                      (uint16_t)glide_ms);
+    } else if (ev->lane_sample == 0u && (ev->flags & SEQ_EVF_SLIDE) &&
         glide_ms > 0 && ls->has_last && ls->handle != ENGINE_VOICE_NONE) {
         (void)engine_voice_glide_from(o->engine, ls->handle,
                                       (int)ls->last_note, ls->last_cents,
@@ -82,6 +92,20 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
     ls->has_last = 1;
     ls->last_note = ev->note;
     ls->last_cents = (int16_t)cents;
+}
+
+void seq_out_lane_bend(seq_out_state_t *st, engine_t *e, int track, int lane,
+                       int16_t cents)
+{
+    seq_out_lane_t *ls;
+
+    if (!st || track < 0 || track >= SEQ_MAX_TRACKS ||
+        lane < 0 || lane >= SEQ_LANE_COUNT)
+        return;
+    ls = &st->lane[track][lane];
+    ls->bend = cents;
+    if (e && ls->active && engine_voice_alive(e, ls->handle))
+        (void)engine_voice_set_bend(e, ls->handle, cents);
 }
 
 /* A lane note-off releases exactly the lane's voice (its note may have moved

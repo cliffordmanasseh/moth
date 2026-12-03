@@ -29,6 +29,7 @@ typedef struct {
     uint8_t screen_brt;          /* 10..100 */
     uint8_t led_brt;             /* 10..100 */
     uint8_t autosave;            /* 0 or 1 */
+    uint8_t step_view;           /* STEP default view: 0 LANES, 1 PIANO */
 } settings_prefs_t;
 
 #if defined(__arm__)
@@ -63,6 +64,7 @@ static __attribute__((noinline)) void ensure_prefs(void)
     s_prefs.screen_brt = 100u;
     s_prefs.led_brt = 100u;
     s_prefs.autosave = 1u;
+    s_prefs.step_view = 0u;
 }
 
 void ui_settings_notify_prefs(void)
@@ -97,6 +99,13 @@ void ui_settings_set_led_brt(int pct)
 int ui_settings_autosave(void) { ensure_prefs(); return s_prefs.autosave != 0u; }
 void ui_settings_set_autosave(int on) { ensure_prefs(); s_prefs.autosave = (uint8_t)(on != 0); }
 
+int ui_settings_step_view(void) { ensure_prefs(); return (int)s_prefs.step_view; }
+void ui_settings_set_step_view(int view)
+{
+    ensure_prefs();
+    s_prefs.step_view = (uint8_t)(view == 1 ? 1u : 0u);
+}
+
 size_t ui_settings_pack(void *buf, size_t cap)
 {
     uint8_t *p = (uint8_t *)buf;
@@ -108,7 +117,9 @@ size_t ui_settings_pack(void *buf, size_t cap)
     p[2] = s_prefs.led_brt;
     p[3] = 0u;                   /* retired pad curve: kept for the layout */
     p[4] = s_prefs.autosave ? 1u : 0u;
-    return 5u;
+    if (cap < 6u) return 5u;
+    p[5] = s_prefs.step_view;    /* 2026-12-03: STEP default view */
+    return 6u;
 }
 
 int ui_settings_unpack(const void *buf, size_t len)
@@ -122,6 +133,7 @@ int ui_settings_unpack(const void *buf, size_t len)
         s_prefs.screen_brt = (uint8_t)ui_mode_clamp((int)p[1], 10, 100);
         s_prefs.led_brt = (uint8_t)ui_mode_clamp((int)p[2], 10, 100);
         s_prefs.autosave = (uint8_t)(p[4] != 0u);
+        s_prefs.step_view = (uint8_t)(len >= 6u && p[5] == 1u ? 1u : 0u);
         ui_settings_notify_prefs();
     }
     return 0;
@@ -157,6 +169,7 @@ void ui_settings_reset(void)
     s_prefs.screen_brt = 100u;
     s_prefs.led_brt = 100u;
     s_prefs.autosave = 1u;
+    s_prefs.step_view = 0u;
 }
 
 /* ------------------------------------------------------------ services --- */

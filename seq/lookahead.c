@@ -65,6 +65,7 @@ static void la_push(void *user, const seq_event_t *ev)
     slot->lane = ev->lane;
     slot->lane_vibrato = ev->lane_vibrato;
     slot->lane_sample = ev->lane_sample;
+    slot->lane_glide_from = ev->lane_glide_from;
     atomic_store_explicit(&la->head, head + 1u, memory_order_release);
 }
 
@@ -173,6 +174,7 @@ static inline void la_expand(const seq_la_event_t *e, seq_event_t *o)
         .lane_glide_ms = e->lane_glide_ms,
         .lane_vibrato = e->lane_vibrato,
         .lane_sample = e->lane_sample,
+        .lane_glide_from = e->lane_glide_from,
     };
 }
 

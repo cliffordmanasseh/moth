@@ -221,8 +221,8 @@ static void test_settings(ui_ctx_t *c)
     ui_display_enter(c);
     ui_display_knob_map(c, 0, slots);
     verify_slot_invariants("DISPLAY board", slots, 0);
-    CHECK(slots[1].field == 1 && !slots[2].mapped,
-          "DISPLAY maps its two rows");
+    CHECK(slots[1].field == 1 && slots[2].field == 2 && !slots[3].mapped,
+          "DISPLAY maps its three rows");
     ui_system_enter(c);
     ui_system_knob_map(c, 0, slots);
     verify_slot_invariants("SYSTEM board", slots, 0);

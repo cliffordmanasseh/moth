@@ -647,7 +647,8 @@ APP_RAMFUNC_HI static void autom_apply(void *user, int track, int kind, uint16_t
                         float value)
 {
     static const autom_apply_ctx_t cx = {
-        &g_engine, &g_fx, g_fxa_val, &g_fxa_dirty, g_fxt_val, &g_fxt_dirty
+        &g_engine, &g_fx, g_fxa_val, &g_fxa_dirty, g_fxt_val, &g_fxt_dirty,
+        &g_out_state
     };
     int cc = 0;
     int r;
@@ -1372,6 +1373,7 @@ int main(void)
     proj_set_session(&g_ses);
     boot_order_record(BOOT_SESSION);
     step_lane_init();               /* STEP lane store (.project_bss) */
+    step_lane_set_view_default_source(ui_settings_step_view);
     boot_order_record(BOOT_LANE_STORE);
     gen_board_init();               /* unified GEN source state         */
     boot_order_record(BOOT_GEN_BOARD);

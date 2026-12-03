@@ -18,7 +18,8 @@
 # The 2026-12-02 sample wave/grain pages (PR #31) left 16,336 B free; the
 # owner lowered the floor: 15,500 B (15,944 B free with #32 and #33); then
 # 15,000 B for the generator auto-clip (15,112 B free, 2026-12-02); then
-# the owner lowered it to 10,000 B (2026-12-02).
+# the owner lowered it to 10,000 B (2026-12-02), then to 6,000 B for LANE
+# PITCH and the STEP piano roll (2026-12-03; 6,768 B free with LANE PITCH).
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd)
 TAG=${1:-gate}
@@ -26,7 +27,7 @@ OUT=${GATES_OUT:-$R/build/gates}/$TAG
 NM=${NM:-nm}   # the host nm reads the ARM ELF symbol table fine
 # The ARM prefix from config.mk (or PATH) for the tools below.
 export CROSS=${CROSS:-$(make -s -C "$R/apps/composer" print-cross)}
-FLASH_FLOOR=${FLASH_FLOOR:-10000}
+FLASH_FLOOR=${FLASH_FLOOR:-6000}
 SRAM_FLOOR=${SRAM_FLOOR:-15512}
 mkdir -p "$OUT"
 

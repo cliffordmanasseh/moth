@@ -249,7 +249,7 @@ static int dl_has_text_below(const ui_dl_t *dl, const char *s, int y)
  * board is only as long as the page's row table. */
 static void test_rows_and_units(proj_project_t *p, play_t *pl)
 {
-    static const int rows[PG_COUNT] = { 2, 5, 5, 2, 5 };
+    static const int rows[PG_COUNT] = { 2, 5, 5, 3, 5 };
     static const char *const must[PG_COUNT] = {
         "OFF", "120.0 bpm", "60%", "100%", "PUSH ENC"
     };
@@ -509,13 +509,28 @@ static void test_display(proj_project_t *p, play_t *pl)
     s_ctx.shift = 0;
     CHECK(ui_settings_led_brt() == 100, "Shift+push resets LED BRT");
 
-    /* The retired knob-touch row is gone: the page has two rows and the
-     * former third dial is spare, so it cannot edit anything. */
+    /* The third dial (once the retired knob-touch row) is STEP VIEW: the
+     * STEP page's default view, LANES or PIANO, saved with the prefs. */
     pg_map(PG_DISPLAY, &s_ctx, 0, slots);
-    CHECK(!slots[2].mapped && slots[2].field == -1,
-          "the retired knob-touch row leaves the third dial spare");
-    CHECK(pg_knob(PG_DISPLAY, &s_ctx, 2, 1, 0) == 0,
-          "and the third dial edits nothing");
+    CHECK(slots[2].mapped && slots[2].field == 2 &&
+          strcmp(slots[2].label, "STEP VIEW") == 0,
+          "the third dial is STEP VIEW");
+    ui_settings_set_step_view(0);
+    CHECK(pg_knob(PG_DISPLAY, &s_ctx, 2, 1, 0) == 1 &&
+          ui_settings_step_view() == 1, "STEP VIEW turns to PIANO");
+    {
+        uint8_t payload[6];
+        const uint8_t old5[5] = { 0u, 100u, 100u, 0u, 1u };
+
+        CHECK(ui_settings_pack(payload, sizeof payload) == 6u &&
+              payload[5] == 1u, "STEP VIEW is saved in the sixth prefs byte");
+        CHECK(ui_settings_unpack(old5, sizeof old5) == 0 &&
+              ui_settings_step_view() == 0,
+              "a 5-byte prefs payload loads as LANES");
+        CHECK(ui_settings_unpack(payload, sizeof payload) == 0 &&
+              ui_settings_step_view() == 1, "and the 6-byte one restores PIANO");
+    }
+    ui_settings_set_step_view(0);
 
     /* Choice list drawing (REC QUANT) stays inside the display-list budget. */
     {

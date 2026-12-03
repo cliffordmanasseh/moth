@@ -105,6 +105,20 @@ typedef struct {
 #define SEQ_LANE_FLAG_ON     0x01u   /* the step has an event            */
 #define SEQ_LANE_FLAG_LOCKED 0x02u   /* USER_LOCK: generators skip it    */
 #define SEQ_LANE_FLAG_SAMPLE 0x04u   /* glide holds 0-based rack slot 0..63 */
+/* Glide link (STEP pad gesture): the step glides from the previous note of
+ * another lane, held in bits 4..6, instead of its own lane's.  A link to the
+ * step's own lane is stored as plain glide, without this flag.  Older
+ * firmware clears the bits on load and keeps the note and its glide time. */
+#define SEQ_LANE_FLAG_LINK   0x08u
+#define SEQ_LANE_LINK_SHIFT  4
+#define SEQ_LANE_LINK_MASK   0x70u
+
+/* The lane a step glides from through a link, or -1. */
+static inline int seq_lane_link_src(const seq_lane_step_t *s)
+{
+    if (!s || !(s->flags & 0x08u)) return -1;
+    return (int)((s->flags & 0x70u) >> 4);
+}
 
 /* One 16-step page of all 8 lanes (2048 bytes). */
 typedef struct {
@@ -181,6 +195,10 @@ void seq_lane_set_source(seq_lane_source_fn fn, void *user);
 seq_lane_step_t *seq_lane_cell(seq_lane_pattern_t *p, int lane, int step);
 const seq_lane_step_t *seq_lane_cell_const(const seq_lane_pattern_t *p,
                                            int lane, int step);
+
+/* The last step before `step` (not wrapping) that holds a note in `lane`,
+ * or -1.  Used to resolve a glide link's source note. */
+int seq_lane_prev_on(const seq_lane_pattern_t *p, int lane, int step);
 
 /* Step length in 96 PPQN ticks for a zoom value (unknown -> 1/16). */
 uint32_t seq_lane_zoom_ticks(int zoom);

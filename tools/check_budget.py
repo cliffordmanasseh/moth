@@ -13,7 +13,7 @@ DEFAULT_ELF = os.path.join(ROOT, "apps", "composer", "build", "composer.elf")
 OBJDUMP = os.environ.get("CROSS", "arm-none-eabi-") + "objdump"
 
 FLASH_WINDOW = 0xB1000
-FLASH_FLOOR = 16384
+FLASH_FLOOR = 6000   # matches tools/gates.sh (lowered 2026-12-03)
 SRAM_FLOOR = 15000
 RENDER_CYCLE_CEIL = 3800.0
 

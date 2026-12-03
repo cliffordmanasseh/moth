@@ -23,6 +23,7 @@
 #include "ui/theme.h"
 #include "ui/backend_soft.h"
 #include "ui/ui_fmt.h"
+#include "seq/harmony/scales.h"
 
 static int checks, fails;
 
@@ -617,6 +618,261 @@ static void test_step_copy_paste(void)
           "page 1 step 21 matches page 0 step 5");
 }
 
+/* ---- glide links and the PIANO view (2026-12-03) ------------------------ */
+
+static void place(int lane, int step, int note)
+{
+    step_lane_cell_t *c;
+
+    (void)step_lane_tap(0, s_pat, lane, step, 0);
+    c = step_lane_cell(0, lane, step);
+    c->v[STEP_PARAM_NOTE] = (int16_t)note;
+    step_lane_commit_cell(0, s_pat, lane, step, 0);
+}
+
+/* Hold two pads together for `ms`, then let go. */
+static int hold_pair(step_lane_gesture_t *g, int piano, int r1, int s1,
+                     int r2, int s2, uint32_t ms)
+{
+    int rc;
+
+    if (piano) {
+        (void)step_roll_pad(g, 0, s_pat, r1, s1, 1, 1000u, 0, 0, test_undo, NULL);
+        (void)step_roll_pad(g, 0, s_pat, r2, s2, 1, 1010u, 0, 0, test_undo, NULL);
+        rc = step_roll_pad(g, 0, s_pat, r2, s2, 0, 1010u + ms, 0, 0, test_undo, NULL);
+        (void)step_roll_pad(g, 0, s_pat, r1, s1, 0, 1020u + ms, 0, 0, test_undo, NULL);
+    } else {
+        (void)step_lane_pad(g, 0, s_pat, r1, s1, 1, 1000u, 0, 0, test_undo, NULL);
+        (void)step_lane_pad(g, 0, s_pat, r2, s2, 1, 1010u, 0, 0, test_undo, NULL);
+        rc = step_lane_pad(g, 0, s_pat, r2, s2, 0, 1010u + ms, 0, 0, test_undo, NULL);
+        (void)step_lane_pad(g, 0, s_pat, r1, s1, 0, 1020u + ms, 0, 0, test_undo, NULL);
+    }
+    return rc;
+}
+
+static void test_links(void)
+{
+    step_lane_gesture_t g;
+    const seq_lane_step_t *lc;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    /* Chord 1 on step 0 (lanes 0, 1), chord 2 on step 4 (lanes 2, 3). */
+    place(0, 0, 60);
+    place(1, 0, 64);
+    place(2, 4, 62);
+    place(3, 4, 67);
+
+    /* A short two-pad press on different lanes does nothing. */
+    CHECK(hold_pair(&g, 0, 0, 0, 2, 4, 100u) == 0 &&
+          step_lane_on(0, 2, 4) && step_lane_glide_src(0, 2, 4) < 0,
+          "a quick two-pad press does not link");
+
+    /* Held: the later note moves into the earlier note's lane and glides. */
+    CHECK(hold_pair(&g, 0, 0, 0, 2, 4, 600u) == STEP_PAD_LINKED,
+          "holding two notes links them");
+    CHECK(step_lane_on(0, 0, 4) && !step_lane_on(0, 2, 4),
+          "the first link moves the later note into the earlier lane");
+    lc = lane_at(0, 4);
+    CHECK(lc && lc->note == 62 && lc->glide == 10 &&
+          seq_lane_link_src(lc) < 0,
+          "same-lane link is plain glide (100 ms default)");
+    CHECK(step_lane_glide_src(0, 0, 4) == 0, "it glides from lane 1");
+
+    /* Fan-out: the same source to the other chord note, which stays put. */
+    CHECK(hold_pair(&g, 0, 0, 0, 3, 4, 600u) == STEP_PAD_LINKED,
+          "a second note links to the same source");
+    lc = lane_at(3, 4);
+    CHECK(lc && lc->glide == 10 && seq_lane_link_src(lc) == 0,
+          "fan-out: lane 4 glides from lane 1 through a link");
+
+    /* Relink lane 4 to lane 2's note (pad order does not matter).  Lane 2
+     * is free on step 4, so the note moves there, like a first link. */
+    CHECK(hold_pair(&g, 0, 3, 4, 1, 0, 600u) == STEP_PAD_RELINKED,
+          "linking a linked note to another source relinks it");
+    CHECK(step_lane_on(0, 1, 4) && !step_lane_on(0, 3, 4) &&
+          step_lane_glide_src(0, 1, 4) == 1,
+          "the relinked note moved into lane 2 and glides from it");
+
+    /* The same gesture again unlinks. */
+    CHECK(hold_pair(&g, 0, 1, 0, 1, 4, 600u) == STEP_PAD_UNLINKED,
+          "the gesture on a linked pair unlinks");
+    lc = lane_at(1, 4);
+    CHECK(lc && lc->glide == 0 && seq_lane_link_src(lc) < 0,
+          "unlink clears the glide and the link");
+
+    /* Not consecutive: a note sits between them in the source lane. */
+    place(0, 2, 65);
+    CHECK(hold_pair(&g, 0, 0, 0, 1, 4, 600u) == STEP_PAD_NOT_NEXT,
+          "only consecutive notes link");
+    CHECK(hold_pair(&g, 0, 0, 0, 1, 0, 600u) == 0,
+          "holding two notes of one chord does nothing");
+    CHECK(step_lane_link(0, s_pat, 0, 0, 1, 0, 0) == STEP_PAD_SAME_STEP,
+          "two notes on one step do not link");
+
+    /* Lane 1 is taken on step 4, so this link stays cross-lane, and it
+     * survives a reload of the lane view from the pattern. */
+    CHECK(hold_pair(&g, 0, 0, 2, 1, 4, 600u) == STEP_PAD_LINKED &&
+          seq_lane_link_src(lane_at(1, 4)) == 0, "a cross-lane link is stored");
+    step_lane_invalidate();
+    step_lane_enter(0, NULL);
+    step_lane_invalidate();
+    step_lane_enter(0, s_pat);
+    CHECK(step_lane_glide_src(0, 1, 4) == 0, "a link reloads from the pattern");
+
+    /* A quick two-pad press on one lane is still a two-step erase drag. */
+    reset();
+    memset(&g, 0, sizeof g);
+    place(5, 1, 60);
+    place(5, 3, 62);
+    CHECK(hold_pair(&g, 0, 5, 1, 5, 3, 50u) == 2 &&
+          !step_lane_on(0, 5, 1) && !step_lane_on(0, 5, 3),
+          "a quick press of two notes in a lane erases both, as before");
+
+    /* Sample tracks have no glide. */
+    reset();
+    (void)step_lane_tap(0, s_pat, 0, 0, 1);
+    (void)step_lane_tap(0, s_pat, 1, 2, 1);
+    CHECK(step_lane_link(0, s_pat, 0, 0, 1, 2, 1) == STEP_PAD_NO_GLIDE,
+          "sample tracks refuse a link");
+}
+
+static void test_piano(void)
+{
+    proj_project_t *gp = proj_get();
+    step_lane_gesture_t g;
+    char range[12];
+    int r, top, row60 = -1;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    gp->scale_root = 0;
+    gp->scale_type = (uint8_t)seq_scale_type_find("major");
+
+    /* Default view, toggle, drums. */
+    step_lane_set_view_default(STEP_VIEW_LANES);
+    CHECK(step_lane_view(0, 0) == STEP_VIEW_LANES, "default view LANES");
+    step_lane_set_view_default(STEP_VIEW_PIANO);
+    CHECK(step_lane_view(1, 0) == STEP_VIEW_PIANO, "the DISPLAY default applies");
+    CHECK(step_lane_view(1, 1) == STEP_VIEW_LANES, "drum tracks open in LANES");
+    CHECK(step_lane_toggle_view(1, 1) == STEP_VIEW_PIANO &&
+          step_lane_view(1, 1) == STEP_VIEW_PIANO, "a drum track can toggle");
+    CHECK(step_lane_toggle_view(0, 0) == STEP_VIEW_LANES &&
+          step_lane_toggle_view(0, 0) == STEP_VIEW_PIANO, "Shift+VIEW flips");
+
+    /* Rows follow C major, top = highest; the brush C4 sits on row 4. */
+    for (r = 0; r < 8; r++)
+        if (step_roll_row_note(0, r) == 60) row60 = r;
+    CHECK(row60 == 4, "the brush note C4 is on the fifth row");
+    for (r = 0; r < 8; r++) {
+        int n = step_roll_row_note(0, r);
+        int pc = n % 12;
+
+        CHECK(n >= 0 && (pc == 0 || pc == 2 || pc == 4 || pc == 5 ||
+                         pc == 7 || pc == 9 || pc == 11),
+              "every PIANO row is a C major note");
+        if (r > 0) CHECK(n < step_roll_row_note(0, r - 1), "rows rise upward");
+    }
+    CHECK(step_roll_row_is_root(0, row60), "C is lit as the root row");
+    step_roll_range(0, range, sizeof range);
+    CHECK(strcmp(range, "G3-G4") == 0, "the roll opens on G3-G4 (brush C4 on row 4)");
+
+    /* Tap places in lane 1, the next note follows it into lane 1. */
+    CHECK(step_roll_pad(&g, 0, s_pat, row60, 0, 1, 100u, 0, 0, test_undo, NULL) == 0 &&
+          step_roll_pad(&g, 0, s_pat, row60, 0, 0, 150u, 0, 0, test_undo, NULL) == 1,
+          "a PIANO tap places a note");
+    CHECK(step_roll_lane_of(0, 0, 60) == 0, "C4 went into lane 1");
+    (void)step_roll_pad(&g, 0, s_pat, row60 - 1, 1, 1, 200u, 0, 0, test_undo, NULL);
+    (void)step_roll_pad(&g, 0, s_pat, row60 - 1, 1, 0, 250u, 0, 0, test_undo, NULL);
+    CHECK(step_roll_lane_of(0, 1, step_roll_row_note(0, row60 - 1)) == 0,
+          "a melody stays in one lane");
+    /* A chord on step 0 takes the next free lanes. */
+    (void)step_roll_pad(&g, 0, s_pat, row60 - 2, 0, 1, 300u, 0, 0, test_undo, NULL);
+    (void)step_roll_pad(&g, 0, s_pat, row60 - 2, 0, 0, 350u, 0, 0, test_undo, NULL);
+    CHECK(step_roll_lane_of(0, 0, step_roll_row_note(0, row60 - 2)) == 1,
+          "a chord note takes another lane");
+    /* Tap on a note erases it. */
+    (void)step_roll_pad(&g, 0, s_pat, row60 - 2, 0, 1, 400u, 0, 0, test_undo, NULL);
+    CHECK(step_roll_pad(&g, 0, s_pat, row60 - 2, 0, 0, 450u, 0, 0, test_undo, NULL) == 2 &&
+          !step_lane_on(0, 1, 0), "a PIANO tap on a note erases it");
+
+    /* Hold selects the note's lane for Step Lock. */
+    {
+        int lane = -1, step = -1;
+
+        (void)step_roll_pad(&g, 0, s_pat, row60, 0, 1, 500u, 0, 0, test_undo, NULL);
+        CHECK(step_roll_pad(&g, 0, s_pat, row60, 0, 0, 900u, 0, 0, test_undo, NULL) == 3 &&
+              step_lane_selected(0, &lane, &step) && lane == 0 && step == 0,
+              "a PIANO hold selects the note");
+        step_lane_clear_selection(0);
+    }
+
+    /* Link in PIANO: C4 (step 0, lane 1) and E4 on step 2 in another lane. */
+    {
+        int row64 = -1;
+
+        for (r = 0; r < 8; r++)
+            if (step_roll_row_note(0, r) == 64) row64 = r;
+        place(4, 2, 64);
+        CHECK(row64 >= 0 && hold_pair(&g, 1, row60, 0, row64, 2, 600u)
+              == STEP_PAD_NOT_NEXT, "PIANO link checks consecutive notes");
+        place(4, 0, 62);
+        CHECK(hold_pair(&g, 1, row60 - 1, 0, row64, 2, 600u) == STEP_PAD_LINKED &&
+              step_roll_lane_of(0, 2, 64) == 4 && step_lane_glide_src(0, 4, 2) == 4,
+              "a PIANO link works on the notes under the pads");
+    }
+
+    /* Full step: eight notes on one step, a ninth is refused. */
+    reset();
+    memset(&g, 0, sizeof g);
+    for (r = 0; r < 8; r++) {
+        (void)step_roll_pad(&g, 0, s_pat, r, 5, 1, 100u, 0, 0, test_undo, NULL);
+        (void)step_roll_pad(&g, 0, s_pat, r, 5, 0, 150u, 0, 0, test_undo, NULL);
+    }
+    step_roll_scroll(0, 6);
+    for (r = 0; r < 8; r++)
+        if (step_roll_lane_of(0, 5, step_roll_row_note(0, r)) < 0) break;
+    (void)step_roll_pad(&g, 0, s_pat, r, 5, 1, 200u, 0, 0, test_undo, NULL);
+    CHECK(step_roll_pad(&g, 0, s_pat, r, 5, 0, 250u, 0, 0, test_undo, NULL)
+          == STEP_PAD_FULL, "a ninth note on a step is refused");
+
+    /* Scrolling moves the window and stops at C1..C6. */
+    top = step_roll_row_note(0, 0);
+    step_roll_scroll(0, 6);
+    CHECK(step_roll_row_note(0, 0) > top, "scroll up raises the rows");
+    for (r = 0; r < 40; r++) step_roll_scroll(0, 6);
+    CHECK(step_roll_row_note(0, 0) == 84, "the top row stops at C6");
+    for (r = 0; r < 40; r++) step_roll_scroll(0, -6);
+    CHECK(step_roll_row_note(0, 7) == 24, "the bottom row stops at C1");
+
+    /* LEDs: lane colour per note, piano rows published. */
+    {
+        composer_ui_state_t st;
+        uint8_t led[8][20][3], lc[3];
+
+        reset();
+        step_roll_scroll(0, -100);
+        step_roll_scroll(0, 0);
+        memset(&st, 0, sizeof st);
+        st.track_type = 0;
+        place(2, 0, step_roll_row_note(0, 7));
+        step_lane_publish(&st, 0, -1);
+        CHECK(st.step_view == STEP_VIEW_PIANO && st.step_pad[7][0] == 3,
+              "PIANO publishes the note on its pitch row with its lane");
+        composer_render_leds(&st, led);
+        composer_lane_colour(2, lc);
+        CHECK(led[7][0][0] == (uint8_t)((lc[0] * 3 + 2) / 4) &&
+              led[7][0][1] == (uint8_t)((lc[1] * 3 + 2) / 4),
+              "the pad shows lane 3's colour");
+        step_lane_set_view_default(STEP_VIEW_LANES);
+        (void)step_lane_toggle_view(0, 0);
+        step_lane_publish(&st, 0, -1);
+        CHECK(st.step_view == STEP_VIEW_LANES && st.step_pad[2][0] == 3,
+              "LANES publishes the same note on its lane row");
+    }
+    gp->scale_type = (uint8_t)seq_scale_type_find("chromatic");
+}
+
 int main(void)
 {
     test_steps_from_length_with_lanes();
@@ -629,6 +885,8 @@ int main(void)
     test_pages();
     test_step_copy_paste();
     test_view_and_draw();
+    test_links();
+    test_piano();
     printf("test_ui_step_lane: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

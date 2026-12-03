@@ -54,7 +54,7 @@ typedef struct {
     int16_t burst_pitch;    /* cents added per repeat                     */
     int16_t burst_slope;    /* velocity change per repeat                 */
     uint8_t sample;         /* 1..64 = rack slot 0..63, 0 = track default */
-    uint8_t pad;
+    uint8_t glide_from;     /* glide link source note, 0 = own lane       */
 } seq_lane_ev_t;
 
 typedef struct {

@@ -70,7 +70,8 @@ static const set_row_t s_rec_rows[] = {
 
 static const set_row_t s_display_rows[] = {
     { "SCREEN",  "SCREEN BRT", UI_SET_SCREEN_BRT, SET_RANGE },
-    { "LED",     "LED BRT",    UI_SET_LED_BRT,    SET_RANGE }
+    { "LED",     "LED BRT",    UI_SET_LED_BRT,    SET_RANGE },
+    { "STEP VIEW", "STEP VIEW", UI_SET_STEP_VIEW, SET_CHOICE }
 };
 
 /* The SYSTEM board keeps the five controls on row 1.  The read-only values are
@@ -94,7 +95,7 @@ static const set_page_t s_pages[SET_PAGE_COUNT] = {
     { "MIDI",   "T01",             s_midi_rows,    2u },
     { "SYNC",   "CLOCK SOURCE",    s_sync_rows,    5u },
     { "RECORD", "CLICK \xc2\xb7 QUANT", s_rec_rows, 5u },
-    { "DISPLAY", "SCREEN \xc2\xb7 LEDS", s_display_rows, 2u },
+    { "DISPLAY", "SCREEN \xc2\xb7 LEDS", s_display_rows, 3u },
     { "SYSTEM", "SETUP \xc2\xb7 INFO", s_system_rows, 5u }
 };
 
@@ -192,6 +193,7 @@ static int choice_count(int id)
     if (id == UI_SET_REC_QUANT) return SET_REC_QUANT_COUNT;
     if (id == UI_SET_DEF_ROOT) return 12;
     if (id == UI_SET_DEF_SCALE) return seq_scale_type_count();
+    if (id == UI_SET_STEP_VIEW) return 2;
     return 0;
 }
 
@@ -207,6 +209,7 @@ static int choice_get(const ui_ctx_t *c, int id)
                              SET_REC_QUANT_COUNT - 1);
     if (id == UI_SET_DEF_ROOT && c && c->p) return (int)c->p->scale_root;
     if (id == UI_SET_DEF_SCALE && c && c->p) return (int)c->p->scale_type;
+    if (id == UI_SET_STEP_VIEW) return ui_settings_step_view();
     return 0;
 }
 
@@ -219,6 +222,7 @@ static const char *choice_label(int id, int v)
         return s_rec_quant_names[ui_wrap_index(v, SET_REC_QUANT_COUNT)];
     if (id == UI_SET_DEF_ROOT) return s_root_names[ui_wrap_index(v, 12)];
     if (id == UI_SET_DEF_SCALE) return seq_scale_type_name(v);
+    if (id == UI_SET_STEP_VIEW) return v ? "PIANO" : "LANES";
     return "";
 }
 
@@ -237,6 +241,8 @@ static void choice_apply(ui_ctx_t *c, int id, int v)
         if (id == UI_SET_DEF_ROOT) c->p->scale_root = (uint8_t)v;
         else c->p->scale_type = (uint8_t)v;
         ui_settings_notify_scale(c);
+    } else if (id == UI_SET_STEP_VIEW) {
+        ui_settings_set_step_view(v);
     }
 }
 

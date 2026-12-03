@@ -82,7 +82,10 @@ static void seq_lane_sanitise(seq_lane_step_t *s)
 {
     if (!s) return;
     s->flags &= (uint8_t)(SEQ_LANE_FLAG_ON | SEQ_LANE_FLAG_LOCKED |
-                          SEQ_LANE_FLAG_SAMPLE);
+                          SEQ_LANE_FLAG_SAMPLE | SEQ_LANE_FLAG_LINK |
+                          SEQ_LANE_LINK_MASK);
+    if (!(s->flags & SEQ_LANE_FLAG_LINK))
+        s->flags &= (uint8_t)~SEQ_LANE_LINK_MASK;
     s->cents = (int16_t)clamp_i(s->cents, -SEQ_LANE_CENTS_MAX,
                                 SEQ_LANE_CENTS_MAX);
     s->note = (uint8_t)clamp_i(s->note, SEQ_LANE_NOTE_MIN, SEQ_LANE_NOTE_MAX);
@@ -346,4 +349,18 @@ const char *seq_lane_playhead_name(int mode)
 
     if ((unsigned)mode >= (unsigned)SEQ_PH_COUNT) mode = SEQ_PH_FWD;
     return names[mode];
+}
+
+int seq_lane_prev_on(const seq_lane_pattern_t *p, int lane, int step)
+{
+    int s;
+
+    if (!p || lane < 0 || lane >= SEQ_LANE_COUNT) return -1;
+    if (step > SEQ_LANE_MAX_STEPS) step = SEQ_LANE_MAX_STEPS;
+    for (s = step - 1; s >= 0; s--) {
+        const seq_lane_step_t *c = seq_lane_cell_const(p, lane, s);
+
+        if (c && (c->flags & SEQ_LANE_FLAG_ON)) return s;
+    }
+    return -1;
 }

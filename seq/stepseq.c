@@ -260,6 +260,7 @@ static void emit_event(seq_stepseq_t *ss, seq_emit_fn emit, void *user,
         out.lane_glide_ms = (uint16_t)((uint32_t)e->glide * 10u);
         out.lane_vibrato = e->vibrato;
         out.lane_sample = e->sample;
+        out.lane_glide_from = e->glide_from;
     }
     emit(user, &out);
 }
@@ -456,6 +457,18 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
             e->vibrato = c->vibrato;
             e->sample = is_sample
                 ? (uint8_t)(clamp_i(c->glide, 0, 63) + 1) : 0u;
+            /* A glide link slides from another lane's previous note. */
+            if (!is_sample && c->glide > 0u) {
+                int src = seq_lane_link_src(c);
+
+                if (src >= 0 && src != lane) {
+                    int ps = seq_lane_prev_on(ss->pat, src, step);
+                    const seq_lane_step_t *sc = ps >= 0
+                        ? seq_lane_cell_const(ss->pat, src, ps) : NULL;
+
+                    if (sc) e->glide_from = sc->note;
+                }
+            }
             e->burst_left = (uint8_t)(repeats > 1 ? repeats - 1 : 0);
             e->burst_gap = (uint16_t)gap;
             /* Pitch: rpitch semitones spread over the burst, in cents, added

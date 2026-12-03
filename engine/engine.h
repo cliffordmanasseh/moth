@@ -174,7 +174,7 @@ typedef struct {
     float cents_cur;            /* the ramp's current cents offset           */
     float cents_step;           /* cents added per block                     */
     int16_t pitch_applied;      /* cents last handed to the engine           */
-    uint16_t pitch_pad;
+    int16_t bend;               /* extra cents on top (lane pitch automation) */
     uint32_t vib_phase;         /* Q32 LFO phase                             */
     uint32_t age;
     float pending_velocity;
@@ -356,6 +356,10 @@ int engine_voice_retarget(engine_t *e, uint32_t handle, int note,
 int engine_voice_glide_from(engine_t *e, uint32_t handle,
                             int from_note, int16_t from_cents,
                             uint16_t glide_ms);
+/* engine_voice_set_bend: an extra cents offset added on top of the voice's
+ * note, glide ramp and vibrato (LANE PITCH automation).  Takes effect at
+ * once, keeps any running glide, and is clamped to +-ENGINE_CENTS_MAX. */
+int engine_voice_set_bend(engine_t *e, uint32_t handle, int16_t cents);
 void engine_voice_release(engine_t *e, uint32_t handle);
 
 void engine_note_off(engine_t *e, int track, int note);

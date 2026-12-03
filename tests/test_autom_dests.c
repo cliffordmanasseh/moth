@@ -20,6 +20,7 @@
 #include "engine/engines/wavetable.h"
 #include "model/session.h"
 #include "model/session_file.h"
+#include "seq/out.h"
 #include "seq/persist.h"
 
 static int g_pass, g_fail;
@@ -36,6 +37,7 @@ static volatile float s_fxa_val[32];
 static volatile uint32_t s_fxa_dirty;
 static volatile float s_fxt_val[FX_MAX_TRACKS][2];
 static volatile uint32_t s_fxt_dirty;
+static seq_out_state_t s_out;
 
 typedef struct {
     float params[ENGINE_MAX_PARAMS];
@@ -44,6 +46,7 @@ typedef struct {
     float send_a, send_b;
     float fxa[32];
     float fxt[2];
+    int16_t bend[SEQ_LANE_COUNT];
     int cc;
 } snap_t;
 
@@ -63,11 +66,12 @@ static void take(snap_t *s, int cc)
     for (int i = 0; i < 32; i++) s->fxa[i] = s_fxa_val[i];
     s->fxt[0] = s_fxt_val[0][0];
     s->fxt[1] = s_fxt_val[0][1];
+    for (int i = 0; i < SEQ_LANE_COUNT; i++) s->bend[i] = s_out.lane[0][i].bend;
     s->cc = cc;
 }
 
 static const autom_apply_ctx_t s_cx = {
-    &s_e, &s_fx, s_fxa_val, &s_fxa_dirty, s_fxt_val, &s_fxt_dirty
+    &s_e, &s_fx, s_fxa_val, &s_fxa_dirty, s_fxt_val, &s_fxt_dirty, &s_out
 };
 
 static int apply(int kind, uint16_t addr, float v)
@@ -89,6 +93,7 @@ static void init_engine(int type)
     ec.track_type[0] = (uint8_t)type;
     CHECK(engine_init(&s_e, &ec) == 0, "engine init type %d", type);
     memset(&s_fx, 0, sizeof s_fx);
+    seq_out_state_init(&s_out);
 }
 
 /* Abbreviations a destination name must not use as a word. */
@@ -249,6 +254,110 @@ static void test_legacy_lane_migrates_on_load(void)
           "compressor lane keeps its addr");
 }
 
+/* ------------------------------------------------------- LANE PITCH --- */
+
+static void lane_on(int lane, int note, uint16_t glide_ms)
+{
+    seq_event_t ev;
+
+    memset(&ev, 0, sizeof ev);
+    ev.track = 0;
+    ev.note = (uint8_t)note;
+    ev.velocity = 100;
+    ev.flags = SEQ_EVF_ON | (glide_ms ? SEQ_EVF_SLIDE : 0u);
+    ev.lane = (uint8_t)(lane + 1);
+    ev.lane_glide_ms = glide_ms;
+    seq_apply_event_state(&s_e, &ev, &s_out);
+}
+
+static const engine_voice_t *lane_voice(int lane)
+{
+    uint32_t h = s_out.lane[0][lane].handle;
+
+    if (!s_out.lane[0][lane].active || !engine_voice_alive(&s_e, h)) return NULL;
+    return &s_e.voices[h & 0xFFFFu];
+}
+
+static void render_blocks(int n)
+{
+    static float l[32], r[32];
+
+    for (int i = 0; i < n; i++) engine_render(&s_e, l, r, 32);
+}
+
+static void test_lane_pitch(void)
+{
+    const engine_voice_t *v, *v1;
+    char buf[16];
+
+    init_engine(engine_type_find("wavetable"));
+
+    /* A sounding lane note bends at once, both ways, and back to 0. */
+    lane_on(2, 60, 0);
+    v = lane_voice(2);
+    CHECK(v != NULL, "lane 3 voice is live");
+    if (!v) return;
+    (void)apply(PROJ_DEST_LANE_PITCH, 2, 1.0f);
+    CHECK(v->pitch_applied == 2400, "lane pitch 1.0 = +24 st (%d)", v->pitch_applied);
+    (void)apply(PROJ_DEST_LANE_PITCH, 2, 0.0f);
+    CHECK(v->pitch_applied == -2400, "lane pitch 0.0 = -24 st (%d)", v->pitch_applied);
+    (void)apply(PROJ_DEST_LANE_PITCH, 2, 0.5f + 7.0f / 48.0f);
+    CHECK(v->pitch_applied == 700, "lane pitch +7 st (%d)", v->pitch_applied);
+    (void)apply(PROJ_DEST_LANE_PITCH, 2, 0.5f);
+    CHECK(v->pitch_applied == 0, "lane pitch 0.5 = no change (%d)", v->pitch_applied);
+
+    /* Another lane's bend leaves this voice alone. */
+    lane_on(0, 64, 0);
+    v1 = lane_voice(0);
+    (void)apply(PROJ_DEST_LANE_PITCH, 0, 1.0f);
+    CHECK(v->pitch_applied == 0, "lane 1 bend does not move lane 3 (%d)", v->pitch_applied);
+    CHECK(v1 && v1->pitch_applied == 2400, "lane 1 bent");
+
+    /* A new note in a bent lane starts bent. */
+    (void)apply(PROJ_DEST_LANE_PITCH, 2, 0.5f + 12.0f / 48.0f);
+    lane_on(2, 67, 0);
+    v = lane_voice(2);
+    CHECK(v && v->pitch_applied == 1200, "new note starts with the lane bend (%d)",
+          v ? v->pitch_applied : -1);
+
+    /* A glide keeps the bend: it ends on the target note + bend. */
+    lane_on(2, 72, 50);
+    v = lane_voice(2);
+    CHECK(v != NULL, "glide keeps a live voice");
+    render_blocks(200);
+    CHECK(v && v->note == 72 && v->pitch_applied == 1200,
+          "glide lands on note + bend (note %d, cents %d)",
+          v ? v->note : -1, v ? v->pitch_applied : -1);
+
+    /* Bad lane addresses do nothing. */
+    (void)apply(PROJ_DEST_LANE_PITCH, 8, 1.0f);
+    CHECK(v && v->pitch_applied == 1200, "addr 8 ignored");
+
+    /* Pad rows put musical intervals on the grid; row 4 is no change. */
+    {
+        static const int want[8] = { 24, 12, 7, 5, 0, -7, -12, -24 };
+
+        for (int r = 0; r < 8; r++) {
+            float val = composer_autom_row_value(PROJ_DEST_LANE_PITCH, r);
+            int st = (int)lroundf((val - 0.5f) * 48.0f);
+
+            CHECK(st == want[r], "row %d = %d st (got %d)", r, want[r], st);
+            CHECK(composer_autom_value_row(PROJ_DEST_LANE_PITCH, val) == r,
+                  "row %d round-trips", r);
+        }
+        CHECK(composer_autom_row_value(PROJ_DEST_LEVEL, 0) == 1.0f &&
+              composer_autom_row_value(PROJ_DEST_LEVEL, 7) == 0.0f,
+              "other destinations keep the linear rows");
+    }
+
+    composer_autom_format_val(0, PROJ_DEST_LANE_PITCH, 0, 0.5f, buf, sizeof buf);
+    CHECK(strcmp(buf, "0ST") == 0, "format 0 (%s)", buf);
+    composer_autom_format_val(0, PROJ_DEST_LANE_PITCH, 0, 0.5f + 7.0f / 48.0f, buf, sizeof buf);
+    CHECK(strcmp(buf, "+7.0ST") == 0, "format +7 (%s)", buf);
+    composer_autom_format_val(0, PROJ_DEST_LANE_PITCH, 0, 0.0f, buf, sizeof buf);
+    CHECK(strcmp(buf, "-24.0ST") == 0, "format -24 (%s)", buf);
+}
+
 static void print_names(void)
 {
     for (int type = 0; type < engine_type_count(); type++) {
@@ -279,6 +388,7 @@ int main(int argc, char **argv)
     test_legacy_filt_cut_lane();
     test_reverb_decay_curve();
     test_legacy_lane_migrates_on_load();
+    test_lane_pitch();
     printf("test_autom_dests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

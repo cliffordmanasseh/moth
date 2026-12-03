@@ -475,7 +475,8 @@ static int read_automation(ses_bank_t *b, const uint8_t *data, size_t size)
             l->count = get16(&p);
             l->def = getf(&p);
             if (l->count > SES_AUTO_EVENTS) l->count = SES_AUTO_EVENTS;
-            if (l->kind > PROJ_DEST_MASTER_FX) l->kind = PROJ_DEST_ENGINE;
+            if (l->kind > PROJ_DEST_KIND_LAST) l->kind = PROJ_DEST_ENGINE;
+            if (l->kind == PROJ_DEST_LANE_PITCH && l->addr > 7u) l->addr = 0u;
             /* The old "FILT CUT" destination (TRACK_FX 2) is the track
              * filter cutoff (TRACK_FX 16 + DSP_FILTER_CUTOFF = 16), so the
              * knob, bypass and record paths find the same lane. */

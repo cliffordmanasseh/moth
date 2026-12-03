@@ -199,7 +199,7 @@
 <tr>
 <td><strong>View</strong> / Master FX</td>
 <td><strong>CLEAR</strong></td>
-<td></td>
+<td>on STEP: switch between the <strong>LANES</strong> and <strong>PIANO</strong> views</td>
 </tr>
 <tr>
 <td><strong>Shift</strong></td>
@@ -254,7 +254,7 @@ K11  K12  K13  K14  K15
 <p>LED colours are decided by the page, but a few rules hold everywhere:</p>
 <ul>
 <li>A lit page or mode pad means that page is open. The REC pad lights red while armed or recording.</li>
-<li>On STEP the playhead column moves across the grid while the transport runs.</li>
+<li>On STEP the playhead column moves across the grid while the transport runs, and each of the 8 lanes has its own colour (see <a href="#73-the-pad-grid-placing-steps">section 7.3</a>).</li>
 <li>On MIX the grid is the mixer: see <a href="#14-mix">section 14</a>.</li>
 </ul>
 <h2 id="4-the-screen-and-how-to-move-around">4. The screen and how to move around</h2>
@@ -318,19 +318,19 @@ K11  K12  K13  K14  K15
 <li><strong>Power on.</strong> Moth opens on the STEP page of <strong>track 1</strong>, showing the SOURCE carousel.</li>
 </ol>
 <p><img alt="Power-on state" src="manual/img/home.png" /></p>
-<ol start="2">
+<ol>
 <li><strong>Pick the manual step source.</strong> The card marked STEP is already focused. <strong>Push the encoder.</strong> The 15 knobs now show the step sequencer controls.</li>
 </ol>
 <p><img alt="The STEP board" src="manual/img/step_board.png" /></p>
-<ol start="3">
+<ol>
 <li><strong>Draw a pattern.</strong> In the pad grid, each <strong>row is a voice lane</strong> and each <strong>column is a step</strong>. Tap pads to put steps on and tap them again to take them off.</li>
 </ol>
 <p><img alt="Steps placed on three lanes" src="manual/img/step_steps.png" /></p>
-<ol start="4">
+<ol>
 <li><strong>Press PLAY.</strong> A moving column of lights shows the playhead. Press it again to stop.</li>
 </ol>
 <p><img alt="The playhead running" src="manual/img/step_playing.png" /></p>
-<ol start="5">
+<ol>
 <li><strong>Change the sound.</strong> Tap the <strong>SOUND</strong> page pad (column 20, row 2). Turn knobs: O1 TBL picks a wavetable, O1 POS morphs through it, and so on (<a href="#9-sound-designing-a-sound">section 9</a>).</li>
 <li><strong>Add a bass track.</strong> Tap another track pad (for example T2 in column 17, row 2), tap SOUND, press <strong>Shift + PREV</strong> to reach the engine carousel, turn the encoder to FM and push (the transport must be stopped to change engine). Draw steps on STEP for that track.</li>
 <li><strong>Mix.</strong> Tap the <strong>MIX</strong> pad (column 20, row 6) and use the fader pads and the knobs (<a href="#14-mix">section 14</a>).</li>
@@ -381,15 +381,15 @@ K11  K12  K13  K14  K15
 <li>Press <strong>Shift + PREV</strong>. The screen shows the ENGINE carousel (a vertical list: WAVETABLE, FM, DRUMS, SAMPLE).</li>
 </ol>
 <p><img alt="The ENGINE carousel on the SOUND page" src="manual/img/sound_engine_carousel.png" /></p>
-<ol start="3">
+<ol>
 <li>Turn the encoder to the engine you want.</li>
 </ol>
 <p><img alt="Focus moved to FM" src="manual/img/sound_engine_carousel_fm.png" /></p>
-<ol start="4">
+<ol>
 <li><strong>Push</strong> to commit. The screen shows the choice list with your engine marked, and the track now uses it.</li>
 </ol>
 <p><img alt="FM chosen" src="manual/img/sound_engine_choose.png" /></p>
-<ol start="5">
+<ol>
 <li>Press <strong>NEXT</strong> to reach that engine's sound pages.</li>
 </ol>
 <blockquote>
@@ -511,7 +511,7 @@ K11  K12  K13  K14  K15
 <p>Under the board a thin <strong>mini-bar</strong> shows the 16 steps of the page: a taller bar for more notes in a column, a red bar for the playhead, a red dot over a step that carries its own settings, and an underline under the selected step.</p>
 <h3 id="73-the-pad-grid-placing-steps">7.3 The pad grid: placing steps</h3>
 <p>The pad grid is the <strong>lane grid</strong>: <strong>8 rows = 8 voice lanes</strong>, <strong>16 columns = 16 steps</strong> of the current page. A lane is one voice: stack pads in the same column to make a chord, and use a lane on its own for a glide or a melody line.</p>
-<p><img alt="Steps on three lanes; every red pad is a step" src="manual/img/step_steps.png" /></p>
+<p><img alt="Steps on three lanes, each lane in its own colour" src="manual/img/step_steps.png" /></p>
 <table>
 <thead>
 <tr>
@@ -540,6 +540,33 @@ K11  K12  K13  K14  K15
 </table>
 <p>The playhead column lights while the transport runs.</p>
 <p><img alt="The playhead running along the pattern" src="manual/img/step_playing.png" /></p>
+<p><strong>Lane colours.</strong> Every lane has its own colour, in both views: lane 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 violet, 8 pink. On a sample track a step shows the colour of its sample slot instead. A step with its own values (step lock) is at full brightness, a plain step a little dimmer. The selected step and a note under the playhead light white.</p>
+<h3 id="731-the-piano-view">7.3.1 The PIANO view</h3>
+<p><strong>Shift + VIEW</strong> switches the pad grid between the lane grid and a <strong>piano roll</strong>.</p>
+<p><img alt="The PIANO view: rows are notes, the dim row is the root (C)" src="manual/img/step_piano_empty.png" />
+ The default for every track is set under SETTINGS &gt; DISPLAY &gt; <strong>STEP VIEW</strong> (<a href="#194-display-row-5">section 19.4</a>); Shift + VIEW changes it for the current track only.</p>
+<p>In the PIANO view the <strong>8 rows are 8 notes of the project scale</strong>, highest at the top; the 16 columns are still the steps of the page. Rows holding the scale's root note are lit dimly so you can find your place. The screen header shows <code>PIANO</code> and the note range (for example <code>PIANO A3-E4</code>: a new project's scale is chromatic, so the rows are semitones; set a scale on the SYSTEM page and the rows follow it). <strong>Shift + A</strong> and <strong>Shift + B</strong> scroll the roll up and down by six rows, anywhere from C1 to C6. A grey tick above a mini-bar column means that step has notes above or below the rows you can see.</p>
+<p><img alt="Chords placed in the PIANO view; each lane keeps its colour" src="manual/img/step_piano.png" /></p>
+<p><img alt="Shift + A: the roll scrolled up six rows; the toast shows the new range" src="manual/img/step_piano_scroll.png" /></p>
+<p>The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold or Shift + tap to select). Under the hood a note still goes into one of the 8 lanes: the firmware picks a free lane at that step, preferring the lane whose previous note is closest in pitch, so melody lines stay in one lane (and one colour). When all 8 lanes are used at a step the screen shows <strong>STEP FULL / 8 LANES USED</strong>. Switching back to LANES shows exactly the same steps.</p>
+<p><img alt="The same steps back in the lane grid" src="manual/img/step_piano_lanes.png" /></p>
+<h3 id="732-linking-notes-for-a-glide">7.3.2 Linking notes for a glide</h3>
+<p>Glide (K4) slides a note in from the <strong>previous note of its own lane</strong>. To glide between two notes, for example from one note of a chord into a note of the next chord, <strong>link</strong> them:</p>
+<ol>
+<li>Hold the first note's pad and the second note's pad together (they must be on different steps).</li>
+<li>Keep both held for about <strong>half a second</strong>, then let go.</li>
+</ol>
+<p>The screen shows <strong>LINKED / GLIDE ON</strong>.</p>
+<p><img alt="Two notes linked: the later one now glides from the earlier one" src="manual/img/step_linked.png" /></p>
+<p>The later note now glides from the earlier one. If it had no glide yet it takes the brush glide, or 100 ms if the brush glide is OFF; adjust it with K4 in step lock. If the earlier note's lane is free at the later step, the later note simply moves into that lane (it takes the lane's colour). Otherwise it stays where it is and remembers which lane to glide from.</p>
+<ul>
+<li><strong>Unlink:</strong> do the same hold on a linked pair. The screen shows <strong>UNLINKED / GLIDE OFF</strong> and the glide is set to OFF.</li>
+<li><strong>One note into many:</strong> you can link one note to several notes on the next step, for example a single bass note gliding out into a whole chord. The first target may move into the source lane; the others keep their own lanes, and all glide from the same source pitch.</li>
+<li><strong>A new source:</strong> linking a note that already glides from somewhere else replaces the source (<strong>RELINKED / NEW SOURCE</strong>).</li>
+<li><strong>Only consecutive notes:</strong> the earlier note must be the last note in its lane before the later one, or the screen says <strong>CAN'T LINK / NOT NEXT NOTE</strong>. Two notes on the same step cannot link (<strong>CAN'T LINK / SAME STEP</strong>), and sample tracks have no glide (<strong>CAN'T LINK / NO GLIDE ON SAMPLE</strong>).</li>
+<li>A quick tap of two pads on the same row (shorter than half a second) still erases both, and a third pad on that row turns the gesture into a drag, as before.</li>
+</ul>
+<p>The new note still starts its own envelope; the link only changes where its pitch starts.</p>
 <h3 id="74-editing-one-step-step-lock">7.4 Editing one step (Step Lock)</h3>
 <p>Select a step with a hold or Shift + tap. The header changes to <code>LOCK V2 S07</code> (lane 2, step 7) and the tiles now edit <strong>only that step</strong>. This is <em>step lock</em>. Steps that carry their own values show a red dot in the mini-bar.</p>
 <p><img alt="A step selected: LOCK V2 S07" src="manual/img/step_lock.png" /></p>
@@ -576,6 +603,14 @@ K11  K12  K13  K14  K15
 <td><strong>VIEW</strong></td>
 <td><strong>CLEAR</strong>: empties the whole pattern (undo brings it back)</td>
 </tr>
+<tr>
+<td><strong>Shift + VIEW</strong></td>
+<td>switches the pad grid between the <strong>LANES</strong> and <strong>PIANO</strong> views (<a href="#731-the-piano-view">section 7.3.1</a>)</td>
+</tr>
+<tr>
+<td><strong>Shift + A / Shift + B</strong></td>
+<td>in the PIANO view, scrolls the roll up / down by six rows</td>
+</tr>
 </tbody>
 </table>
 <p><img alt="RANDOMIZE" src="manual/img/step_randomize.png" /></p>
@@ -595,10 +630,10 @@ K11  K12  K13  K14  K15
 <p><img alt="ANTS in focus" src="manual/img/gen_carousel_01.png" /></p>
 <p><img alt="EUCLID in focus" src="manual/img/gen_carousel_07.png" /></p>
 <p><img alt="MATHSEQ in focus" src="manual/img/gen_carousel_12.png" /></p>
-<ol start="3">
-<li><strong>Push.</strong>
-   - If the transport is <strong>stopped</strong>, the generator fills the grid at once.
-   - If the transport is <strong>running</strong>, the new generator is <em>queued</em> and takes over at the next 16-step page boundary or the next time the pattern loops, so the music does not break. <strong>Shift + push</strong> commits immediately.</li>
+<ol>
+<li><strong>Push.</strong></li>
+<li>If the transport is <strong>stopped</strong>, the generator fills the grid at once.</li>
+<li>If the transport is <strong>running</strong>, the new generator is <em>queued</em> and takes over at the next 16-step page boundary or the next time the pattern loops, so the music does not break. <strong>Shift + push</strong> commits immediately.</li>
 </ol>
 <h3 id="82-the-generator-board">8.2 The generator board</h3>
 <p>All generators share the same layout. The first row and the right-hand column are the same for all, and the seven <strong>ALGO</strong> tiles change with the generator.</p>
@@ -1270,7 +1305,8 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <p>With more than 16 steps, <strong>NEXT</strong> and <strong>PREV</strong> move between the 16-step pages.</p>
 <p><img alt="Page 2 of a longer lane" src="manual/img/autom_page2.png" /></p>
 <h3 id="134-destinations">13.4 Destinations</h3>
-<p>A lane can control <strong>every parameter of the track's engine</strong>, plus <strong>MIXER LEVEL, MIXER PAN, SEND A (REVERB), SEND B (DELAY)</strong>, every <strong>FILTER</strong> page parameter (<strong>FILTER CUTOFF, FILTER RESONANCE, FILTER MORPH, FILTER DRIVE, FILTER KEY TRACKING, COMB PITCH, COMB DECAY, COMB HIGH CUT, COMB GATE, COMB MIX, ALL-PASS TUNE, ALL-PASS RESONANCE, COMB KEY TRACKING, COMB PHASE MOD, FILTER ROUTING</strong>), the track compressor (<strong>COMPRESSOR THRESHOLD, COMPRESSOR RATIO</strong>; they only change the sound while the track's compressor is on), five master-effect targets (<strong>REVERB MIX, REVERB DECAY, REVERB SIZE, DELAY MIX, DELAY FEEDBACK</strong>) and two MIDI-out targets (<strong>MIDI OUT CC 1 MOD WHEEL, MIDI OUT CC 74 CUTOFF</strong>; these send MIDI to an external synth and do not change Moth's own sound). Destination names are spelled out in full. Older projects keep working: a lane saved on the old FILT CUT target now drives FILTER CUTOFF. The master-effect and compressor lanes are applied once per control tick, not sample by sample; per step they are fine.</p>
+<p>A lane can control <strong>every parameter of the track's engine</strong>, plus <strong>MIXER LEVEL, MIXER PAN, SEND A (REVERB), SEND B (DELAY)</strong>, every <strong>FILTER</strong> page parameter (<strong>FILTER CUTOFF, FILTER RESONANCE, FILTER MORPH, FILTER DRIVE, FILTER KEY TRACKING, COMB PITCH, COMB DECAY, COMB HIGH CUT, COMB GATE, COMB MIX, ALL-PASS TUNE, ALL-PASS RESONANCE, COMB KEY TRACKING, COMB PHASE MOD, FILTER ROUTING</strong>), the track compressor (<strong>COMPRESSOR THRESHOLD, COMPRESSOR RATIO</strong>; they only change the sound while the track's compressor is on), five master-effect targets (<strong>REVERB MIX, REVERB DECAY, REVERB SIZE, DELAY MIX, DELAY FEEDBACK</strong>), <strong>LANE 1 PITCH</strong> to <strong>LANE 8 PITCH</strong> (below) and two MIDI-out targets (<strong>MIDI OUT CC 1 MOD WHEEL, MIDI OUT CC 74 CUTOFF</strong>; these send MIDI to an external synth and do not change Moth's own sound). Destination names are spelled out in full. Older projects keep working: a lane saved on the old FILT CUT target now drives FILTER CUTOFF. The master-effect and compressor lanes are applied once per control tick, not sample by sample; per step they are fine.</p>
+<p><strong>LANE 1 PITCH … LANE 8 PITCH</strong> bend one STEP lane (<a href="#73-the-pad-grid-placing-steps">section 7.3</a>) by up to <strong>±24 semitones</strong>, without touching the other lanes. The middle of the lane means no change. A note that is already sounding bends at once (a ramp between two points gives a smooth bend), and every later note of that lane plays with the offset until the lane changes it again. On these lanes the eight pad rows are musical intervals instead of an even scale: <strong>+24, +12, +7, +5, 0, -7, -12, -24</strong> semitones from top to bottom, so tap row 5 to return to no change. The encoder moves a held point by one semitone per click. A new LANE PITCH lane holds 0 until its first point. Drum tracks ignore it (the drum engine has no pitch to move).</p>
 <h3 id="135-buttons-on-autom">13.5 Buttons on AUTOM</h3>
 <table>
 <thead>
@@ -1433,19 +1469,19 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <li>Open the <strong>INSERT</strong> card. The second carousel shows cartridge <strong>00 EMPTY</strong> and the fifteen inserts <strong>01 to 15</strong>. Each one shows what it costs in memory.</li>
 </ol>
 <p><img alt="The insert carousel: 00 EMPTY selected" src="manual/img/fx_insert_slot.png" /></p>
-<ol start="2">
+<ol>
 <li>Turn to an insert; its description appears under the cards.</li>
 </ol>
 <p><img alt="03 CHORUS selected" src="manual/img/fx_insert_pick.png" /></p>
-<ol start="3">
+<ol>
 <li><strong>Push</strong> to load it. The cartridge is tagged <code>LOADED</code>.</li>
 </ol>
 <p><img alt="CHORUS loaded" src="manual/img/fx_insert_loaded.png" /></p>
-<ol start="4">
+<ol>
 <li><strong>NEXT</strong> opens the insert's board of knobs (a tile in the top-right corner is always DRY/WET).</li>
 </ol>
 <p><img alt="The CHORUS board" src="manual/img/fx_insert_board.png" /></p>
-<ol start="5">
+<ol>
 <li>To go back to the carousel: <strong>FILL</strong>, or <strong>Shift + PREV</strong> one level at a time.</li>
 </ol>
 <p><img alt="Back at the carousel: CHORUS loaded" src="manual/img/fx_back.png" /></p>
@@ -1902,14 +1938,14 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <li>Tap <strong>REC</strong> to <strong>arm</strong>. A red <code>REC</code> marker appears in the header.</li>
 </ol>
 <p><img alt="Recording armed" src="manual/img/rec_armed.png" /></p>
-<ol start="2">
+<ol>
 <li>Press <strong>PLAY</strong>. If <strong>COUNT-IN</strong> is on (REC SET page), the metronome counts first. Then recording starts and the REC pad blinks.</li>
 </ol>
 <p><img alt="Recording" src="manual/img/rec_recording.png" /></p>
-<ol start="3">
-<li>Play. What is recorded:
-   - <strong>Notes</strong> you play on the SOUND page pads, or from a <strong>MIDI keyboard</strong>, are written into the selected track's pattern. They are quantised by <strong>REC QUANT</strong> (OFF, 1/32, 1/16, 1/16T, 1/8).
-   - <strong>Knob moves</strong> are written as <strong>automation</strong> into the parameter's lane (<a href="#136-recording-automation-live">section 13.6</a>).</li>
+<ol>
+<li>Play. What is recorded:</li>
+<li><strong>Notes</strong> you play on the SOUND page pads, or from a <strong>MIDI keyboard</strong>, are written into the selected track's pattern. They are quantised by <strong>REC QUANT</strong> (OFF, 1/32, 1/16, 1/16T, 1/8).</li>
+<li><strong>Knob moves</strong> are written as <strong>automation</strong> into the parameter's lane (<a href="#136-recording-automation-live">section 13.6</a>).</li>
 <li>Press <strong>PLAY</strong> to stop. Everything you recorded is <strong>one undo step</strong> (FILL).</li>
 </ol>
 <p>Recording <strong>overdubs</strong>: what is already in the pattern stays, and your new notes are added.</p>
@@ -2011,7 +2047,10 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <td>K2 <strong>LED</strong></td>
 <td>pad light brightness</td>
 </tr>
-
+<tr>
+<td>K3 <strong>STEP VIEW</strong></td>
+<td>the view STEP opens in: <strong>LANES</strong> (the lane grid) or <strong>PIANO</strong> (the piano roll). Shift + VIEW on STEP still switches one track.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="195-system-row-6">19.5 SYSTEM (row 6)</h3>
