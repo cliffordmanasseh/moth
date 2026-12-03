@@ -163,6 +163,16 @@ int step_lane_page_count(int track);
 int step_lane_zoom(int track);
 int step_lane_playhead(int track);
 
+/* Copy/Paste for STEP mode:
+ * - If a step is selected, copies/pastes that single step (returns 1).
+ * - If no step is selected, copies/pastes the active 16-step page (returns 2).
+ * - Paste returns 0 if clipboard is empty, -1 if a single step was copied but
+ *   no target step is selected. */
+int step_lane_copy(int track, int page);
+int step_lane_paste(int track, proj_pattern_t *pat, int page, int is_sample,
+                    void (*undo)(void *user, const proj_pattern_t *pat),
+                    void *user);
+
 /* Playhead column for the frame being drawn: 1 on success. */
 int step_lane_play_pos(int track, uint32_t play_tick, int *page, int *col);
 /* Publish the lane view into the frame state (LEDs + mini-bar). */

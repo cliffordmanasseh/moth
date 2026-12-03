@@ -22,6 +22,12 @@ static uint8_t s_valid[PROJ_TRACKS];
 static int8_t s_ctx_track = -1;
 static const proj_pattern_t *s_ctx_pat;
 
+/* STEP clipboard (in SDRAM): either one cell or a full 16-step page. */
+enum { STEP_CLIP_NONE = 0, STEP_CLIP_CELL = 1, STEP_CLIP_PAGE = 2 };
+static uint8_t s_clip_kind;
+static step_lane_cell_t s_clip_cell STEP_SDRAM;
+static step_lane_cell_t s_clip_page[STEP_LANES][STEP_PAGE_STEPS] STEP_SDRAM;
+
 /* 4 BAR .. 1/128, the spec's fifteen clock intervals.  96 PPQN, one 16th =
  * 24 ticks; the table is exactly zoom_ms / 120 * 24. */
 static const int16_t s_zoom_ticks[] = {
@@ -325,6 +331,7 @@ void step_lane_init(void)
     memset(s_valid, 0, sizeof s_valid);
     s_ctx_track = -1;
     s_ctx_pat = NULL;
+    s_clip_kind = STEP_CLIP_NONE;
 }
 
 step_lane_track_t *step_lane_track(int track)
@@ -828,6 +835,59 @@ int step_lane_zoom(int track)
 int step_lane_playhead(int track)
 {
     return step_lane_track(track)->playhead;
+}
+
+int step_lane_copy(int track, int page)
+{
+    step_lane_track_t *t = step_lane_track(track);
+    int lane = -1, step = -1;
+
+    if (step_lane_selected(track, &lane, &step)) {
+        s_clip_cell = t->cell[lane][step];
+        s_clip_kind = STEP_CLIP_CELL;
+        return STEP_CLIP_CELL;
+    }
+    if (page < 0) page = 0;
+    for (int l = 0; l < STEP_LANES; l++) {
+        for (int col = 0; col < STEP_PAGE_STEPS; col++) {
+            int s = page * STEP_PAGE_STEPS + col;
+            if (s >= 0 && s < (int)t->steps && s < STEP_MAX_STEPS)
+                s_clip_page[l][col] = t->cell[l][s];
+            else
+                memset(&s_clip_page[l][col], 0, sizeof s_clip_page[l][col]);
+        }
+    }
+    s_clip_kind = STEP_CLIP_PAGE;
+    return STEP_CLIP_PAGE;
+}
+
+int step_lane_paste(int track, proj_pattern_t *pat, int page, int is_sample,
+                    void (*undo)(void *user, const proj_pattern_t *pat),
+                    void *user)
+{
+    step_lane_track_t *t = step_lane_track(track);
+
+    if (!pat || s_clip_kind == STEP_CLIP_NONE) return 0;
+    if (s_clip_kind == STEP_CLIP_CELL) {
+        int lane = -1, step = -1;
+
+        if (!step_lane_selected(track, &lane, &step)) return -1;
+        if (undo) undo(user, pat);
+        t->cell[lane][step] = s_clip_cell;
+        step_lane_commit_cell(track, pat, lane, step, is_sample);
+        return STEP_CLIP_CELL;
+    }
+    if (page < 0) page = 0;
+    if (undo) undo(user, pat);
+    for (int l = 0; l < STEP_LANES; l++) {
+        for (int col = 0; col < STEP_PAGE_STEPS; col++) {
+            int s = page * STEP_PAGE_STEPS + col;
+            if (s >= 0 && s < (int)t->steps && s < STEP_MAX_STEPS)
+                t->cell[l][s] = s_clip_page[l][col];
+        }
+    }
+    step_lane_gen_commit(track, pat, is_sample);
+    return STEP_CLIP_PAGE;
 }
 
 static int step_lane_lane_cols(int track, int lane, int page)

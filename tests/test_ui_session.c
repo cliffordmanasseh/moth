@@ -612,13 +612,59 @@ static void test_copy_paste_clear(void)
     check(sv()->pattern_used[10] == 0,
           "PATTERNS CLEAR deletes the focused pattern");
 
-    /* SONG: clear the focused timeline slot. */
+    /* CLIPS: copy C001 and paste immediately without moving -> auto-duplicates
+     * into the first empty slot. */
+    session_view_test_reset();
+    session_view_test_seed();
+    fresh_page(&c, UI_SESSION_PAGE_CLIPS);
+    ui_session_enter(&c);
+    ui_session_set_selection(0, 0, 0, 2);
+    ui_session_button(&c, UI_BTN_COPY, true);
+    ui_session_button(&c, UI_BTN_PASTE, true);
+    {
+        int free_slot = -1;
+        for (int i = 0; i < SESSION_CLIPS; i++) {
+            if (sv()->clip_used[0][i] && i != 0) { free_slot = i; }
+        }
+        check(free_slot >= 0, "CLIPS PASTE on occupied slot auto-duplicates into free slot");
+    }
+
+    /* PATTERNS: copy P001 and paste immediately without moving -> auto-duplicates
+     * into the first empty pattern slot. */
+    session_view_test_reset();
+    session_view_test_seed();
+    fresh_page(&c, UI_SESSION_PAGE_PATTERNS);
+    ui_session_enter(&c);
+    c.page = UI_SESSION_PAGE_PATTERNS;
+    ui_session_set_selection(0, 0, 0, 2);
+    ui_session_button(&c, UI_BTN_COPY, true);
+    ui_session_button(&c, UI_BTN_PASTE, true);
+    {
+        int pasted = 0;
+        for (int i = 1; i < SESSION_PATTERNS; i++) {
+            if (sv()->pattern_used[i] &&
+                sv()->pattern_ptr[i][0] == sv()->pattern_ptr[0][0]) {
+                pasted = 1;
+                break;
+            }
+        }
+        check(pasted == 1,
+              "PATTERNS PASTE on occupied slot auto-duplicates into free slot");
+    }
+
+    /* SONG: copy slot 1 and paste into next empty slot; then clear slot 1. */
     session_view_test_reset();
     session_view_test_seed();
     fresh(&c, UI_MODE_SONG);
     ui_session_enter(&c);
     c.page = UI_SONG_PAGE_KNOBS;   /* the knob board is page 2 */
+    c.hl = 0;
     check(sv()->slot_pat[0] != SESSION_SLOT_EMPTY, "SONG slot 1 starts used");
+    ui_session_button(&c, UI_BTN_COPY, true);
+    ui_session_button(&c, UI_BTN_PASTE, true);
+    check(c.hl > 0 && sv()->slot_pat[c.hl] == sv()->slot_pat[0],
+          "SONG COPY/PASTE stamps copied slot into next empty slot");
+    c.hl = 0;
     ui_session_button(&c, UI_BTN_CLEAR, true);
     check(sv()->slot_pat[0] == SESSION_SLOT_EMPTY,
           "SONG CLEAR empties the focused slot");

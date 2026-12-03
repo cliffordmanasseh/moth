@@ -320,7 +320,8 @@ void control_pendsv(void)
                                             (int)(c.a >> 7), (int)(c.a & 0x7Fu),
                                             (int)(c.b >> 7), (int)(c.b & 0x7Fu));
 
-            if (rc == SES_POOL_FULL) u3_toast("POOL FULL", "CLIP");
+            if (rc == SES_OK) u3_toast("PASTED", "CLIP");
+            else if (rc == SES_POOL_FULL) u3_toast("POOL FULL", "CLIP");
             break;
         }
         case CMD_SES_CLIP_NEW: {
@@ -359,7 +360,8 @@ void control_pendsv(void)
             (void)ses_cmd_pattern_delete(&g_ses, c.a);
             break;
         case CMD_SES_PAT_DUPLICATE:
-            (void)ses_cmd_pattern_duplicate(&g_ses, c.a, c.b);
+            if (ses_cmd_pattern_duplicate(&g_ses, c.a, c.b) == SES_OK)
+                u3_toast("PASTED", "PATTERN");
             break;
         case CMD_SES_PAT_LEN_MODE:
             (void)ses_cmd_pattern_len_mode(&g_ses, c.a, c.b);

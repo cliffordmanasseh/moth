@@ -572,6 +572,51 @@ static void test_note_scale_quantize(void)
     gp->scale_type = saved_type;
 }
 
+static void test_step_copy_paste(void)
+{
+    step_lane_cell_t *c0, *c1;
+    const seq_lane_step_t *lc;
+
+    reset();
+    step_lane_set_steps(0, s_pat, 32);
+
+    /* 1) Single-step copy/paste when a step is selected. */
+    c0 = step_lane_cell(0, 0, 2);
+    c0->on = 1;
+    c0->v[STEP_PARAM_NOTE] = 67;
+    c0->v[STEP_PARAM_VEL] = 112;
+    c0->v[STEP_PARAM_LEN] = 120;
+    c0->v[STEP_PARAM_RATCH] = 3;
+    step_lane_commit_cell(0, s_pat, 0, 2, 0);
+
+    (void)step_lane_select(0, 0, 2);
+    CHECK(step_lane_copy(0, 0) == 1, "selected step copies as single cell");
+    (void)step_lane_select(0, 1, 5);
+    CHECK(step_lane_paste(0, s_pat, 0, 0, test_undo, NULL) == 1,
+          "single cell pastes onto selected step");
+    c1 = step_lane_cell(0, 1, 5);
+    CHECK(c1 && c1->on && c1->v[STEP_PARAM_NOTE] == 67 &&
+              c1->v[STEP_PARAM_VEL] == 112 && c1->v[STEP_PARAM_RATCH] == 3,
+          "pasted step preserves note, velocity, and ratchet");
+    lc = seq_lane_cell_const(&s_pat->lanes, 1, 5);
+    CHECK(lc && (lc->flags & SEQ_LANE_FLAG_ON) && lc->note == 67 &&
+              lc->ratchet == 3,
+          "pasted step commits to pattern lanes");
+
+    /* 2) Full 16-step page copy/paste when no step is selected. */
+    step_lane_clear_selection(0);
+    CHECK(step_lane_copy(0, 0) == 2, "unselected copy copies full 16-step page");
+    CHECK(step_lane_paste(0, s_pat, 1, 0, test_undo, NULL) == 2,
+          "page paste copies page 0 onto page 1");
+    lc = seq_lane_cell_const(&s_pat->lanes, 0, 16 + 2);
+    CHECK(lc && (lc->flags & SEQ_LANE_FLAG_ON) && lc->note == 67,
+          "page 1 step 18 matches page 0 step 2");
+    lc = seq_lane_cell_const(&s_pat->lanes, 1, 16 + 5);
+    CHECK(lc && (lc->flags & SEQ_LANE_FLAG_ON) && lc->note == 67 &&
+              lc->ratchet == 3,
+          "page 1 step 21 matches page 0 step 5");
+}
+
 int main(void)
 {
     test_steps_from_length_with_lanes();
@@ -582,6 +627,7 @@ int main(void)
     test_zoom_reflow();
     test_sample_track();
     test_pages();
+    test_step_copy_paste();
     test_view_and_draw();
     printf("test_ui_step_lane: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
