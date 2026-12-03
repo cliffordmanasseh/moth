@@ -404,6 +404,10 @@ extern proj_pattern_t *u2_active_pattern(int track);
 extern u4_overlay_t u4_active_overlay(void);
 extern int u4_mode_ops(int mode, u4_overlay_t ov, u4_mode_ops_t *out);
 extern frame_screen_t u1_frame_screen(void);
+/* STEP lanes/PIANO with no generator: NEXT/PREV scroll the pads by a step. */
+extern int u1_step_scrolls(void);
+extern void u1_step_window_sync(void);
+extern void u1_page_key_repeat(uint32_t now);
 
 /* app_screen.c */
 extern volatile uint32_t g_audio_callbacks;

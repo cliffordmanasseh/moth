@@ -36,7 +36,7 @@ static void draw_mini_bar(ui_dl_t *dl, const ui_theme_t *t,
         int x = BAR_X + col * BAR_STEP;
         int n = v->lane_count[col];
         int h = 2 + n;
-        int in_range = v->page * STEP_PAGE_STEPS + col < v->steps;
+        int in_range = v->first + col < v->steps;
 
         if (h > 7) h = 7;
         if (!in_range) {
@@ -75,7 +75,9 @@ void step_lane_page_draw(ui_dl_t *dl, const ui_theme_t *t,
 
     if (!dl || !t || !v) return;
     ui_frame_begin(dl, t);
-    bt_frame_page(v->page + 1, v->pages > 0 ? v->pages : 1);
+    /* NEXT/PREV scroll one step: the header context names the steps on
+     * the pads ("S05-20"), so no page counter. */
+    bt_frame_page(1, 1);
     bt_header(dl, t, "STEP", v->context ? v->context : "", v->playing != 0,
               v->sel_lane >= 0);
 

@@ -91,7 +91,7 @@ typedef struct {
     uint8_t zoom;
     uint8_t playhead;
     int8_t sel_lane;               /* -1 = Brush                          */
-    int8_t sel_step;
+    int16_t sel_step;              /* 0..STEP_MAX_STEPS-1 (256 > int8)    */
 } step_lane_track_t;
 
 void step_lane_init(void);
@@ -134,10 +134,10 @@ typedef struct {
     uint8_t dragged;
     uint8_t paint;          /* 1 place, 2 erase */
     int8_t lane;            /* pad row (the lane in LANES view)        */
-    int8_t col;             /* absolute step index */
+    int16_t col;            /* absolute step index (0..STEP_MAX_STEPS-1) */
     uint8_t pair;           /* a second note pad is held: link pending */
     int8_t lane2;
-    int8_t col2;
+    int16_t col2;
     uint32_t ms;
     uint32_t ms2;
 } step_lane_gesture_t;
@@ -220,21 +220,27 @@ step_lane_cell_t *step_lane_cell(int track, int lane, int step);
 void step_lane_gen_commit(int track, proj_pattern_t *pat, int is_sample);
 int step_lane_steps(int track);
 int step_lane_page_count(int track);
+/* The pads show 16 steps from any first step (NEXT/PREV move one step):
+ * `first` clamped to 0..steps-16 (0 when the pattern fits on the pads). */
+int step_lane_clamp_first(int track, int first);
 int step_lane_zoom(int track);
 int step_lane_playhead(int track);
 
 /* Copy/Paste for STEP mode:
  * - If a step is selected, copies/pastes that single step (returns 1).
- * - If no step is selected, copies/pastes the active 16-step page (returns 2).
+ * - If no step is selected, copies/pastes the 16 steps on the pads, from
+ *   step `first` (returns 2).
  * - Paste returns 0 if clipboard is empty, -1 if a single step was copied but
  *   no target step is selected. */
-int step_lane_copy(int track, int page);
-int step_lane_paste(int track, proj_pattern_t *pat, int page, int is_sample,
+int step_lane_copy(int track, int first);
+int step_lane_paste(int track, proj_pattern_t *pat, int first, int is_sample,
                     void (*undo)(void *user, const proj_pattern_t *pat),
                     void *user);
 
 /* Playhead column for the frame being drawn: 1 on success. */
 int step_lane_play_pos(int track, uint32_t play_tick, int *page, int *col);
+/* The step under the playhead (0..steps-1), or -1. */
+int step_lane_play_step(int track, uint32_t play_tick);
 /* Publish the lane view into the frame state (LEDs + mini-bar). */
 struct composer_ui_state_s;
 void step_lane_publish(struct composer_ui_state_s *st, int track, int play_tick);
@@ -255,6 +261,7 @@ typedef struct {
     uint8_t playing;
     int page;
     int pages;
+    int first;                    /* first step on the pads               */
     uint8_t lane_count[STEP_PAGE_STEPS];   /* 0..8 notes in the column   */
     uint8_t piano;                /* PIANO view                           */
     uint16_t out_above;           /* PIANO: col has notes above the rows  */
@@ -273,7 +280,8 @@ typedef struct {
     const char *bot_r;
 } step_page_view_t;
 
-void step_lane_page_view(step_page_view_t *v, int track, int page,
+/* The board and mini-bar for the 16 steps from step `first`. */
+void step_lane_page_view(step_page_view_t *v, int track, int first,
                          uint32_t play_tick, int playing, int hl_knob);
 
 #endif /* COMPOSER_STEP_LANE_H */

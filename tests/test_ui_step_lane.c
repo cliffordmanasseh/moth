@@ -346,7 +346,7 @@ static void test_pages(void)
     (void)step_lane_pad(&g, 0, s_pat, 3, 20, 1, 100u, 0, 0, test_undo, NULL);
     (void)step_lane_pad(&g, 0, s_pat, 3, 20, 0, 150u, 0, 0, test_undo, NULL);
     CHECK(step_lane_on(0, 3, 20), "the step on page 2 is placed");
-    step_lane_page_view(&v, 0, 1, 0u, 0, -1);
+    step_lane_page_view(&v, 0, 16, 0u, 0, -1);
     CHECK(v.lane_count[4] == 1 && v.lane_count[0] == 0,
           "page 2's mini-bar shows only page 2");
     {
@@ -354,19 +354,19 @@ static void test_pages(void)
 
         step_lane_page_view(&v, 0, 0, tick, 1, -1);
         CHECK(v.play_col == -1, "a playhead on page 2 does not draw on page 1");
-        step_lane_page_view(&v, 0, 1, tick, 1, -1);
+        step_lane_page_view(&v, 0, 16, tick, 1, -1);
         CHECK(v.play_col == 4, "the playhead lands on page 2 column 5");
     }
     /* A selection on page 2 must not light a pad on page 1. */
     (void)step_lane_select(0, 3, 20);
     memset(&st, 0, sizeof st);
     st.mode = UI_MODE_STEP;
-    st.page = 0;
+    st.step_first = 0;
     step_lane_publish(&st, 0, -1);
     CHECK(st.step_held_row == -1 && st.step_held_col == -1,
           "an off-page lock draws no pad");
     CHECK(st.step_grid_mask[3] == 0, "page 1 shows no page-2 note");
-    st.page = 1;
+    st.step_first = 16;
     step_lane_publish(&st, 0, -1);
     CHECK(st.step_held_row == 3 && st.step_held_col == 4,
           "page 2 lights the locked pad at column 5");
@@ -607,7 +607,7 @@ static void test_step_copy_paste(void)
     /* 2) Full 16-step page copy/paste when no step is selected. */
     step_lane_clear_selection(0);
     CHECK(step_lane_copy(0, 0) == 2, "unselected copy copies full 16-step page");
-    CHECK(step_lane_paste(0, s_pat, 1, 0, test_undo, NULL) == 2,
+    CHECK(step_lane_paste(0, s_pat, 16, 0, test_undo, NULL) == 2,
           "page paste copies page 0 onto page 1");
     lc = seq_lane_cell_const(&s_pat->lanes, 0, 16 + 2);
     CHECK(lc && (lc->flags & SEQ_LANE_FLAG_ON) && lc->note == 67,
@@ -878,6 +878,69 @@ static void test_piano(void)
     gp->scale_type = (uint8_t)seq_scale_type_find("chromatic");
 }
 
+/* NEXT/PREV scroll the pads one step (2026-12-03). */
+static void test_step_window(void)
+{
+    step_lane_gesture_t g;
+    step_page_view_t v;
+    composer_ui_state_t st;
+    int rc;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_STEPS, 160, 0) == 1,
+          "STEPS 160");
+    CHECK(step_lane_clamp_first(0, -3) == 0 &&
+          step_lane_clamp_first(0, 5) == 5 &&
+          step_lane_clamp_first(0, 400) == 144,
+          "the window clamps to 0..steps-16");
+
+    /* A window from step 5: pad column 3 is step 8. */
+    place(2, 8, 60);
+    memset(&st, 0, sizeof st);
+    st.mode = UI_MODE_STEP;
+    st.step_first = 5;
+    step_lane_publish(&st, 0, -1);
+    CHECK((st.step_grid_mask[2] & (1u << 3)) != 0 &&
+          (st.step_grid_mask[2] & ~(1u << 3)) == 0,
+          "step 9 lights pad column 4 when the pads start at step 6");
+    step_lane_page_view(&v, 0, 5, 0u, 0, -1);
+    CHECK(v.first == 5 && v.lane_count[3] == 1 && v.lane_count[0] == 0,
+          "the mini-bar follows the window");
+    {
+        uint32_t tick = (uint32_t)9 * (uint32_t)step_zoom_ticks(step_lane_zoom(0));
+
+        step_lane_page_view(&v, 0, 5, tick, 1, -1);
+        CHECK(v.play_col == 4, "the playhead column is step - first");
+        CHECK(step_lane_play_step(0, tick) == 9, "play step");
+    }
+    st.step_first = 400;
+    step_lane_publish(&st, 0, -1);
+    CHECK(st.step_first == 144, "publish clamps the window");
+
+    /* 15 -> 18 linked once both are on the pads (window 10..25). */
+    place(0, 15, 60);
+    place(0, 18, 62);
+    CHECK(hold_pair(&g, 0, 0, 15, 0, 18, 600u) == STEP_PAD_LINKED &&
+          step_lane_glide_src(0, 0, 18) == 0,
+          "notes 3 steps apart across a page line link");
+
+    /* Steps past 127 (the gesture used to keep steps in 8 bits). */
+    place(5, 130, 60);
+    place(5, 146, 62);
+    CHECK(hold_pair(&g, 0, 5, 130, 5, 146, 600u) == STEP_PAD_LINKED &&
+          step_lane_glide_src(0, 5, 146) == 5,
+          "steps 131 -> 147 link");
+    (void)step_lane_pad(&g, 0, s_pat, 6, 150, 1, 7000u, 0, 0, test_undo, NULL);
+    rc = step_lane_pad(&g, 0, s_pat, 6, 150, 0, 7500u, 0, 0, test_undo, NULL);
+    {
+        int sl = -1, ss = -1;
+
+        CHECK(rc == 3 && step_lane_selected(0, &sl, &ss) && ss == 150,
+              "a hold selects step 151 (no 8-bit wrap)");
+    }
+}
+
 int main(void)
 {
     test_steps_from_length_with_lanes();
@@ -892,6 +955,7 @@ int main(void)
     test_view_and_draw();
     test_links();
     test_piano();
+    test_step_window();
     printf("test_ui_step_lane: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

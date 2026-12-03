@@ -25,11 +25,15 @@ static uint8_t s_enc_down;
 static uint8_t s_enc_turned;
 static uint8_t s_enc_deferred;
 static uint8_t s_enc_fine_latch;
+static void u1_page_move(int dir);
+/* STEP: the step each pad's press landed on (its release goes there too). */
+static int16_t s_pad_step[8][16];
 
 UI_SIZE void u4_clear_overlays(void)
 {
     s_enc_fine_latch = 0;
     g_u1.page = 0;
+    g_u1.step_first = 0;
     g_u1_master_overlay = 0;
     g_u1_project_overlay = 0;
     g_u1_mod_overlay = 0;
@@ -333,8 +337,7 @@ UI_SIZE static void u1_step_cursor(int col_dir, int lane_dir)
 {
     int lane = 0, step = 0;
     int maxs = step_lane_steps(g_track) - 1;
-    int page = g_u1.page;
-    int page_first = page * STEP_PAGE_STEPS;
+    int page_first = g_u1.step_first;
     int page_last = page_first + STEP_PAGE_STEPS - 1;
 
     if (page_first > maxs) page_first = maxs;
@@ -1219,7 +1222,7 @@ UI_SIZE void pad_event(const hal_event *ev)
          * brighter.  A second tap releases it. */
         proj_pattern_t *pat = u2_active_pattern(g_track);
         int is_sample = composer_is_sample_track(track_type());
-        int abs_step = g_u1.page * STEP_PAGE_STEPS + col;
+        int abs_step = g_u1.step_first + col;
         int rc;
 
         if (!pat) return;
@@ -1230,6 +1233,12 @@ UI_SIZE void pad_event(const hal_event *ev)
             return;
         }
         g_u1.held_main_pads[row][col] = (uint8_t)(down ? 1 : 0);
+        /* A release belongs to the step its press landed on, even when
+         * NEXT/PREV scrolled the pads in between. */
+        if (down)
+            s_pad_step[row][col] = (int16_t)abs_step;
+        else
+            abs_step = s_pad_step[row][col];
         step_lane_enter(g_track, pat);
         if (step_lane_view(g_track, composer_is_drum_track(track_type()))
             == STEP_VIEW_PIANO)
@@ -1268,6 +1277,17 @@ UI_SIZE void pad_event(const hal_event *ev)
                 vl = -1;
             if (rc == 1 || rc == 2) {
                 u2_request_pat_sync(g_track);
+                if (piano) {
+                    /* The row is a pitch: say which one went in (or out). */
+                    char nn[8], det[16];
+
+                    step_lane_format(nn, sizeof nn, STEP_PARAM_NOTE,
+                                     step_roll_row_note(g_track, row),
+                                     is_sample);
+                    ui_snprintf(det, sizeof det, "%s S%02d",
+                                rc == 1 ? "ADDED" : "REMOVED", abs_step + 1);
+                    u3_toast(nn, det);
+                }
                 if (vl >= 0)
                     ui_snprintf(g_status, sizeof g_status, "%s V%d S%02d",
                                 rc == 1 ? "STEP" : "REST", vl + 1, abs_step + 1);
@@ -1430,22 +1450,83 @@ UI_SIZE static void u1_live_rec_action(void)
     g_ui_sent_sig = 0;
 }
 
+UI_SIZE int u1_step_scrolls(void)
+{
+    return g_u1.mode == UI_MODE_STEP &&
+           u1_frame_screen() == FRAME_SCREEN_STEP &&
+           !gen_board_active(g_track) && !gen_board_carousel_open();
+}
+
+/* The generator board pages in 16s and shares the pads: keep the window on
+ * its page while it is up. */
+UI_SIZE void u1_step_window_sync(void)
+{
+    if (g_u1.mode == UI_MODE_STEP && !u1_step_scrolls())
+        g_u1.step_first = (int16_t)(g_u1.page * STEP_PAGE_STEPS);
+}
+
+/* Held PREV/NEXT on STEP keep scrolling (0 PREV, 1 NEXT). */
+static uint8_t s_pg_held[2];
+static uint32_t s_pg_ms[2], s_pg_rep_ms[2];
+
+UI_SIZE static void u1_page_key_down(int k)
+{
+    if (!u1_step_scrolls()) return;
+    s_pg_held[k] = 1;
+    s_pg_ms[k] = s_pg_rep_ms[k] = hal_millis();
+}
+
+/* Called from the main loop: after 400 ms a held key repeats, every 80 ms,
+ * then every 30 ms after 1.5 s (a 256-step pattern in a few seconds). */
+UI_SIZE void u1_page_key_repeat(uint32_t now)
+{
+    for (int k = 0; k < 2; k++) {
+        uint32_t held, gap;
+
+        if (!s_pg_held[k]) continue;
+        if (!u1_step_scrolls() || g_shift) {
+            s_pg_held[k] = 0;
+            continue;
+        }
+        held = now - s_pg_ms[k];
+        gap = held >= 1500u ? 30u : 80u;
+        if (held >= 400u && now - s_pg_rep_ms[k] >= gap) {
+            s_pg_rep_ms[k] = now;
+            u1_page_move(k ? 1 : -1);
+        }
+    }
+}
+
 UI_SIZE static void u1_page_move(int dir)
 {
     frame_screen_t fs = u1_frame_screen();
 
+    if (u1_step_scrolls()) {
+        /* STEP lanes / PIANO: NEXT/PREV move the pads one step, so any two
+         * notes can be on the pads together (to link them). */
+        int first = step_lane_clamp_first(g_track, g_u1.step_first + dir);
+        int lane = -1, step = -1;
+
+        if (first == g_u1.step_first) return;
+        s_enc_fine_latch = 0;
+        g_u1.step_first = (int16_t)first;
+        g_u1.page = first / STEP_PAGE_STEPS;
+        /* A selection that scrolled off the pads would leave the knobs
+         * editing an invisible step: drop it. */
+        if (step_lane_selected(g_track, &lane, &step) &&
+            (step < first || step >= first + STEP_PAGE_STEPS))
+            step_lane_clear_selection(g_track);
+        step_lane_publish(&g_u1, g_track, -1);
+        led_frame_invalidate();
+        g_ui_sent_sig = 0;
+        return;
+    }
     u4_sync_ui_ctx(0);
     if (frame_page_step(fs, &g_ui_ctx, dir)) {
         s_enc_fine_latch = 0;
         g_u1.page = g_ui_ctx.page;
         if (fs == FRAME_SCREEN_STEP) {
-            int lane = -1, step = -1;
-
-            /* A selection that is not on the new page would leave the knobs
-             * editing an invisible step: drop it. */
-            if (step_lane_selected(g_track, &lane, &step) &&
-                step / STEP_PAGE_STEPS != g_u1.page)
-                step_lane_clear_selection(g_track);
+            u1_step_window_sync();
             step_lane_publish(&g_u1, g_track, -1);
         } else if (fs == FRAME_SCREEN_AUTOM) {
             composer_autom_sync_view(&g_u1, u2_active_pattern(g_track),
@@ -1700,13 +1781,13 @@ UI_SIZE void button_event(const hal_event *ev)
             if (pat) {
                 step_lane_enter(g_track, pat);
                 if (!g_shift) {
-                    int kind = step_lane_copy(g_track, g_u1.page);
+                    int kind = step_lane_copy(g_track, g_u1.step_first);
 
                     u3_toast("COPIED", kind == 1 ? "STEP" : "STEP PAGE");
                     ui_snprintf(g_status, sizeof g_status, "COPIED %s",
                                 kind == 1 ? "STEP" : "PAGE");
                 } else {
-                    int rc = step_lane_paste(g_track, pat, g_u1.page, is_sample,
+                    int rc = step_lane_paste(g_track, pat, g_u1.step_first, is_sample,
                                              u1_step_undo, NULL);
 
                     if (rc > 0) {
@@ -1872,6 +1953,10 @@ UI_SIZE void button_event(const hal_event *ev)
         return;
     }
 
+    /* Any PREV/NEXT edge ends a held-key scroll; a STEP press restarts it. */
+    if (ev->id == 15 || ev->id == 17)
+        s_pg_held[ev->id == 17] = 0;
+
     /* A PROJECT question (LOAD? / DELETE? / NEW PROJECT? / OVERWRITE?) is
      * answered with NEXT = yes and PREV = no (owner's choice); the page
      * gets them as PAGE_DOWN / PAGE_UP while the question is open. */
@@ -1898,7 +1983,10 @@ UI_SIZE void button_event(const hal_event *ev)
             }
             return;
         }
-        if (down) u1_page_move(1);
+        if (down) {
+            u1_page_move(1);
+            u1_page_key_down(1);
+        }
         return;
     }
 
@@ -1999,6 +2087,7 @@ UI_SIZE void button_event(const hal_event *ev)
             return;
         }
         u1_page_move(-1);
+        u1_page_key_down(0);
         return;
     }
 }

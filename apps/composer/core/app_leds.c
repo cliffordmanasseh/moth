@@ -96,6 +96,7 @@ UI_SIZE void led_frame(void)
             if (pat) u2_request_pat_sync(g_track);
             g_ui_sent_sig = 0;
         }
+        u1_step_window_sync();
         step_lane_publish(&g_u1, g_track, g_playing ? (int)ph_tick : -1);
     } else if (g_u1.mode == UI_MODE_AUTOM &&
                u1_frame_screen() == FRAME_SCREEN_AUTOM) {

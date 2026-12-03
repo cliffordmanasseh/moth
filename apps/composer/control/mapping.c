@@ -64,6 +64,7 @@ void composer_mode_enter(composer_ui_state_t *st, int mode)
     st->mode = mode;
     st->page = 0;
     st->page_count = 0;
+    st->step_first = 0;
 }
 
 void composer_ui_state_init(composer_ui_state_t *st)
