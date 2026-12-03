@@ -174,7 +174,9 @@ typedef struct {
     float cents_cur;            /* the ramp's current cents offset           */
     float cents_step;           /* cents added per block                     */
     int16_t pitch_applied;      /* cents last handed to the engine           */
-    uint16_t pitch_pad;
+    int16_t bend;               /* extra cents on top (lane pitch automation) */
+    int16_t pending_bend;       /* the same for a pending (stolen) lane note */
+    int16_t pad_bend;
     uint32_t vib_phase;         /* Q32 LFO phase                             */
     uint32_t age;
     float pending_velocity;
@@ -250,6 +252,8 @@ typedef struct engine {
     uint8_t pending_lock_voice[4];
     uint8_t pending_lock_n[4];
     engine_lock_t pending_lock[4][ENGINE_MAX_VOICE_LOCKS];
+    int16_t note_bend;          /* bend of the lane note being started (transient) */
+    int16_t pad_note_bend;
     engine_bus_fn bus_tap;      /* optional FX tap before the dry mix        */
     engine_mix_fn bus_mix;      /* optional fused tap + dry mix              */
     void *bus_user;
@@ -349,13 +353,18 @@ uint32_t engine_note_on_lane_cents(engine_t *e, int track, int note,
 uint32_t engine_note_on_lane_locked_cents(engine_t *e, int track, int note,
                                           float velocity, int16_t cents,
                                           uint8_t vibrato,
-                                          const engine_lock_t *locks, int n);
+                                          const engine_lock_t *locks, int n,
+                                          int16_t bend);
 int engine_voice_alive(const engine_t *e, uint32_t handle);
 int engine_voice_retarget(engine_t *e, uint32_t handle, int note,
                           int16_t cents, uint16_t glide_ms, uint8_t vibrato);
 int engine_voice_glide_from(engine_t *e, uint32_t handle,
                             int from_note, int16_t from_cents,
                             uint16_t glide_ms);
+/* engine_voice_set_bend: an extra cents offset added on top of the voice's
+ * note, glide ramp and vibrato (LANE PITCH automation).  Takes effect at
+ * once, keeps any running glide, and is clamped to +-ENGINE_CENTS_MAX. */
+int engine_voice_set_bend(engine_t *e, uint32_t handle, int16_t cents);
 void engine_voice_release(engine_t *e, uint32_t handle);
 
 void engine_note_off(engine_t *e, int track, int note);

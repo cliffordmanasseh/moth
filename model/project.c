@@ -1258,7 +1258,8 @@ static void project_sanitise_pattern(proj_pattern_t *pat)
         proj_lane_t *lane = &pat->lane[i];
 
         if (lane->count > PROJ_LANE_EVENTS) lane->count = PROJ_LANE_EVENTS;
-        if (lane->kind > PROJ_DEST_MASTER_FX) lane->kind = PROJ_DEST_ENGINE;
+        if (lane->kind > PROJ_DEST_KIND_LAST) lane->kind = PROJ_DEST_ENGINE;
+        if (lane->kind == PROJ_DEST_LANE_PITCH && lane->addr > 7u) lane->addr = 0u;
         lane->legacy_interp = 0u;
         if (lane->res > PROJ_LANE_RES_COUNT) lane->res = 0u;
         if (!isfinite(lane->def)) lane->def = 0.0f;

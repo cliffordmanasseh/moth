@@ -537,6 +537,31 @@ def sc_rec():
 
 
 @scenario
+def sc_piano():
+    """STEP's PIANO view (Shift + VIEW), linking two notes, and the same
+    steps back in the lane grid."""
+    s = Script()
+    s.page("STEP")
+    s.push()
+    s.shift("VIEW", 600)
+    s.shot("step_piano_empty")
+    for (r, c) in [(4, 1), (6, 1), (2, 1), (3, 5), (5, 5), (1, 5),
+                   (4, 9), (3, 13)]:
+        s.grid(r, c)
+    s.shot("step_piano")
+    # Link C4 (step 1) to the note on step 5: hold both for ~0.7 s.
+    s.lines += ["press 4 1", "wait 80", "press 3 5", "wait 700",
+                "release 3 5", "wait 40", "release 4 1", "wait 150"]
+    s.shot("step_linked", wait=50)
+    s.shift("A", 300)
+    s.shot("step_piano_scroll", wait=50)
+    s.shift("B", 300)
+    s.shift("VIEW", 600)
+    s.shot("step_piano_lanes")
+    return s
+
+
+@scenario
 def sc_settings():
     s = Script()
     for nm in ("MIDI", "SYNC", "RECSET", "DISPLAY", "SYSTEM"):

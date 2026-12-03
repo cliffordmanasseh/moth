@@ -69,6 +69,7 @@ typedef struct {
     uint8_t lane;               /* step-sequencer lane + 1, 0 = legacy */
     uint8_t lane_vibrato;
     uint8_t lane_sample;        /* 1..64 = rack slot 0..63, 0 = track default */
+    uint8_t lane_glide_from;    /* glide link source note, 0 = none       */
 } seq_la_event_t;
 
 typedef struct seq_la_s {

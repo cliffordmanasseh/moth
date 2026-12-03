@@ -54,7 +54,7 @@ typedef struct {
     int16_t burst_pitch;    /* cents added per repeat                     */
     int16_t burst_slope;    /* velocity change per repeat                 */
     uint8_t sample;         /* 1..64 = rack slot 0..63, 0 = track default */
-    uint8_t pad;
+    uint8_t glide_from;     /* glide link source note, 0 = own lane       */
 } seq_lane_ev_t;
 
 typedef struct {
@@ -94,6 +94,8 @@ typedef struct {
     uint16_t bag_n;
     uint8_t sound;          /* bit i: lane i has a note sounding            */
     int8_t sound_note[SEQ_LANE_COUNT];
+    uint8_t played[SEQ_LANE_COUNT]; /* note each lane last played (after
+                                       OCT/R-NOTE), 0 = none: glide links */
     uint8_t nev;
     seq_lane_ev_t ev[SEQ_STEPSEQ_MAX_EVENTS];
 } seq_stepseq_t;

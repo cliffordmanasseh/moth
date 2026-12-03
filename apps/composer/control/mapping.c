@@ -1516,6 +1516,14 @@ static const struct {
     { PROJ_DEST_MASTER_FX, FX_PARAM_GLOB_REV_SIZE,     "REVERB SIZE" },
     { PROJ_DEST_MASTER_FX, FX_PARAM_GLOB_DEL_MIX,      "DELAY MIX" },
     { PROJ_DEST_MASTER_FX, FX_PARAM_GLOB_DEL_FEEDBACK, "DELAY FEEDBACK" },
+    { PROJ_DEST_LANE_PITCH, 0, "LANE 1 PITCH" },
+    { PROJ_DEST_LANE_PITCH, 1, "LANE 2 PITCH" },
+    { PROJ_DEST_LANE_PITCH, 2, "LANE 3 PITCH" },
+    { PROJ_DEST_LANE_PITCH, 3, "LANE 4 PITCH" },
+    { PROJ_DEST_LANE_PITCH, 4, "LANE 5 PITCH" },
+    { PROJ_DEST_LANE_PITCH, 5, "LANE 6 PITCH" },
+    { PROJ_DEST_LANE_PITCH, 6, "LANE 7 PITCH" },
+    { PROJ_DEST_LANE_PITCH, 7, "LANE 8 PITCH" },
     { PROJ_DEST_MIDI_CC,  1,  "MIDI OUT CC 1 MOD WHEEL" },
     { PROJ_DEST_MIDI_CC,  74, "MIDI OUT CC 74 CUTOFF" },
 };
@@ -1590,6 +1598,45 @@ static void autom_engine_label(int track_type, const engine_param_info_t *pi,
         return;
     }
     autom_upper_copy(buf, cap, nm);
+}
+
+/* Pad rows (top 0 .. bottom 7) as lane values.  Most destinations spread
+ * the rows evenly over 0..1.  LANE PITCH puts musical intervals on the rows
+ * instead, so "no change" (0.5) is one tap away:
+ *     +24 +12 +7 +5 0 -7 -12 -24 semitones.
+ * Ramps between rows and the encoder still give every value in between. */
+static const int8_t s_lane_pitch_rows[8] = { 24, 12, 7, 5, 0, -7, -12, -24 };
+
+float composer_autom_row_value(int kind, int row)
+{
+    if (row < 0) row = 0;
+    if (row > 7) row = 7;
+    if (kind == PROJ_DEST_LANE_PITCH)
+        return 0.5f + (float)s_lane_pitch_rows[row] /
+                      (2.0f * (float)PROJ_LANE_PITCH_ST);
+    return (float)(7 - row) / 7.0f;
+}
+
+int composer_autom_value_row(int kind, float v)
+{
+    int r;
+
+    v = clamp01(v);
+    if (kind == PROJ_DEST_LANE_PITCH) {
+        int best = 0;
+        float bd = 2.0f;
+
+        for (r = 0; r < 8; r++) {
+            float d = fast_fabsf(composer_autom_row_value(kind, r) - v);
+
+            if (d < bd) { bd = d; best = r; }
+        }
+        return best;
+    }
+    r = 7 - (int)(v * 7.0f + 0.5f);
+    if (r < 0) r = 0;
+    if (r > 7) r = 7;
+    return r;
 }
 
 int composer_autom_dest_count(int track_type)
@@ -1734,6 +1781,17 @@ void composer_autom_format_val(int track_type, int kind, uint16_t addr,
     case PROJ_DEST_MIDI_CC:
         ui_snprintf(buf, cap, "%d", (int)(n * 127.0f + 0.5f));
         return;
+    case PROJ_DEST_LANE_PITCH: {
+        /* Semitones with one decimal: "0ST", "+7.0ST", "-12.5ST". */
+        float st = (n - 0.5f) * (2.0f * (float)PROJ_LANE_PITCH_ST);
+        int tenths = (int)(st >= 0.0f ? st * 10.0f + 0.5f : st * 10.0f - 0.5f);
+        int a = tenths < 0 ? -tenths : tenths;
+
+        if (tenths == 0) ui_snprintf(buf, cap, "0ST");
+        else ui_snprintf(buf, cap, "%c%d.%dST", tenths < 0 ? '-' : '+',
+                         a / 10, a % 10);
+        return;
+    }
     case PROJ_DEST_TRACK_FX:
         if (addr == 0u) {               /* compressor threshold, -48..0 dB */
             ui_snprintf(buf, cap, "%dDB", (int)(-48.0f + 48.0f * n - 0.5f));
@@ -1846,6 +1904,11 @@ proj_lane_t *composer_autom_ensure_lane(composer_ui_state_t *st,
     lane->kind = (uint8_t)kind;
     lane->addr = addr;
     lane->res = PROJ_LANE_RES_DEFAULT;
+    if (kind == PROJ_DEST_LANE_PITCH) {
+        /* Holds "no change" until the first event. */
+        lane->has_default = 1u;
+        lane->def = 0.5f;
+    }
     (void)proj_lane_res_fit(lane, pat->length);
     pat->lane_mask |= (uint16_t)(1u << slot);
     pat->used = 1;
@@ -1917,10 +1980,8 @@ void composer_autom_sync_view(composer_ui_state_t *st, const proj_pattern_t *pat
         if (!isnan(v)) {
             v = clamp01(v);
             st->autom_col_val[c] = v;
-            int r = 7 - (int)(v * 7.0f + 0.5f);
-            if (r < 0) r = 0;
-            if (r > 7) r = 7;
-            st->autom_col_row[c] = (uint8_t)r;
+            st->autom_col_row[c] =
+                (uint8_t)composer_autom_value_row((int)lane->kind, v);
         }
     }
 }
@@ -1949,7 +2010,8 @@ int composer_autom_tap_pad(composer_ui_state_t *st, proj_pattern_t *pat,
             uint16_t tk = lane->ev[i].tick;
             if (tk >= (uint16_t)t0 && tk < (uint16_t)t1) {
                 has_ev = 1;
-                existing_row = 7 - (int)(clamp01(lane->ev[i].value) * 7.0f + 0.5f);
+                existing_row = composer_autom_value_row((int)lane->kind,
+                                                        lane->ev[i].value);
                 break;
             }
         }
@@ -1965,7 +2027,8 @@ int composer_autom_tap_pad(composer_ui_state_t *st, proj_pattern_t *pat,
     lane = composer_autom_ensure_lane(st, pat);
     if (!lane) return 0;
     autom_lane_erase_range(lane, (uint16_t)t0, (uint16_t)t1);
-    if (proj_lane_event_add(lane, (uint16_t)t0, (float)(7 - row) / 7.0f) != 0) {
+    if (proj_lane_event_add(lane, (uint16_t)t0,
+                            composer_autom_row_value((int)lane->kind, row)) != 0) {
         return 0;
     }
     pat->used = 1;
@@ -1990,12 +2053,12 @@ int composer_autom_draw_ramp(composer_ui_state_t *st, proj_pattern_t *pat,
 
     if (col_a <= col_b) {
         c0 = col_a; c1 = col_b;
-        v0 = (float)(7 - row_a) / 7.0f;
-        v1 = (float)(7 - row_b) / 7.0f;
+        v0 = composer_autom_row_value((int)lane->kind, row_a);
+        v1 = composer_autom_row_value((int)lane->kind, row_b);
     } else {
         c0 = col_b; c1 = col_a;
-        v0 = (float)(7 - row_b) / 7.0f;
-        v1 = (float)(7 - row_a) / 7.0f;
+        v0 = composer_autom_row_value((int)lane->kind, row_b);
+        v1 = composer_autom_row_value((int)lane->kind, row_a);
     }
     st_ticks = composer_autom_col_ticks(st, pat);
     pat_len = pat->length > 0u ? pat->length : (16u * PROJ_STEP_TICKS);
@@ -2038,9 +2101,7 @@ int composer_autom_fine_adjust(composer_ui_state_t *st, proj_pattern_t *pat,
     autom_lane_erase_range(lane, (uint16_t)t0, (uint16_t)t1);
     if (proj_lane_event_add(lane, (uint16_t)t0, v) != 0) return -1;
 
-    r = 7 - (int)(v * 7.0f + 0.5f);
-    if (r < 0) r = 0;
-    if (r > 7) r = 7;
+    r = composer_autom_value_row((int)lane->kind, v);
     st->autom_held_row = (int8_t)r;
     pat->used = 1;
     composer_autom_sync_view(st, pat, 0u);
@@ -2101,30 +2162,54 @@ int composer_autom_lane_paste(proj_lane_t *dst, const proj_lane_t *clipboard)
     return 0;
 }
 
+/* The eight STEP lane colours, the same in LANES and PIANO: red, orange,
+ * yellow, green, cyan, blue, purple, pink.  Sample tracks keep colouring a
+ * note by its sample slot. */
+static const uint8_t s_lane_palette[8][3] = {
+    {64,  0,  0}, {64, 22,  0}, {52, 48,  0}, { 0, 64,  0},
+    { 0, 52, 52}, { 0, 12, 64}, {36,  0, 64}, {64,  6, 30}
+};
+
+void composer_lane_colour(int lane, uint8_t rgb[3])
+{
+    const uint8_t *c = s_lane_palette[lane & 7];
+
+    set_rgb(rgb, c[0], c[1], c[2]);
+}
+
 static void render_step_leds(const composer_ui_state_t *st,
                            uint8_t rgb[8][20][3])
 {
-    /* The lane grid and nothing else: 8 voice lanes x 16 steps of the
-     * pattern page.  Notes use the track colour, the held/selected pad is
-     * white, the playhead scanline is red and a locked step is brighter. */
-    const uint8_t *tc = s_track_palette[st->track & 15];
+    /* LANES: 8 voice lanes x 16 steps.  PIANO: 8 pitch rows of the project
+     * scale x 16 steps.  A note takes its lane's colour (a sample track's
+     * note its sample slot's), the held/selected pad is white, the playhead
+     * scanline is red and a locked step is brighter.  PIANO lights the
+     * root-note rows dimly and leaves rows outside C1..C6 dark. */
+    int piano = st->step_view == 1u;
 
     for (int r = 0; r < 8; r++) {
+        uint8_t rf = piano ? st->step_row_flags[r] : 0u;
+
         for (int c = 0; c < 16; c++) {
-            int on = ((st->step_grid_mask[r] >> c) & 1u) != 0;
-            int lock = ((st->step_lock_mask[r] >> c) & 1u) != 0;
+            uint8_t pad = st->step_pad[r][c];
+            int on = (pad & 0x0Fu) != 0u;
+            int lock = (pad & STEP_PAD_LOCKED) != 0u ||
+                       (!piano && ((st->step_lock_mask[r] >> c) & 1u));
             int selected = (st->step_held_row == r && st->step_held_col == c);
             int play_col = (c == st->step_playhead_col);
 
-            if (selected) {
+            if (rf & STEP_ROW_DEAD) {
+                set_rgb(rgb[r][c], 0, 0, 0);
+            } else if (selected) {
                 set_rgb(rgb[r][c], 64, 64, 64);
             } else if (on && play_col) {
                 set_rgb(rgb[r][c], 64, 64, 64);
             } else if (on) {
-                uint8_t sslot = st->step_sample_slot[r][c];
+                int lane = (int)(pad & 0x0Fu) - 1;
+                uint8_t sslot = st->step_sample_slot[lane & 7][c];
                 const uint8_t *sc = (sslot > 0u)
                     ? s_track_palette[(sslot - 1u) & 15u]
-                    : tc;
+                    : s_lane_palette[lane & 7];
                 if (lock) {
                     scale_rgb(rgb[r][c], sc, 1, 1);
                 } else {
@@ -2134,6 +2219,8 @@ static void render_step_leds(const composer_ui_state_t *st,
                 set_rgb(rgb[r][c], 20, 4, 4);
             } else if (lock) {
                 set_rgb(rgb[r][c], 16, 2, 2);
+            } else if (rf & STEP_ROW_ROOT) {
+                set_rgb(rgb[r][c], 8, 8, 10);
             } else if ((c & 3) == 0) {
                 set_rgb(rgb[r][c], 4, 4, 5);
             } else {

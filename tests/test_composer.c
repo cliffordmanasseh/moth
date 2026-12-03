@@ -2252,8 +2252,15 @@ int main(int argc, char **argv)
             check((se_st.step_grid_mask[0] & 1u) != 0u,
                   "D4: a lane step lights its lane pad");
             composer_render_leds(&se_st, led_d4);
-            check(led_d4[0][0][0] != 0 && led_d4[0][0][1] != 0,
-                  "D4: the lane pad keeps the track colour");
+            {
+                uint8_t lc[3];
+
+                composer_lane_colour(0, lc);
+                check(led_d4[0][0][0] == (uint8_t)((lc[0] * 3 + 2) / 4) &&
+                      led_d4[0][0][1] == (uint8_t)((lc[1] * 3 + 2) / 4) &&
+                      led_d4[0][0][2] == (uint8_t)((lc[2] * 3 + 2) / 4),
+                      "D4: the lane pad takes its lane's colour");
+            }
         }
 
         /* The picker hides the legacy 'drums' alias (idx 2) and labels

@@ -1212,6 +1212,7 @@ UI_SIZE static void composer_fresh_state(void)
     load_demo();
     autom_bypass_clear_all();
     autom_win_reset(&g_autom_win);
+    composer_lane_bends_clear();        /* no LANE PITCH lane is left */
     (void)autom_win_eval(&g_autom_win, p, 0, NULL, NULL);
     ses_view_publish(&g_ses);
     composer_undo_init();

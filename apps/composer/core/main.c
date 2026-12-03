@@ -191,6 +191,11 @@ static void composer_audio_amp(int on)
 engine_t g_engine __attribute__((aligned(16)));
 seq_la_t g_la __attribute__((section(".sdram_bss"), aligned(16)));
 static seq_out_state_t g_out_state __attribute__((aligned(16)));
+
+void composer_lane_bends_clear(void)
+{
+    seq_out_lane_bends_clear(&g_out_state);
+}
 /* Block-rate MOD application state: once per 32-frame block. */
 mod_audio_t g_mod_audio __attribute__((aligned(16)));
 static uint32_t mod_cycles_now(void) { return DWT_CYCCNT; }
@@ -647,7 +652,8 @@ APP_RAMFUNC_HI static void autom_apply(void *user, int track, int kind, uint16_t
                         float value)
 {
     static const autom_apply_ctx_t cx = {
-        &g_engine, &g_fx, g_fxa_val, &g_fxa_dirty, g_fxt_val, &g_fxt_dirty
+        &g_engine, &g_fx, g_fxa_val, &g_fxa_dirty, g_fxt_val, &g_fxt_dirty,
+        &g_out_state
     };
     int cc = 0;
     int r;
@@ -1372,6 +1378,7 @@ int main(void)
     proj_set_session(&g_ses);
     boot_order_record(BOOT_SESSION);
     step_lane_init();               /* STEP lane store (.project_bss) */
+    step_lane_set_view_default_source(ui_settings_step_view);
     boot_order_record(BOOT_LANE_STORE);
     gen_board_init();               /* unified GEN source state         */
     boot_order_record(BOOT_GEN_BOARD);

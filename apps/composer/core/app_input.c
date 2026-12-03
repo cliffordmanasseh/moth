@@ -1231,16 +1231,53 @@ UI_SIZE void pad_event(const hal_event *ev)
         }
         g_u1.held_main_pads[row][col] = (uint8_t)(down ? 1 : 0);
         step_lane_enter(g_track, pat);
-        rc = step_lane_pad(&g_u2_step_gesture, g_track, pat, row, abs_step,
-                           down != 0, hal_millis(), g_shift, is_sample,
-                           u1_step_undo, NULL);
-        if (rc == 1 || rc == 2) {
-            u2_request_pat_sync(g_track);
-            ui_snprintf(g_status, sizeof g_status, "%s V%d S%02d",
-                        rc == 1 ? "STEP" : "REST", row + 1, abs_step + 1);
-        } else if (rc == 3) {
-            ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
-                        row + 1, abs_step + 1);
+        if (step_lane_view(g_track, composer_is_drum_track(track_type()))
+            == STEP_VIEW_PIANO)
+            rc = step_roll_pad(&g_u2_step_gesture, g_track, pat, row,
+                               abs_step, down != 0, hal_millis(), g_shift,
+                               is_sample, u1_step_undo, NULL);
+        else
+            rc = step_lane_pad(&g_u2_step_gesture, g_track, pat, row,
+                               abs_step, down != 0, hal_millis(), g_shift,
+                               is_sample, u1_step_undo, NULL);
+        if (rc >= STEP_PAD_LINKED) {
+            static const char *const k_link_msg[][2] = {
+                { "LINKED", "GLIDE ON" },        /* STEP_PAD_LINKED    */
+                { "UNLINKED", "GLIDE OFF" },     /* STEP_PAD_UNLINKED  */
+                { "RELINKED", "NEW SOURCE" },    /* STEP_PAD_RELINKED  */
+                { "CAN'T LINK", "NOT NEXT NOTE" },
+                { "CAN'T LINK", "SAME STEP" },
+                { "STEP FULL", "8 LANES USED" },
+                { "CAN'T LINK", "NO GLIDE ON SAMPLE" },
+            };
+            int m = rc - STEP_PAD_LINKED;
+
+            if (m >= 0 && m < (int)(sizeof k_link_msg / sizeof k_link_msg[0]))
+                u3_toast(k_link_msg[m][0], k_link_msg[m][1]);
+            if (rc <= STEP_PAD_RELINKED) u2_request_pat_sync(g_track);
+        }
+        {
+            /* In PIANO the row is a pitch: name the lane the note went to
+             * (the selected one), or leave the voice out. */
+            int vl = row, vs;
+            int piano = step_lane_view(g_track,
+                                       composer_is_drum_track(track_type()))
+                        == STEP_VIEW_PIANO;
+
+            if (piano && !(rc == 3 && step_lane_selected(g_track, &vl, &vs)))
+                vl = -1;
+            if (rc == 1 || rc == 2) {
+                u2_request_pat_sync(g_track);
+                if (vl >= 0)
+                    ui_snprintf(g_status, sizeof g_status, "%s V%d S%02d",
+                                rc == 1 ? "STEP" : "REST", vl + 1, abs_step + 1);
+                else
+                    ui_snprintf(g_status, sizeof g_status, "%s S%02d",
+                                rc == 1 ? "STEP" : "REST", abs_step + 1);
+            } else if (rc == 3) {
+                ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
+                            (vl >= 0 ? vl : row) + 1, abs_step + 1);
+            }
         }
         step_lane_publish(&g_u1, g_track, -1);
         g_ui_sent_sig = 0;
@@ -1712,6 +1749,21 @@ UI_SIZE void button_event(const hal_event *ev)
         }
         return;
     }
+    if (down && ev->id == BTN_MASTER_FX && g_shift &&
+        g_u1.mode == UI_MODE_STEP && u4_active_overlay() == U4_OV_NONE &&
+        !gen_board_carousel_open() && !gen_board_active(g_track)) {
+        /* Shift+VIEW on STEP: LANES <-> PIANO for this track. */
+        int v = step_lane_toggle_view(g_track,
+                                      composer_is_drum_track(track_type()));
+
+        g_shift_used = 1;
+        memset(&g_u2_step_gesture, 0, sizeof g_u2_step_gesture);
+        step_lane_publish(&g_u1, g_track, -1);
+        led_frame_invalidate();
+        u3_toast("STEP VIEW", v == STEP_VIEW_PIANO ? "PIANO" : "LANES");
+        g_ui_sent_sig = 0;
+        return;
+    }
     if (down && ev->id == BTN_MASTER_FX) {
         /* VIEW is CLEAR on every page; it no longer opens FX or SETTINGS
          * (FX is the 18/R6 pad, the five settings pages are 18/R1..R5). */
@@ -1778,6 +1830,23 @@ UI_SIZE void button_event(const hal_event *ev)
              * resolution modifier here, so it must not steal A/B. */
             u4_dispatch_mode_button(ev->id == 8 ? UI_BTN_A : UI_BTN_B,
                                     down != 0);
+            return;
+        }
+        /* PIANO view: Shift+A / Shift+B scroll the pitch rows up / down
+         * by six scale notes (two rows stay in view). */
+        if (down && g_shift && ov == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+            !gen_board_carousel_open() && !gen_board_active(g_track) &&
+            step_lane_view(g_track, composer_is_drum_track(track_type()))
+                == STEP_VIEW_PIANO) {
+            char range[12];
+
+            g_shift_used = 1;
+            step_roll_scroll(g_track, ev->id == 8 ? 6 : -6);
+            step_lane_publish(&g_u1, g_track, -1);
+            led_frame_invalidate();
+            step_roll_range(g_track, range, sizeof range);
+            u3_toast("PIANO", range);
+            g_ui_sent_sig = 0;
             return;
         }
         /* A/B always move the highlight.  Where the page is a carousel

@@ -80,7 +80,11 @@ typedef enum {
     PROJ_DEST_TRACK_FX,     /* addr = track FX param */
     PROJ_DEST_MIDI_CC,      /* addr = CC number */
     PROJ_DEST_MASTER_FX,    /* addr = FX_PARAM_GLOB_* (reverb / delay); track-independent (W-14) */
+    PROJ_DEST_LANE_PITCH,   /* addr = step lane 0..7; value 0.5 = no change, 0..1 = -24..+24 st */
 } proj_dest_kind_t;
+
+#define PROJ_DEST_KIND_LAST     PROJ_DEST_LANE_PITCH
+#define PROJ_LANE_PITCH_ST      24      /* LANE PITCH range: +-24 semitones */
 
 /* Automation lanes play in steps: each event holds its value until the
  * next one.  `res` picks the lane's grid (how fine the steps can be): 1..6

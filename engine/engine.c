@@ -284,6 +284,8 @@ ENGINE_RAMCODE static void voice_begin(engine_t *e, engine_voice_t *v, int track
     v->cents_step = 0.0f;
     v->cents_blocks = 0;
     v->pitch_applied = cents;
+    v->bend = 0;
+    v->pending_bend = 0;
     v->vib_phase = 0;
     v->retiring = 0;
     v->use_snapshot = 0;
@@ -387,6 +389,7 @@ static void voice_fade(engine_t *e, engine_voice_t *v, int pending,
         v->pending_note = (uint8_t)pending_note;
         v->pending_velocity = velocity;
         v->pending_cents = cents;
+        v->pending_bend = e->note_bend;
     } else if (!v->retiring) {
         v->retiring = 1;
         v->pending = 0;
@@ -426,6 +429,9 @@ static ENGINE_RAMFUNC_HI void voice_apply_locks(engine_t *e, engine_voice_t *v,
     }
 }
 
+static void voice_set_pitch(engine_t *e, engine_voice_t *v, int note,
+                            float cents);
+
 ENGINE_RAMCODE static void voice_finish(engine_t *e, engine_voice_t *v)
 {
     if (v->pending) {
@@ -433,6 +439,7 @@ ENGINE_RAMCODE static void voice_finish(engine_t *e, engine_voice_t *v)
         int note = v->pending_note;
         float velocity = v->pending_velocity;
         int16_t cents = v->pending_cents;
+        int16_t pb = v->pending_bend;
 
         engine_lock_t locks[ENGINE_MAX_VOICE_LOCKS];
         int nlocks = 0;
@@ -458,6 +465,11 @@ ENGINE_RAMCODE static void voice_finish(engine_t *e, engine_voice_t *v)
             e->tracks[v->render_track].render_active--;
         voice_begin(e, v, track, note, velocity, cents, ++e->age,
                     nlocks > 0 ? locks : NULL, nlocks);
+        /* A stolen lane note keeps its lane's LANE PITCH bend. */
+        if (pb != 0) {
+            v->bend = pb;
+            voice_set_pitch(e, v, note, v->cents_cur);
+        }
         return;
     }
 
@@ -703,7 +715,8 @@ static uint32_t voice_handle(const engine_t *e, const engine_voice_t *v)
 static void voice_set_pitch(engine_t *e, engine_voice_t *v, int note,
                             float cents)
 {
-    int32_t c = (int32_t)(cents >= 0.0f ? cents + 0.5f : cents - 0.5f);
+    float total = cents + (float)v->bend;
+    int32_t c = (int32_t)(total >= 0.0f ? total + 0.5f : total - 0.5f);
 
     (void)e;
     if (c > ENGINE_CENTS_MAX) c = ENGINE_CENTS_MAX;
@@ -757,6 +770,7 @@ static ENGINE_RAMFUNC_HI void voice_pitch_block(engine_t *e,
         v->vib_phase += (uint32_t)((float)frames * s_vib_scale);
         cur += depth * dsp_lut_sin_inl(phase);
     }
+    cur += (float)v->bend;
     want = (int32_t)(cur >= 0.0f ? cur + 0.5f : cur - 0.5f);
     if (want > ENGINE_CENTS_MAX) want = ENGINE_CENTS_MAX;
     if (want < -ENGINE_CENTS_MAX) want = -ENGINE_CENTS_MAX;
@@ -770,12 +784,17 @@ static ENGINE_RAMFUNC_HI void voice_pitch_block(engine_t *e,
 uint32_t engine_note_on_lane_locked_cents(engine_t *e, int track, int note,
                                           float velocity, int16_t cents,
                                           uint8_t vibrato,
-                                          const engine_lock_t *locks, int n)
+                                          const engine_lock_t *locks, int n,
+                                          int16_t bend)
 {
-    int i;
+    int i, rc;
 
-    if (engine_note_on_locked_cents(e, track, note, velocity, cents,
-                                    locks, n) != 0)
+    if (bend > ENGINE_CENTS_MAX) bend = ENGINE_CENTS_MAX;
+    if (bend < -ENGINE_CENTS_MAX) bend = -ENGINE_CENTS_MAX;
+    e->note_bend = bend;    /* a stolen note picks it up when it starts */
+    rc = engine_note_on_locked_cents(e, track, note, velocity, cents, locks, n);
+    e->note_bend = 0;
+    if (rc != 0)
         return ENGINE_VOICE_NONE;
     for (i = 0; i < (int)e->max_voices; i++) {
         engine_voice_t *v = &e->voices[i];
@@ -785,6 +804,10 @@ uint32_t engine_note_on_lane_locked_cents(engine_t *e, int track, int note,
         if (v->age != e->age) continue;
         v->vibrato = vibrato > 100u ? 100u : vibrato;
         v->vib_phase = 0;
+        if (bend != 0) {
+            v->bend = bend;
+            voice_set_pitch(e, v, note, v->cents_cur);
+        }
         return voice_handle(e, v);
     }
     /* A stolen note begins after its fade; the lane picks it up on its next
@@ -797,7 +820,7 @@ uint32_t engine_note_on_lane_cents(engine_t *e, int track, int note,
                                    uint8_t vibrato)
 {
     return engine_note_on_lane_locked_cents(e, track, note, velocity, cents,
-                                            vibrato, NULL, 0);
+                                            vibrato, NULL, 0, 0);
 }
 
 int engine_voice_alive(const engine_t *e, uint32_t handle)
@@ -862,6 +885,20 @@ int engine_voice_glide_from(engine_t *e, uint32_t handle,
     v->cents_blocks = (uint16_t)blocks;
     v->cents_step = ((float)v->cents - start) / (float)blocks;
     voice_set_pitch(e, v, (int)v->note, start);
+    return 0;
+}
+
+int engine_voice_set_bend(engine_t *e, uint32_t handle, int16_t cents)
+{
+    engine_voice_t *v = voice_lookup(e, handle);
+
+    if (!v || v->pending) return -1;
+    if (cents > ENGINE_CENTS_MAX) cents = ENGINE_CENTS_MAX;
+    if (cents < -ENGINE_CENTS_MAX) cents = -ENGINE_CENTS_MAX;
+    if (v->bend == cents) return 0;
+    v->bend = cents;
+    /* Re-apply now; a running glide or vibrato picks the bend up each block. */
+    voice_set_pitch(e, v, (int)v->note, v->cents_cur);
     return 0;
 }
 

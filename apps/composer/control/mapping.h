@@ -31,6 +31,10 @@ typedef enum {
     UI_MODE_COUNT
 } ui_mode_t;
 
+#define STEP_PAD_LOCKED 0x10u
+#define STEP_ROW_ROOT   0x01u      /* the row holds the scale's root note */
+#define STEP_ROW_DEAD   0x02u      /* the row is outside C1..C6           */
+
 typedef struct composer_ui_state_s {
     int mode;                       /* ui_mode_t 0..7 */
     int track;                      /* selected track 0..15 */
@@ -74,6 +78,11 @@ typedef struct composer_ui_state_s {
     uint16_t step_grid_mask[8];     /* row 0..7 active note column mask */
     uint16_t step_lock_mask[8];     /* row 0..7 locked/FX note column mask */
     uint8_t step_sample_slot[8][16]; /* 0 = track colour, 1..64 = sample slot+1 */
+    /* Both STEP views: what each pad shows.  0 = no note, else the lane + 1
+     * in bits 0..3 (its colour), STEP_PAD_LOCKED for a locked step. */
+    uint8_t step_pad[8][16];
+    uint8_t step_view;              /* STEP_VIEW_LANES / STEP_VIEW_PIANO */
+    uint8_t step_row_flags[8];      /* PIANO: STEP_ROW_ROOT / STEP_ROW_DEAD */
     uint8_t step_vel_bars[16];      /* column velocities 0..127 for bars */
     uint8_t step_hl_lock_param;     /* selected engine param idx for lock */
 
@@ -324,6 +333,11 @@ int composer_autom_res_step(proj_lane_t *lane, uint32_t pat_len, int delta);
 int composer_autom_res_finest(uint32_t pat_len);
 void composer_autom_sync_view(composer_ui_state_t *st, const proj_pattern_t *pat,
                               uint32_t play_tick);
+/* Pad row (0 top .. 7 bottom) <-> lane value for a destination kind. */
+float composer_autom_row_value(int kind, int row);
+int composer_autom_value_row(int kind, float v);
+/* STEP lane colour 0..7 (LED scale 0..64). */
+void composer_lane_colour(int lane, uint8_t rgb[3]);
 int composer_autom_tap_pad(composer_ui_state_t *st, proj_pattern_t *pat,
                            int col, int row, int delete_held);
 int composer_autom_draw_ramp(composer_ui_state_t *st, proj_pattern_t *pat,

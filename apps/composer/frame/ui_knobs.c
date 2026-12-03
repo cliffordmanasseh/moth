@@ -743,8 +743,13 @@ int ui_autom_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
     proj_pattern_t *pat = active_pat_of(c);
     int li = st ? clamp_int((int)st->autom_lane, 0, PROJ_LANES - 1) : 0;
     proj_lane_t *lane = pat ? proj_lane_get(pat, li) : NULL;
+    int dest_kind = PROJ_DEST_ENGINE;
+    float step;
 
     if (delta_steps == 0 || ui_knob_is_fixed(knob)) return 0;
+    if (lane && lane->used) dest_kind = (int)lane->kind;
+    else if (st) (void)composer_autom_dest_at(tt, (int)st->autom_dest_idx,
+                                              &dest_kind, NULL, NULL);
 
     if (shift) {
         switch (knob) {
@@ -841,16 +846,19 @@ int ui_autom_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
         if (st) composer_autom_sync_view(st, pat, 0u);
         return 1;
     case 7:
+        /* LANE PITCH moves one semitone per detent; the rest 2 %. */
+        step = dest_kind == PROJ_DEST_LANE_PITCH
+             ? 1.0f / (2.0f * (float)PROJ_LANE_PITCH_ST) : 0.02f;
         if (st && pat && st->autom_held_col >= 0 && st->autom_held_col < 16) {
             float cur = clamp01(st->autom_col_val[st->autom_held_col]);
-            float nxt = clamp01(cur + (float)delta_steps * 0.02f);
+            float nxt = clamp01(cur + (float)delta_steps * step);
             if (s_env && s_env->push_undo_pat) s_env->push_undo_pat(tr, pat, 0u, "AUTOM STEP");
             (void)composer_autom_fine_adjust(st, pat, (int)st->autom_held_col, nxt);
             return 1;
         }
         if (lane) {
             float cur = lane->has_default ? clamp01(lane->def) : 0.5f;
-            float nxt = clamp01(cur + (float)delta_steps * 0.02f);
+            float nxt = clamp01(cur + (float)delta_steps * step);
             if (s_env && s_env->push_undo_pat) s_env->push_undo_pat(tr, pat, 0u, "AUTOM DEF");
             lane->has_default = 1u;
             lane->def = nxt;

@@ -56,6 +56,11 @@ static void draw_mini_bar(ui_dl_t *dl, const ui_theme_t *t,
         }
         if (v->lock_col[col])
             bt_dot(dl, x + BAR_W - 2, BAR_Y0 - 1, 2, t->red, UI_ROLE_NOW);
+        /* PIANO: the column has notes the eight rows do not show (above,
+         * below or outside the scale). */
+        if (v->piano && ((v->out_above | v->out_below | v->out_scale) >> col) & 1u)
+            gfx_rect(dl, x, BAR_Y0 - 2, x + 3, BAR_Y0 - 1, t->grey,
+                     UI_ROLE_GREY);
         if (col == (int)v->sel_col)
             gfx_rect(dl, x, BAR_Y1 + 1, x + BAR_W, BAR_Y1 + 2, t->ink,
                      UI_ROLE_INK);
@@ -82,8 +87,16 @@ void step_lane_page_draw(ui_dl_t *dl, const ui_theme_t *t,
     /* The one shared board: same tiles, dial arcs, fonts, spacing and
      * sub-header as SOUND.  The active knob gets the same treatment the
      * SOUND page gives it. */
-    ui_mode_knob_board(dl, t, slots, active,
-                       v->bot_l ? v->bot_l : "BRUSH", NULL);
+    {
+        char hero[32];
+
+        if (v->piano)
+            ui_snprintf(hero, sizeof hero, "PIANO %s \xc2\xb7 %s", v->range,
+                        v->bot_l ? v->bot_l : "BRUSH");
+        else
+            ui_snprintf(hero, sizeof hero, "%s", v->bot_l ? v->bot_l : "BRUSH");
+        ui_mode_knob_board(dl, t, slots, active, hero, NULL);
+    }
 
     draw_mini_bar(dl, t, v);
     bt_keys(dl, t, true, false, "PREV", "PLAY", "NEXT", false, false, false,

@@ -116,7 +116,7 @@ A and B sit at the left of the screen. PREV, PLAY and NEXT are under it, and the
 | **Patterns** / Audio / MIDI | **RANDOMIZE** the page | **MUTATE** the page |
 | **Save** / Reset | **SAVE** the project | open the **PROJECTS** page |
 | **Copy** / Paste | **COPY** | **PASTE** |
-| **View** / Master FX | **CLEAR** | |
+| **View** / Master FX | **CLEAR** | on STEP: switch between the **LANES** and **PIANO** views |
 | **Shift** | hold it while you press something else | |
 
 COPY and PASTE work on SOUND (a whole sound), SESSION (clips and patterns) and AUTOM (a lane). RANDOMIZE and MUTATE are explained in [section 21](#21-undo-redo-copy-paste-clear-randomize).
@@ -155,7 +155,7 @@ Three knob facts to remember:
 LED colours are decided by the page, but a few rules hold everywhere:
 
 - A lit page or mode pad means that page is open. The REC pad lights red while armed or recording.
-- On STEP the playhead column moves across the grid while the transport runs.
+- On STEP the playhead column moves across the grid while the transport runs, and each of the 8 lanes has its own colour (see [section 7.3](#73-the-pad-grid-placing-steps)).
 - On MIX the grid is the mixer: see [section 14](#14-mix).
 
 ## 4. The screen and how to move around
@@ -323,7 +323,7 @@ Under the board a thin **mini-bar** shows the 16 steps of the page: a taller bar
 
 The pad grid is the **lane grid**: **8 rows = 8 voice lanes**, **16 columns = 16 steps** of the current page. A lane is one voice: stack pads in the same column to make a chord, and use a lane on its own for a glide or a melody line.
 
-![Steps on three lanes; every red pad is a step](manual/img/step_steps.png)
+![Steps on three lanes, each lane in its own colour](manual/img/step_steps.png)
 
 | Gesture | Result |
 |---|---|
@@ -335,6 +335,46 @@ The pad grid is the **lane grid**: **8 rows = 8 voice lanes**, **16 columns = 16
 The playhead column lights while the transport runs.
 
 ![The playhead running along the pattern](manual/img/step_playing.png)
+
+**Lane colours.** Every lane has its own colour, in both views: lane 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 violet, 8 pink. On a sample track a step shows the colour of its sample slot instead. A step with its own values (step lock) is at full brightness, a plain step a little dimmer. The selected step and a note under the playhead light white.
+
+### 7.3.1 The PIANO view
+
+**Shift + VIEW** switches the pad grid between the lane grid and a **piano roll**.
+
+![The PIANO view: rows are notes, the dim row is the root (C)](manual/img/step_piano_empty.png)
+ The default for every track is set under SETTINGS > DISPLAY > **STEP VIEW** ([section 19.4](#194-display-row-5)); Shift + VIEW changes it for the current track only.
+
+In the PIANO view the **8 rows are 8 notes of the project scale**, highest at the top; the 16 columns are still the steps of the page. Rows holding the scale's root note are lit dimly so you can find your place. The screen header shows `PIANO` and the note range (for example `PIANO A3-E4`: a new project's scale is chromatic, so the rows are semitones; set a scale on the SYSTEM page and the rows follow it). **Shift + A** and **Shift + B** scroll the roll up and down by six rows, anywhere from C1 to C6. A grey tick above a mini-bar column means that step has notes above or below the rows you can see.
+
+![Chords placed in the PIANO view; each lane keeps its colour](manual/img/step_piano.png)
+
+![Shift + A: the roll scrolled up six rows; the toast shows the new range](manual/img/step_piano_scroll.png)
+
+The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold or Shift + tap to select). Under the hood a note still goes into one of the 8 lanes: the firmware picks a free lane at that step, preferring the lane whose previous note is closest in pitch, so melody lines stay in one lane (and one colour). When all 8 lanes are used at a step the screen shows **STEP FULL / 8 LANES USED**. Switching back to LANES shows exactly the same steps.
+
+![The same steps back in the lane grid](manual/img/step_piano_lanes.png)
+
+### 7.3.2 Linking notes for a glide
+
+Glide (K4) slides a note in from the **previous note of its own lane**. To glide between two notes, for example from one note of a chord into a note of the next chord, **link** them:
+
+1. Hold the first note's pad and the second note's pad together (they must be on different steps).
+2. Keep both held for about **half a second**, then let go.
+
+The screen shows **LINKED / GLIDE ON**.
+
+![Two notes linked: the later one now glides from the earlier one](manual/img/step_linked.png)
+
+ The later note now glides from the earlier one. If it had no glide yet it takes the brush glide, or 100 ms if the brush glide is OFF; adjust it with K4 in step lock. If the earlier note's lane is free at the later step, the later note simply moves into that lane (it takes the lane's colour). Otherwise it stays where it is and remembers which lane to glide from.
+
+- **Unlink:** do the same hold on a linked pair. The screen shows **UNLINKED / GLIDE OFF** and the glide is set to OFF.
+- **One note into many:** you can link one note to several notes on the next step, for example a single bass note gliding out into a whole chord. The first target may move into the source lane; the others keep their own lanes, and all glide from the same source pitch.
+- **A new source:** linking a note that already glides from somewhere else replaces the source (**RELINKED / NEW SOURCE**).
+- **Only consecutive notes:** the earlier note must be the last note in its lane before the later one, or the screen says **CAN'T LINK / NOT NEXT NOTE**. Two notes on the same step cannot link (holding them does nothing), and sample tracks have no glide (**CAN'T LINK / NO GLIDE ON SAMPLE**).
+- A quick tap of two pads on the same row (shorter than half a second) still erases both, and a third pad on that row turns the gesture into a drag, as before.
+
+The new note still starts its own envelope; the link only changes where its pitch starts.
 
 ### 7.4 Editing one step (Step Lock)
 
@@ -366,6 +406,8 @@ Set **STEPS** (K10) above 16 and the pattern grows to more pages. The header sho
 | **Shift + PATTERNS** | **MUTATE**: changes about a fifth of the unlocked steps and leaves the rest |
 | **FILL** | **UNDO** the last change; **Shift + FILL** is REDO |
 | **VIEW** | **CLEAR**: empties the whole pattern (undo brings it back) |
+| **Shift + VIEW** | switches the pad grid between the **LANES** and **PIANO** views ([section 7.3.1](#731-the-piano-view)) |
+| **Shift + A / Shift + B** | in the PIANO view, scrolls the roll up / down by six rows |
 
 ![RANDOMIZE](manual/img/step_randomize.png)
 
@@ -777,7 +819,9 @@ With more than 16 steps, **NEXT** and **PREV** move between the 16-step pages.
 
 ### 13.4 Destinations
 
-A lane can control **every parameter of the track's engine**, plus **MIXER LEVEL, MIXER PAN, SEND A (REVERB), SEND B (DELAY)**, every **FILTER** page parameter (**FILTER CUTOFF, FILTER RESONANCE, FILTER MORPH, FILTER DRIVE, FILTER KEY TRACKING, COMB PITCH, COMB DECAY, COMB HIGH CUT, COMB GATE, COMB MIX, ALL-PASS TUNE, ALL-PASS RESONANCE, COMB KEY TRACKING, COMB PHASE MOD, FILTER ROUTING**), the track compressor (**COMPRESSOR THRESHOLD, COMPRESSOR RATIO**; they only change the sound while the track's compressor is on), five master-effect targets (**REVERB MIX, REVERB DECAY, REVERB SIZE, DELAY MIX, DELAY FEEDBACK**) and two MIDI-out targets (**MIDI OUT CC 1 MOD WHEEL, MIDI OUT CC 74 CUTOFF**; these send MIDI to an external synth and do not change Moth's own sound). Destination names are spelled out in full. Older projects keep working: a lane saved on the old FILT CUT target now drives FILTER CUTOFF. The master-effect and compressor lanes are applied once per control tick, not sample by sample; per step they are fine.
+A lane can control **every parameter of the track's engine**, plus **MIXER LEVEL, MIXER PAN, SEND A (REVERB), SEND B (DELAY)**, every **FILTER** page parameter (**FILTER CUTOFF, FILTER RESONANCE, FILTER MORPH, FILTER DRIVE, FILTER KEY TRACKING, COMB PITCH, COMB DECAY, COMB HIGH CUT, COMB GATE, COMB MIX, ALL-PASS TUNE, ALL-PASS RESONANCE, COMB KEY TRACKING, COMB PHASE MOD, FILTER ROUTING**), the track compressor (**COMPRESSOR THRESHOLD, COMPRESSOR RATIO**; they only change the sound while the track's compressor is on), five master-effect targets (**REVERB MIX, REVERB DECAY, REVERB SIZE, DELAY MIX, DELAY FEEDBACK**), **LANE 1 PITCH** to **LANE 8 PITCH** (below) and two MIDI-out targets (**MIDI OUT CC 1 MOD WHEEL, MIDI OUT CC 74 CUTOFF**; these send MIDI to an external synth and do not change Moth's own sound). Destination names are spelled out in full. Older projects keep working: a lane saved on the old FILT CUT target now drives FILTER CUTOFF. The master-effect and compressor lanes are applied once per control tick, not sample by sample; per step they are fine.
+
+**LANE 1 PITCH … LANE 8 PITCH** bend one STEP lane ([section 7.3](#73-the-pad-grid-placing-steps)) by up to **±24 semitones**, without touching the other lanes. The middle of the lane means no change. A note that is already sounding bends at once (a ramp between two points gives a smooth bend), and every later note of that lane plays with the offset until the lane changes it again. On these lanes the eight pad rows are musical intervals instead of an even scale: **+24, +12, +7, +5, 0, -7, -12, -24** semitones from top to bottom, so tap row 5 to return to no change. The encoder moves a held point by one semitone per click. A new LANE PITCH lane holds 0 until its first point. Drum tracks ignore it (the drum engine has no pitch to move).
 
 ### 13.5 Buttons on AUTOM
 
@@ -1172,6 +1216,7 @@ See [section 18.3](#183-the-rec-set-page).
 |---|---|
 | K1 **SCREEN** | screen brightness, 10 to 100 % |
 | K2 **LED** | pad light brightness |
+| K3 **STEP VIEW** | the view STEP opens in: **LANES** (the lane grid) or **PIANO** (the piano roll). Shift + VIEW on STEP still switches one track. |
 
 ### 19.5 SYSTEM (row 6)
 

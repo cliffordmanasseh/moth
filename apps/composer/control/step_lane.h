@@ -77,7 +77,12 @@ typedef struct {
     uint16_t on;
     uint16_t lock;                 /* bit per param: value is a step lock */
     int16_t v[STEP_PARAM_COUNT];
+    uint8_t link;                  /* 0, or STEP_LINK_ON | source lane    */
+    uint8_t link_pad;
 } step_lane_cell_t;
+
+/* A glide link from another lane (seq/lane.h SEQ_LANE_FLAG_LINK). */
+#define STEP_LINK_ON 0x80u
 
 typedef struct {
     step_lane_cell_t cell[STEP_LANES][STEP_MAX_STEPS];
@@ -128,15 +133,70 @@ typedef struct {
     uint8_t down;
     uint8_t dragged;
     uint8_t paint;          /* 1 place, 2 erase */
-    int8_t lane;
+    int8_t lane;            /* pad row (the lane in LANES view)        */
     int8_t col;             /* absolute step index */
+    uint8_t pair;           /* a second note pad is held: link pending */
+    int8_t lane2;
+    int8_t col2;
     uint32_t ms;
+    uint32_t ms2;
 } step_lane_gesture_t;
+
+/* step_lane_pad() / step_roll_pad() results beyond 0..3. */
+enum {
+    STEP_PAD_LINKED = 4,     /* the later note now glides from the earlier */
+    STEP_PAD_UNLINKED,       /* the pair was linked: the glide is removed  */
+    STEP_PAD_RELINKED,       /* the later note glided from another note    */
+    STEP_PAD_NOT_NEXT,       /* another note sits between them in the lane */
+    STEP_PAD_SAME_STEP,      /* both notes are on one step                 */
+    STEP_PAD_FULL,           /* PIANO: all eight lanes are used there      */
+    STEP_PAD_NO_GLIDE        /* sample tracks have no glide                */
+};
+/* Holding two note pads together for this long links them. */
+#define STEP_LINK_HOLD_MS 500u
+
+/* Link (or unlink) two notes: the later one glides from the earlier one.
+ * The first link moves the later note into the earlier note's lane when
+ * that lane is free on its step; otherwise it stays in its lane and glides
+ * from the other lane (one note can feed several).  Returns a STEP_PAD_*. */
+int step_lane_link(int track, proj_pattern_t *pat, int lane_a, int step_a,
+                   int lane_b, int step_b, int is_sample);
+/* The lane a note glides from (its own lane for a plain glide), or -1. */
+int step_lane_glide_src(int track, int lane, int step);
+
 int step_lane_pad(step_lane_gesture_t *g, int track, proj_pattern_t *pat,
                   int lane, int step, int down, uint32_t now_ms, int shift,
                   int is_sample, step_lane_undo_fn undo, void *user);
 
 int step_lane_select(int track, int lane, int step);
+
+/* ---- views: LANES (rows = voice lanes) or PIANO (rows = scale notes) ---- */
+enum { STEP_VIEW_LANES = 0, STEP_VIEW_PIANO = 1 };
+/* The default for tracks not toggled yet (the DISPLAY setting). */
+void step_lane_set_view_default(int view);
+/* Or read it live from the settings (main installs ui_settings_step_view). */
+void step_lane_set_view_default_source(int (*fn)(void));
+/* The track's view; drum tracks open in LANES. */
+int step_lane_view(int track, int is_drum);
+/* Shift+VIEW: flip this track's view.  Returns the new view. */
+int step_lane_toggle_view(int track, int is_drum);
+/* PIANO rows: the MIDI note of pad row 0 (top) .. 7, or -1 when the row is
+ * outside C1..C6.  The rows follow the project scale. */
+int step_roll_row_note(int track, int row);
+/* Scroll the PIANO rows by `rows` scale notes (+ = up). */
+void step_roll_scroll(int track, int rows);
+/* The scale's root note in a row (lit dimly), 1 or 0. */
+int step_roll_row_is_root(int track, int row);
+/* The lane holding `note` on `step`, or -1. */
+int step_roll_lane_of(int track, int step, int note);
+/* "C3-G3": the visible PIANO range. */
+void step_roll_range(int track, char *out, size_t cap);
+/* PIANO pad gesture: same results as step_lane_pad().  A tap on an empty
+ * pad places the row's note in a free lane (the lane whose last note is
+ * nearest in pitch); the rest works like LANES, on the note under the pad. */
+int step_roll_pad(step_lane_gesture_t *g, int track, proj_pattern_t *pat,
+                  int row, int step, int down, uint32_t now_ms, int shift,
+                  int is_sample, step_lane_undo_fn undo, void *user);
 void step_lane_clear_selection(int track);
 int step_lane_selected(int track, int *lane, int *step);
 /* STEPS knob: the pattern length follows the track-global step count. */
@@ -196,6 +256,11 @@ typedef struct {
     int page;
     int pages;
     uint8_t lane_count[STEP_PAGE_STEPS];   /* 0..8 notes in the column   */
+    uint8_t piano;                /* PIANO view                           */
+    uint16_t out_above;           /* PIANO: col has notes above the rows  */
+    uint16_t out_below;           /* ... below the rows                   */
+    uint16_t out_scale;           /* ... outside the scale                */
+    char range[12];               /* PIANO: "C3-G3"                       */
     uint8_t lock_col[STEP_PAGE_STEPS];
     int8_t play_col;              /* -1 when stopped / not on this page   */
     int8_t sel_col;

@@ -19,6 +19,7 @@
 #include "fx/fx_params.h"
 #include "model/project.h"
 #include "rt/fastmath.h"
+#include "seq/out.h"
 
 /* Track compressor destinations: TRACK_FX addr 0/1 (the old COMP THR /
  * COMP RAT ids, kept so saved lanes keep their meaning). */
@@ -36,6 +37,7 @@ typedef struct {
     volatile uint32_t *fxa_dirty;
     volatile float (*fxt_val)[2];   /* [FX_MAX_TRACKS][2] compressor        */
     volatile uint32_t *fxt_dirty;   /* bit 2*track + (0 thresh, 1 ratio)    */
+    seq_out_state_t *out;           /* step-lane voices (LANE PITCH); may be NULL */
 } autom_apply_ctx_t;
 
 enum {
@@ -134,6 +136,15 @@ static inline int autom_apply_core(const autom_apply_ctx_t *cx, int track,
             *cx->fxt_dirty |= 1u << (2 * track + w);
             return AUTOM_APPLY_CONTROL;
         }
+        break;
+    }
+    case PROJ_DEST_LANE_PITCH: {
+        /* 0..1 -> -24..+24 semitones, smooth (no snap): 0.5 = no change. */
+        float c = (value - 0.5f) * (2.0f * 100.0f * (float)PROJ_LANE_PITCH_ST);
+        int32_t ci = (int32_t)(c >= 0.0f ? c + 0.5f : c - 0.5f);
+
+        if (addr > 7u || !cx->out) break;
+        seq_out_lane_bend(cx->out, e, track, (int)addr, (int16_t)ci);
         break;
     }
     default:

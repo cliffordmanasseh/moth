@@ -41,6 +41,7 @@ enum {
 
     UI_SET_SCREEN_BRT,
     UI_SET_LED_BRT,
+    UI_SET_STEP_VIEW,             /* STEP default view: LANES / PIANO */
 
     UI_SET_DEF_ROOT,
     UI_SET_DEF_SCALE,
@@ -107,8 +108,11 @@ int ui_settings_led_brt(void);
 void ui_settings_set_led_brt(int pct);
 int ui_settings_autosave(void);
 void ui_settings_set_autosave(int on);
+/* STEP default view for tracks not toggled with Shift+VIEW: 0 LANES, 1 PIANO. */
+int ui_settings_step_view(void);
+void ui_settings_set_step_view(int view);
 
-/* Pack/unpack P2UI payload (5 bytes; accepts 1-byte v1 files, where the byte
+/* Pack/unpack P2UI payload (6 bytes, 5 before STEP VIEW; accepts 1-byte v1 files, where the byte
  * was the retired knob-touch flag). */
 size_t ui_settings_pack(void *buf, size_t cap);
 int ui_settings_unpack(const void *buf, size_t len);
