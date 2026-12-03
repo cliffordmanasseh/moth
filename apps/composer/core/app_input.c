@@ -26,7 +26,8 @@ static uint8_t s_enc_turned;
 static uint8_t s_enc_deferred;
 static uint8_t s_enc_fine_latch;
 static void u1_page_move(int dir);
-/* STEP: the step each pad's press landed on (its release goes there too). */
+/* STEP: the step each pad's press landed on, plus 1 (0 = no STEP press);
+ * its release goes there too. */
 static int16_t s_pad_step[8][16];
 
 UI_SIZE void u4_clear_overlays(void)
@@ -161,6 +162,7 @@ UI_SIZE void u4_sync_ui_ctx(int reset_hl)
     if (u1_frame_screen() == FRAME_SCREEN_MOD)
         g_u1.page = 0;
     g_ui_ctx.page = g_u1.page;
+    g_ui_ctx.step_first = g_u1.step_first;
     if (g_u1.mode == UI_MODE_STEP)
         g_ui_ctx.step_pages = step_lane_page_count(g_track);
     else if (g_u1.mode == UI_MODE_AUTOM)
@@ -1230,15 +1232,19 @@ UI_SIZE void pad_event(const hal_event *ev)
             /* Generator modes and the SOURCE carousel are read-only on the
              * step pads: switch to STEP source to manually edit the grid. */
             if (!down) g_u1.held_main_pads[row][col] = 0;
+            s_pad_step[row][col] = 0;
             return;
         }
         g_u1.held_main_pads[row][col] = (uint8_t)(down ? 1 : 0);
         /* A release belongs to the step its press landed on, even when
          * NEXT/PREV scrolled the pads in between. */
-        if (down)
-            s_pad_step[row][col] = (int16_t)abs_step;
-        else
-            abs_step = s_pad_step[row][col];
+        if (down) {
+            s_pad_step[row][col] = (int16_t)(abs_step + 1);
+        } else {
+            if (s_pad_step[row][col] == 0) return;  /* pressed elsewhere */
+            abs_step = s_pad_step[row][col] - 1;
+            s_pad_step[row][col] = 0;
+        }
         step_lane_enter(g_track, pat);
         if (step_lane_view(g_track, composer_is_drum_track(track_type()))
             == STEP_VIEW_PIANO)
@@ -1458,11 +1464,19 @@ UI_SIZE int u1_step_scrolls(void)
 }
 
 /* The generator board pages in 16s and shares the pads: keep the window on
- * its page while it is up. */
+ * its page while it is up.  The SOURCE carousel alone keeps the scroll. */
 UI_SIZE void u1_step_window_sync(void)
 {
-    if (g_u1.mode == UI_MODE_STEP && !u1_step_scrolls())
-        g_u1.step_first = (int16_t)(g_u1.page * STEP_PAGE_STEPS);
+    int paged = g_u1.mode == UI_MODE_STEP && gen_board_active(g_track);
+    int lane = -1, step = -1;
+
+    g_u1.step_paged = (uint8_t)paged;
+    if (!paged) return;
+    g_u1.step_first = (int16_t)(g_u1.page * STEP_PAGE_STEPS);
+    if (step_lane_selected(g_track, &lane, &step) &&
+        (step < g_u1.step_first ||
+         step >= g_u1.step_first + STEP_PAGE_STEPS))
+        step_lane_clear_selection(g_track);
 }
 
 /* Held PREV/NEXT on STEP keep scrolling (0 PREV, 1 NEXT). */
@@ -1526,7 +1540,15 @@ UI_SIZE static void u1_page_move(int dir)
         s_enc_fine_latch = 0;
         g_u1.page = g_ui_ctx.page;
         if (fs == FRAME_SCREEN_STEP) {
+            int lane = -1, step = -1;
+
             u1_step_window_sync();
+            /* A selection that is not on the new pads would leave the knobs
+             * editing an invisible step: drop it. */
+            if (step_lane_selected(g_track, &lane, &step) &&
+                (step < g_u1.step_first ||
+                 step >= g_u1.step_first + STEP_PAGE_STEPS))
+                step_lane_clear_selection(g_track);
             step_lane_publish(&g_u1, g_track, -1);
         } else if (fs == FRAME_SCREEN_AUTOM) {
             composer_autom_sync_view(&g_u1, u2_active_pattern(g_track),

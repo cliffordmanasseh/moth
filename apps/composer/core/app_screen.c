@@ -587,12 +587,12 @@ UI_SIZE static uint32_t bt_ui_sig(void)
                 g_u1_hl_knob, g_u1_hl_knob_shift) * 4096.0f));
     h = bt_sig_mix(h, (uint32_t)g_last_note);
     if (on_main && g_u1.mode == UI_MODE_STEP && g_playing) {
-        int pp = -1, cc = -1;
-        if (step_lane_play_pos(g_track, u2_track_play_tick(g_track),
-                               &pp, &cc) && pp == g_u1.page)
-            h = bt_sig_mix(h, (uint32_t)(cc + 1));
-        h = bt_sig_mix(h, (uint32_t)(step_lane_play_step(
-                g_track, u2_track_play_tick(g_track)) + 1));
+        int ps = step_lane_play_step(g_track, u2_track_play_tick(g_track));
+
+        /* Redraw when the playhead column on the pads moves, not on every
+         * step of a long pattern. */
+        if (ps >= g_u1.step_first && ps < g_u1.step_first + STEP_PAGE_STEPS)
+            h = bt_sig_mix(h, (uint32_t)(ps - g_u1.step_first + 1));
     }
     h = bt_sig_mix(h, g_la.seq.bpm_milli);
     h = bt_sig_mix(h, (uint32_t)(g_master * 1000.0f));

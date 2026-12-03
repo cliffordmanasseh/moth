@@ -397,7 +397,7 @@ With no step selected the header says `BRUSH`: the board then sets the defaults 
 
 ### 7.5 Zoom, length and pages
 
-Set **STEPS** (K10) above 16 and the pattern no longer fits on the 16 pad columns. **NEXT** and **PREV** then scroll the pads **one step** at a time, and the header shows which steps are on the pads, for example `S04-19/32` (steps 4 to 19 of 32). Hold NEXT or PREV to keep scrolling; it speeds up after a second and stops at the first and last step. Any two notes up to 16 steps apart can be on the pads together, which is what linking needs ([section 7.3.2](#732-linking-notes-for-a-glide)).
+Set **STEPS** (K10) above 16 and the pattern no longer fits on the 16 pad columns. **NEXT** and **PREV** then scroll the pads **one step** at a time, and the header shows which steps are on the pads, for example `S04-19/32` (steps 4 to 19 of 32). Hold NEXT or PREV to keep scrolling; it speeds up after a second and a half and stops at the first and last step. Any two notes up to 16 steps apart can be on the pads together, which is what linking needs ([section 7.3.2](#732-linking-notes-for-a-glide)).
 
 With a generator engaged the board still pages 16 steps at a time.
 
@@ -410,7 +410,7 @@ With a generator engaged the board still pages 16 steps at a time.
 | Button | Effect |
 |---|---|
 | **PREV / NEXT** | scroll the pads one step back / on (patterns longer than 16 steps); hold to keep scrolling |
-| **PATTERNS** | **RANDOMIZE**: re-rolls the notes of the current page (a new random pattern in the project scale) |
+| **PATTERNS** | **RANDOMIZE**: re-rolls the notes of the 16 steps on the pads (a new random pattern in the project scale) |
 | **Shift + PATTERNS** | **MUTATE**: changes about a fifth of the unlocked steps and leaves the rest |
 | **FILL** | **UNDO** the last change; **Shift + FILL** is REDO |
 | **VIEW** | **CLEAR**: empties the whole pattern (undo brings it back) |

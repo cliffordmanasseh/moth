@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "apps/composer/control/mapping.h"
+#include "apps/composer/pages/gen_board.h"
 #include "apps/composer/control/step_lane.h"
 #include "apps/composer/frame/ui_knobs.h"
 #include "apps/composer/pages/step_lane_page.h"
@@ -917,6 +918,20 @@ static void test_step_window(void)
     st.step_first = 400;
     step_lane_publish(&st, 0, -1);
     CHECK(st.step_first == 144, "publish clamps the window");
+    /* A generator pages in 16s: page 10 of 160 steps stays at step 145+,
+     * and a 20-step pattern's page 2 stays at steps 17..32. */
+    st.step_paged = 1;
+    st.step_first = 150;
+    step_lane_publish(&st, 0, -1);
+    CHECK(st.step_first == 144, "a paged window snaps to its page");
+    st.step_paged = 0;
+
+    /* RANDOMIZE / MUTATE act on the 16 steps on the pads. */
+    {
+        CHECK(gen_board_step_mutable(0, 5) >= 1 &&
+              gen_board_step_mutable(0, 9) == 0,
+              "the MUTATE probe counts the steps on the pads only");
+    }
 
     /* 15 -> 18 linked once both are on the pads (window 10..25). */
     place(0, 15, 60);

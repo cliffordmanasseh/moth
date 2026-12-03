@@ -166,16 +166,17 @@ int gen_board_pad(int track, int lane, int step, proj_pattern_t *pat,
                   void *user);
 /* The same with an explicit deterministic seed (RANDOMIZE on the STEP page:
  * per-track counter mixed with the project seed). */
-int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int page,
+int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
                                     int is_sample, uint32_t seed,
                                     void (*undo)(void *user,
                                                  const proj_pattern_t *pat),
                                     void *user);
-/* Number of ON, unlocked cells on the page (the MUTATE probe). */
-int gen_board_step_mutable(int track, int page);
+/* `first`: the first of the 16 steps on the pads (STEP scrolls by one). */
+/* Number of ON, unlocked cells on the pads (the MUTATE probe). */
+int gen_board_step_mutable(int track, int first);
 /* MUTATE on the manual STEP page: perturb about 19 % of the unlocked, ON
- * cells of the active page, staying inside root/scale. */
-int gen_board_step_mutate(int track, proj_pattern_t *pat, int page,
+ * cells on the pads, staying inside root/scale. */
+int gen_board_step_mutate(int track, proj_pattern_t *pat, int first,
                           int is_sample, uint32_t seed,
                           void (*undo)(void *user, const proj_pattern_t *pat),
                           void *user);

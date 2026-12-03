@@ -76,6 +76,7 @@ typedef struct {
     int bar;                /* 1-based bar for the header/screen */
     int page;               /* mode page, where a mode has pages */
     int step_pages;         /* STEP/AUTOM page count from the pattern */
+    int step_first;         /* STEP: first step on the pads            */
     int hl;                 /* highlighted screen row/item */
 
 

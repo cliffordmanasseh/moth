@@ -718,7 +718,7 @@ int gen_board_pad(int track, int lane, int step, proj_pattern_t *pat,
  * the draw comes from the caller's deterministic seed (RANDOMIZE's per-track
  * counter mixed with the project seed), so two presses never give the same
  * page and a given seed always gives the same one. */
-int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int page,
+int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
                                     int is_sample, uint32_t seed,
                                     void (*undo)(void *user,
                                                  const proj_pattern_t *pat),
@@ -736,7 +736,7 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int page,
     seq_scale_init(&sc, (int)u->root % 12, gen_board_scale_type((int)u->scale));
     for (lane = 0; lane < GEN_LANES; lane++) {
         for (col = 0; col < STEP_PAGE_STEPS; col++) {
-            int step = page * STEP_PAGE_STEPS + col;
+            int step = first + col;
             step_lane_cell_t *c;
             uint32_t r;
 
@@ -768,14 +768,14 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int page,
 }
 
 /* Count the ON, unlocked cells of the page (the mutate probe). */
-int gen_board_step_mutable(int track, int page)
+int gen_board_step_mutable(int track, int first)
 {
     int steps = step_lane_steps(track);
     int lane, col, n = 0;
 
     for (lane = 0; lane < GEN_LANES; lane++) {
         for (col = 0; col < STEP_PAGE_STEPS; col++) {
-            int step = page * STEP_PAGE_STEPS + col;
+            int step = first + col;
             const step_lane_cell_t *c;
 
             if (step >= steps) continue;
@@ -792,7 +792,7 @@ int gen_board_step_mutable(int track, int page)
  * velocity, length and chance move by a small bounded amount.  Locked and
  * empty cells are left exactly as they are, and the draw is a pure function
  * of the caller's seed. */
-int gen_board_step_mutate(int track, proj_pattern_t *pat, int page,
+int gen_board_step_mutate(int track, proj_pattern_t *pat, int first,
                           int is_sample, uint32_t seed,
                           void (*undo)(void *user, const proj_pattern_t *pat),
                           void *user)
@@ -808,7 +808,7 @@ int gen_board_step_mutate(int track, proj_pattern_t *pat, int page,
     total = 0;
     for (int lane = 0; lane < GEN_LANES; lane++) {
         for (int col = 0; col < STEP_PAGE_STEPS; col++) {
-            int step = page * STEP_PAGE_STEPS + col;
+            int step = first + col;
             const step_lane_cell_t *c;
 
             if (step >= steps) continue;
@@ -842,7 +842,7 @@ int gen_board_step_mutate(int track, proj_pattern_t *pat, int page,
         }
         lane = idx[i] / STEP_PAGE_STEPS;
         col = idx[i] % STEP_PAGE_STEPS;
-        step = page * STEP_PAGE_STEPS + col;
+        step = first + col;
         c = step_lane_cell(track, lane, step);
         if (!c || !c->on || c->lock != 0) continue;
 

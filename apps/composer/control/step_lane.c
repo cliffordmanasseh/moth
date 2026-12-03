@@ -1426,7 +1426,15 @@ void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
     if (page < 0) page = 0;
     st->page = page;
     st->page_count = pc;
-    first = step_lane_clamp_first(track, st->step_first);
+    if (st->step_paged) {
+        /* A generator pages in 16s: keep its page, even past steps-16. */
+        first = st->step_first;
+        if (first > (pc - 1) * STEP_PAGE_STEPS) first = (pc - 1) * STEP_PAGE_STEPS;
+        if (first < 0) first = 0;
+        first -= first % STEP_PAGE_STEPS;
+    } else {
+        first = step_lane_clamp_first(track, st->step_first);
+    }
     st->step_first = (int16_t)first;
     st->step_held_row = -1;
     st->step_held_col = -1;
