@@ -26,6 +26,9 @@ typedef struct {
     int8_t clip_src_tr;  /* COPY: remembered clip source, -1 = empty */
     int8_t clip_src;
     int8_t pat_src;      /* COPY: remembered pattern, -1 = empty */
+    int8_t song_src_pat; /* COPY: remembered song slot pattern */
+    uint8_t song_src_reps;
+    uint8_t song_src_valid;
     int8_t pat_row;      /* PATTERNS track list cursor, -1 = on the knobs */
     int8_t pat_top;      /* PATTERNS first visible list row */
     int8_t song_top;     /* SONG arrangement: first visible track */
@@ -396,6 +399,14 @@ void ui_session_button(ui_ctx_t *c, int btn, bool down)
             }
         } else if (!song && page == UI_SESSION_PAGE_PATTERNS) {
             if (v->pattern_used[s.pat_sel]) s.pat_src = s.pat_sel;
+        } else if (song) {
+            int slot = (c->hl >= 0 && c->hl < SESSION_SLOTS) ? c->hl : 0;
+
+            if (v->slot_pat[slot] != SESSION_SLOT_EMPTY) {
+                s.song_src_pat = v->slot_pat[slot];
+                s.song_src_reps = v->slot_reps[slot] ? v->slot_reps[slot] : 1u;
+                s.song_src_valid = 1u;
+            }
         }
         break;
     }
@@ -405,18 +416,51 @@ void ui_session_button(ui_ctx_t *c, int btn, bool down)
 
         if (!song && page == UI_SESSION_PAGE_CLIPS) {
             if (s.clip_src_tr >= 0 && s.clip_src >= 0 &&
-                v->clip_used[s.clip_src_tr][s.clip_src] &&
-                !v->clip_used[tr][s.clip_sel]) {
-                send_cmd(SESSION_CMD_CLIP_DUPLICATE,
-                         (s.clip_src_tr << 7) | s.clip_src,
-                         (tr << 7) | s.clip_sel, 0);
+                v->clip_used[s.clip_src_tr][s.clip_src]) {
+                int dst = s.clip_sel;
+
+                if (v->clip_used[tr][dst]) {
+                    dst = -1;
+                    for (int i = 0; i < SESSION_CLIPS; i++) {
+                        if (!v->clip_used[tr][i]) { dst = i; break; }
+                    }
+                }
+                if (dst >= 0 && !v->clip_used[tr][dst]) {
+                    send_cmd(SESSION_CMD_CLIP_DUPLICATE,
+                             (s.clip_src_tr << 7) | s.clip_src,
+                             (tr << 7) | dst, 0);
+                    s.clip_sel = (int8_t)dst;
+                }
             }
         } else if (!song && page == UI_SESSION_PAGE_PATTERNS) {
-            if (s.pat_src >= 0 && v->pattern_used[s.pat_src] &&
-                !v->pattern_used[s.pat_sel]) {
-                send_cmd(SESSION_CMD_PATTERN_DUPLICATE, s.pat_src,
-                         s.pat_sel, 0);
+            if (s.pat_src >= 0 && v->pattern_used[s.pat_src]) {
+                int dst = s.pat_sel;
+
+                if (v->pattern_used[dst]) {
+                    dst = -1;
+                    for (int i = 0; i < SESSION_PATTERNS; i++) {
+                        if (!v->pattern_used[i]) { dst = i; break; }
+                    }
+                }
+                if (dst >= 0 && !v->pattern_used[dst]) {
+                    send_cmd(SESSION_CMD_PATTERN_DUPLICATE, s.pat_src, dst, 0);
+                    s.pat_sel = (int8_t)dst;
+                }
             }
+        } else if (song && s.song_src_valid) {
+            int dst = (c->hl >= 0 && c->hl < SESSION_SLOTS) ? c->hl : 0;
+
+            if (v->slot_pat[dst] != SESSION_SLOT_EMPTY) {
+                for (int i = dst + 1; i < SESSION_SLOTS; i++) {
+                    if (v->slot_pat[i] == SESSION_SLOT_EMPTY) {
+                        dst = i;
+                        break;
+                    }
+                }
+            }
+            send_cmd(SESSION_CMD_SONG_STAMP, dst,
+                     s.song_src_pat, s.song_src_reps);
+            c->hl = dst;
         }
         break;
     }

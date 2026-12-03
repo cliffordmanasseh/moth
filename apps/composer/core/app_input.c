@@ -1626,13 +1626,58 @@ UI_SIZE void button_event(const hal_event *ev)
         return;
     }
     if (ev->id == BTN_COPY && has_mops && mops.button) {
+        int is_paste = g_shift ? 1 : 0;
+
         u4_sync_ui_ctx(0);
-        mops.button(&g_ui_ctx, g_shift ? UI_BTN_PASTE : UI_BTN_COPY, down != 0);
+        mops.button(&g_ui_ctx, is_paste ? UI_BTN_PASTE : UI_BTN_COPY, down != 0);
         u4_after_mops();
+        if (down) {
+            if (g_u1.mode == UI_MODE_SESSION) {
+                const char *what = (g_ui_ctx.page == 1) ? "PATTERN" : "CLIP";
+                if (!is_paste) u3_toast("COPIED", what);
+            } else if (g_u1.mode == UI_MODE_SONG) {
+                u3_toast(is_paste ? "PASTED" : "COPIED", "SONG SLOT");
+            } else if (g_u1.mode == UI_MODE_SOUND &&
+                       u4_active_overlay() == U4_OV_NONE) {
+                u3_toast(is_paste ? "PASTED" : "COPIED", "SOUND");
+            }
+        }
         g_ui_sent_sig = 0;
         return;
     }
     if (down && ev->id == BTN_COPY) {
+        if (g_u1.mode == UI_MODE_STEP &&
+            !gen_board_active(g_track) && !gen_board_carousel_open()) {
+            proj_pattern_t *pat = u2_active_pattern(g_track);
+            int is_sample = composer_is_sample_track(track_type());
+
+            if (pat) {
+                step_lane_enter(g_track, pat);
+                if (!g_shift) {
+                    int kind = step_lane_copy(g_track, g_u1.page);
+
+                    u3_toast("COPIED", kind == 1 ? "STEP" : "STEP PAGE");
+                    ui_snprintf(g_status, sizeof g_status, "COPIED %s",
+                                kind == 1 ? "STEP" : "PAGE");
+                } else {
+                    int rc = step_lane_paste(g_track, pat, g_u1.page, is_sample,
+                                             u1_step_undo, NULL);
+
+                    if (rc > 0) {
+                        u2_request_pat_sync(g_track);
+                        step_lane_publish(&g_u1, g_track, -1);
+                        led_frame_invalidate();
+                        u3_toast("PASTED", rc == 1 ? "STEP" : "STEP PAGE");
+                        ui_snprintf(g_status, sizeof g_status, "PASTED %s",
+                                    rc == 1 ? "STEP" : "PAGE");
+                    } else if (rc == -1) {
+                        u3_toast("SELECT STEP", "TO PASTE");
+                    }
+                }
+                g_ui_sent_sig = 0;
+            }
+            return;
+        }
         if (g_u1.mode == UI_MODE_AUTOM) {
             proj_pattern_t *pat = u2_active_pattern(g_track);
             if (pat) {
