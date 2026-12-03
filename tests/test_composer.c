@@ -2447,6 +2447,75 @@ int main(int argc, char **argv)
         seq_lane_set_source(NULL, NULL);
     }
 
+    /* Regression: MIX volume/pan/mute/solo, FILTER, SOUND, and grouped GEN
+     * undo/redo restore the exact pre-edit project state. */
+    {
+        proj_project_t *p = proj_get();
+        int tr = 0;
+        char lbl[24];
+        ui_ctx_t uctx;
+
+        proj_init(p);
+        composer_undo_init();
+        composer_undo_set_clock(NULL);
+
+        /* MIX level + mute undo/redo */
+        p->track[0].level = 0.50f;
+        p->track[0].muted = 0u;
+        composer_undo_push_track(0, 0u, "LEVEL");
+        p->track[0].level = 0.90f;
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(p->track[0].level - 0.50f) < 1e-4f,
+              "MIX LEVEL undo restores exact previous track level");
+        check(composer_redo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(p->track[0].level - 0.90f) < 1e-4f,
+              "MIX LEVEL redo restores new track level");
+
+        composer_undo_push_track(0, 0u, "MUTE");
+        p->track[0].muted = 1u;
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              p->track[0].muted == 0u,
+              "MIX MUTE undo restores unmuted state");
+
+        /* FILTER undo */
+        p->filter[0].v[0] = 40.0f;
+        composer_undo_push_track(0, 0u, "FILTER");
+        p->filter[0].v[0] = 85.0f;
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(p->filter[0].v[0] - 40.0f) < 1e-4f,
+              "FILTER undo restores previous cutoff");
+
+        /* SOUND param undo (ui_sound_knob pushes before mutating) */
+        memset(&uctx, 0, sizeof uctx);
+        uctx.p = p;
+        uctx.track = 0;
+        p->track[0].engine = (uint8_t)engine_type_find("fm");
+        ui_sound_enter(&uctx);
+        uctx.page = 1;
+        p->track[0].param[1] = 1.0f;
+        (void)ui_sound_knob(&uctx, 0, 1, 0);
+        check(fabsf(p->track[0].param[1] - 1.25f) < 1e-4f,
+              "SOUND knob edit updates track param");
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(p->track[0].param[1] - 1.0f) < 1e-4f,
+              "SOUND param undo restores exact pre-edit param value");
+
+        /* Grouped GEN undo (TRACK + PATTERN with same group_id -> 1 undo) */
+        p->track[0].ugen.seed = 42u;
+        {
+            proj_pattern_t *pat = proj_pattern(p, 0, 0);
+            proj_pattern_clear_steps(pat);
+            composer_undo_push_track(0, 777u, "RANDOMIZE");
+            composer_undo_push(0, 0, pat, 777u, "RANDOMIZE");
+            p->track[0].ugen.seed = 999u;
+            seq_lane_cell(&pat->lanes, 0, 0)->flags = SEQ_LANE_FLAG_ON;
+            check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1,
+                  "grouped GEN undo pops both TRACK and PATTERN in one step");
+            check(p->track[0].ugen.seed == 42u && !proj_pattern_has_lanes(pat),
+                  "grouped GEN undo restores both ugen.seed and empty pattern");
+        }
+    }
+
     printf("%d composer checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

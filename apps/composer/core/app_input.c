@@ -707,6 +707,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             int tv = (int)(n * 127.0f + 0.5f);
             if (tv < 0) tv = 0;
             if (tv > 127) tv = 127;
+            composer_undo_push_track(g_track, 0u, "LEVEL");
             g_proj_dirty = 1;
             g_u1_trk_base_vol[g_track] = vol;
             g_u1.track_vol[g_track] = (uint8_t)tv;
@@ -717,6 +718,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             float pan = (g_engine.tracks[g_track].pan + 1.0f) * 0.5f;
             pan = (pact == UI_PUSH_RESET_DEFAULT) ? 0.5f
                 : u1_clamp01(pan + delta);
+            composer_undo_push_track(g_track, 0u, "PAN");
             g_proj_dirty = 1;
             proj_get()->track[g_track].pan = pan * 2.0f - 1.0f;
             u1_push_fx_domain(g_track, CMD_DOMAIN_PAN, pan * 2.0f - 1.0f);
@@ -725,6 +727,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             float sa = (pact == UI_PUSH_RESET_DEFAULT)
                 ? ((g_track < 4) ? 0.20f : 0.0f)
                 : u1_clamp01(g_fx.trk_sends[g_track].send_a + delta);
+            composer_undo_push_track(g_track, 0u, "SEND A");
             g_proj_dirty = 1;
             proj_get()->track[g_track].send_a = sa;
             u1_push_fx_domain(g_track, CMD_DOMAIN_SEND_A, sa);
@@ -733,6 +736,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             float sb = (pact == UI_PUSH_RESET_DEFAULT)
                 ? ((g_track < 2) ? 0.14f : 0.0f)
                 : u1_clamp01(g_fx.trk_sends[g_track].send_b + delta);
+            composer_undo_push_track(g_track, 0u, "SEND B");
             g_proj_dirty = 1;
             proj_get()->track[g_track].send_b = sb;
             u1_push_fx_domain(g_track, CMD_DOMAIN_SEND_B, sb);
@@ -998,6 +1002,7 @@ UI_SIZE static void u1_mix_toggle_mute(int track)
     char val[8], ctx[12];
 
     if (track < 0 || track >= PROJ_TRACKS) return;
+    composer_undo_push_track(track, 0u, "MUTE");
     g_u1.mix_mute_mask ^= (uint16_t)(1u << track);
     u1_apply_track_audibility();
     ui_snprintf(val, sizeof val, "%s",
@@ -1015,6 +1020,7 @@ UI_SIZE static void u1_mix_toggle_solo(int track)
     char val[8], ctx[12];
 
     if (track < 0 || track >= PROJ_TRACKS) return;
+    composer_undo_push_track(track, 0u, "SOLO");
     g_u1.mix_solo_mask ^= (uint16_t)(1u << track);
     u1_apply_track_audibility();
     ui_snprintf(val, sizeof val, "%s",
@@ -1327,6 +1333,7 @@ UI_SIZE void pad_event(const hal_event *ev)
             char lv[24], ctx[16];
 
             select_track(col);
+            composer_undo_push_track(col, 0u, "LEVEL");
             g_u1_trk_base_vol[col] = lvl * MIX_LEVEL_FULL;
             /* Store what the sound plays, as the MIX VOL knob does. */
             proj_get()->track[col].level = g_u1_trk_base_vol[col];
@@ -1435,6 +1442,8 @@ UI_SIZE static int u1_clear_page(const u4_mode_ops_t *mops, int has_mops)
     }
     if (u4_active_overlay() == U4_OV_MASTER) {
         u4_sync_ui_ctx(0);
+        if (ui_fxpage_active_board() > UI_FX_BOARD_NONE)
+            composer_undo_push_track(g_track, 0u, "CLEAR INSERT");
         if (!ui_fxpage_clear(&g_ui_ctx)) return 0;
         u4_after_mops();
         u3_toast("CLEARED", "INSERT");

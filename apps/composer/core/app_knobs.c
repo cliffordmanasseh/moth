@@ -66,6 +66,8 @@ UI_SIZE void u1_apply_track_audibility(void)
 
         if (p) {
             for (int t = 0; t < PROJ_TRACKS; t++) {
+                p->track[t].muted =
+                    (uint8_t)((g_u1.mix_mute_mask >> t) & 1u);
                 p->track[t].soloed =
                     (uint8_t)((g_u1.mix_solo_mask >> t) & 1u);
             }
@@ -253,6 +255,34 @@ UI_SIZE void u3_apply_undo_redo(int is_redo)
         return;
     }
     engine_flush_params(&g_engine);
+    /* Re-sync MIX UI shadows (level, mute, solo) and audibility from the
+     * restored project state without pushing a new undo entry. */
+    {
+        proj_project_t *p = proj_get();
+
+        if (p) {
+            for (int t = 0; t < PROJ_TRACKS; t++) {
+                float vol = p->track[t].level;
+                float n = vol / MIX_LEVEL_FULL;
+                int tv = (int)(n * 127.0f + 0.5f);
+                int audible;
+
+                if (tv < 0) tv = 0;
+                if (tv > 127) tv = 127;
+                g_u1_trk_base_vol[t] = vol;
+                g_u1.track_vol[t] = (uint8_t)tv;
+                if (p->track[t].muted) g_u1.mix_mute_mask |= (uint16_t)(1u << t);
+                else g_u1.mix_mute_mask &= (uint16_t)~(1u << t);
+                if (p->track[t].soloed) g_u1.mix_solo_mask |= (uint16_t)(1u << t);
+                else g_u1.mix_solo_mask &= (uint16_t)~(1u << t);
+                audible = composer_mix_track_audible(g_u1.mix_mute_mask,
+                                                     g_u1.mix_solo_mask,
+                                                     g_u1.mix_mom_mute_mask, t);
+                engine_set_volume(&g_engine, t, audible ? vol : 0.0f);
+                seq_set_mute(&g_la.seq, t, audible ? 0 : 1);
+            }
+        }
+    }
     {
         cmd_t c;
 

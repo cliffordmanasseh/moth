@@ -377,6 +377,8 @@ static int page_step(ui_ctx_t *c, int mutate, uint32_t seed,
         int n;
 
         *undo = UI_RAND_UNDO_PATTERN;
+        if (ops->undo_track) ops->undo_track(ops->user, c->track, 0u,
+                                             mutate ? "MUTATE" : "RANDOMIZE");
         if (ops->undo_pat) ops->undo_pat(ops->user, c->track, 0u,
                                          mutate ? "MUTATE" : "RANDOMIZE");
         /* RANDOMIZE seeds the draw from the press counter (0..999, the
