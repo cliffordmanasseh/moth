@@ -382,6 +382,7 @@ static void step_mix_param(ui_ctx_t *c, int tr, int which, int delta_steps,
         float n = clamp01(get_mix_level(c, tr) / MIX_LEVEL_FULL + d);
         float vol = n * MIX_LEVEL_FULL;
         int tv = clamp_int((int)(n * 127.0f + 0.5f), 0, 127);
+        composer_undo_push_track(tr, 0u, "LEVEL");
         if (s_env && s_env->trk_base_vol) s_env->trk_base_vol[tr] = vol;
         if (st) st->track_vol[tr] = (uint8_t)tv;
         if (c && c->p) c->p->track[tr].level = vol;
@@ -392,11 +393,13 @@ static void step_mix_param(ui_ctx_t *c, int tr, int which, int delta_steps,
         float pan = get_mix_pan(c, tr) + d * 2.0f;
         if (pan < -1.0f) pan = -1.0f;
         if (pan > 1.0f) pan = 1.0f;
+        composer_undo_push_track(tr, 0u, "PAN");
         if (c && c->p) c->p->track[tr].pan = pan;
         if (s_env && s_env->set_mix) s_env->set_mix(tr, CMD_DOMAIN_PAN, pan);
         if (s_env && s_env->record_autom) s_env->record_autom(tr, PROJ_DEST_PAN, 0, (pan + 1.0f) * 0.5f);
     } else if (which == 2 || which == 3) { /* SEND A / SEND B */
         float v = clamp01(get_mix_send(c, tr, which - 2) + d);
+        composer_undo_push_track(tr, 0u, which == 2 ? "SEND A" : "SEND B");
         if (c && c->p) {
             if (which == 2) c->p->track[tr].send_a = v;
             else c->p->track[tr].send_b = v;

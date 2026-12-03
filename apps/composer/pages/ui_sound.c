@@ -951,6 +951,7 @@ __attribute__((noinline)) void ui_sound_param_changed(ui_ctx_t *c, int id, float
     proj_track_t *tr = ui_sound_track_of(c);
 
     if (!tr || id < 0 || id >= PROJ_PARAMS) return;
+    composer_undo_push_track(c->track, 0u, "SOUND");
     tr->param[id] = value;
     if ((int)tr->param_count < id + 1) tr->param_count = (uint16_t)(id + 1);
     /* The sound no longer matches its preset pad. */
@@ -1135,6 +1136,7 @@ static void apply_sound(ui_ctx_t *c, const proj_preset_t *in, int slot)
     if (!c || !in || !in->used) return;
     tr = ui_sound_track_of(c);
     if (!tr) return;
+    composer_undo_push_track(c->track, 0u, "SOUND");
     if (in->engine != tr->engine) set_engine(c, in->engine);
     vt = ui_sound_engine_of(c);
     for (int id = 0; id < (int)in->count && id < ENGINE_MAX_PARAMS; id++) {
@@ -1610,6 +1612,7 @@ void ui_sound_button(ui_ctx_t *c, int btn, bool down)
                 const engine_vtable_t *vt = ui_sound_engine_of(c);
 
                 if (vt) {
+                    composer_undo_push_track(c->track, 0u, "SOUND INIT");
                     ui_sound_s.xy_active[c->track] = 0;     /* the sound is reset */
                     for (int i = 0; i < (int)vt->param_count; i++) {
                         const engine_param_info_t *pi = &vt->param_info[i];

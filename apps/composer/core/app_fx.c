@@ -584,6 +584,7 @@ UI_SIZE void u10_filter_set(void *user, int track, int id, float value)
     (void)user;
     if (!p || track < 0 || track >= PROJ_TRACKS ||
         id < 0 || id >= PROJ_FILTER_PARAMS) return;
+    composer_undo_push_track(track, 0u, "FILTER");
     p->filter[track].v[id] = value;
     g_proj_dirty = 1;
     memset(&c, 0, sizeof c);

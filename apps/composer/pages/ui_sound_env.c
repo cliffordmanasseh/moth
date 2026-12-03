@@ -659,6 +659,7 @@ void ui_sound_env_field_step(ui_ctx_t *c, int target, int field,
     if (field == ENVX_INVERT) {
         float cur = ui_sound_env_ext_get(c, target, ENVX_INVERT);
 
+        composer_undo_push_track(c->track, 0u, "ENV");
         ui_sound_env_ext_set(c, target, ENVX_INVERT, cur >= 0.5f ? 0.0f : 1.0f);
         ui_sound_env_commit(c);
         return;
@@ -668,6 +669,7 @@ void ui_sound_env_field_step(ui_ctx_t *c, int target, int field,
     if (!(span > 0.0f)) return;
     old = ui_sound_env_ext_get(c, target, field);
     dv = ui_sound_clamp_int(delta, -32, 32);
+    composer_undo_push_track(c->track, 0u, "ENV");
     /* A cleared table reads DECAY/RELEASE as 0 ms, under the 1 ms floor:
      * step from the floor, so the first detent is a real step. */
     v = ui_knob_step_to_default(old < lo ? lo : (old > hi ? hi : old),
