@@ -548,7 +548,9 @@ K11  K12  K13  K14  K15
 <p>In the PIANO view the <strong>8 rows are 8 notes of the project scale</strong>, highest at the top; the 16 columns are still the steps of the page. Rows holding the scale's root note are lit dimly so you can find your place. The screen header shows <code>PIANO</code> and the note range (for example <code>PIANO A3-E4</code>: a new project's scale is chromatic, so the rows are semitones; set a scale on the SYSTEM page and the rows follow it). <strong>Shift + A</strong> and <strong>Shift + B</strong> scroll the roll up and down by six rows, anywhere from C1 to C6. A grey tick above a mini-bar column means that step has notes above or below the rows you can see.</p>
 <p><img alt="Chords placed in the PIANO view; each lane keeps its colour" src="manual/img/step_piano.png" /></p>
 <p><img alt="Shift + A: the roll scrolled up six rows; the toast shows the new range" src="manual/img/step_piano_scroll.png" /></p>
-<p>The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold or Shift + tap to select). Under the hood a note still goes into one of the 8 lanes: the firmware picks a free lane at that step, preferring the lane whose previous note is closest in pitch, so melody lines stay in one lane (and one colour). When all 8 lanes are used at a step the screen shows <strong>STEP FULL / 8 LANES USED</strong>. Switching back to LANES shows exactly the same steps.</p>
+<p>The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold or Shift + tap to select). Each tap names the note it placed or removed in a toast (for example <strong>C#4 / ADDED S01</strong>), and the brush's NOTE dial follows the last note you placed.</p>
+<p><img alt="A tap in the PIANO view: the toast names the note and step" src="manual/img/step_piano_add.png" /></p>
+<p>Under the hood a note still goes into one of the 8 lanes: the firmware picks a free lane at that step, preferring the lane whose previous note is closest in pitch, so melody lines stay in one lane (and one colour). When all 8 lanes are used at a step the screen shows <strong>STEP FULL / 8 LANES USED</strong>. Switching back to LANES shows exactly the same steps.</p>
 <p><img alt="The same steps back in the lane grid" src="manual/img/step_piano_lanes.png" /></p>
 <h3 id="732-linking-notes-for-a-glide">7.3.2 Linking notes for a glide</h3>
 <p>Glide (K4) slides a note in from the <strong>previous note of its own lane</strong>. To glide between two notes, for example from one note of a chord into a note of the next chord, <strong>link</strong> them:</p>
@@ -560,10 +562,11 @@ K11  K12  K13  K14  K15
 <p><img alt="Two notes linked: the later one now glides from the earlier one" src="manual/img/step_linked.png" /></p>
 <p>The later note now glides from the earlier one. If it had no glide yet it takes the brush glide, or 100 ms if the brush glide is OFF; adjust it with K4 in step lock. If the earlier note's lane is free at the later step, the later note simply moves into that lane (it takes the lane's colour). Otherwise it stays where it is and remembers which lane to glide from.</p>
 <ul>
+<li><strong>Far apart:</strong> on a pattern longer than 16 steps, press <strong>NEXT</strong> or <strong>PREV</strong> until both notes are on the pads (they scroll one step at a time), then hold them as usual.</li>
 <li><strong>Unlink:</strong> do the same hold on a linked pair. The screen shows <strong>UNLINKED / GLIDE OFF</strong> and the glide is set to OFF.</li>
 <li><strong>One note into many:</strong> you can link one note to several notes on the next step, for example a single bass note gliding out into a whole chord. The first target may move into the source lane; the others keep their own lanes, and all glide from the same source pitch.</li>
 <li><strong>A new source:</strong> linking a note that already glides from somewhere else replaces the source (<strong>RELINKED / NEW SOURCE</strong>).</li>
-<li><strong>Only consecutive notes:</strong> the earlier note must be the last note in its lane before the later one, or the screen says <strong>CAN'T LINK / NOT NEXT NOTE</strong>. Two notes on the same step cannot link (<strong>CAN'T LINK / SAME STEP</strong>), and sample tracks have no glide (<strong>CAN'T LINK / NO GLIDE ON SAMPLE</strong>).</li>
+<li><strong>Only consecutive notes:</strong> the earlier note must be the last note in its lane before the later one, or the screen says <strong>CAN'T LINK / NOT NEXT NOTE</strong>. Two notes on the same step cannot link (holding them does nothing), and sample tracks have no glide (<strong>CAN'T LINK / NO GLIDE ON SAMPLE</strong>).</li>
 <li>A quick tap of two pads on the same row (shorter than half a second) still erases both, and a third pad on that row turns the gesture into a drag, as before.</li>
 </ul>
 <p>The new note still starts its own envelope; the link only changes where its pitch starts.</p>
@@ -573,11 +576,12 @@ K11  K12  K13  K14  K15
 <p>Turn a knob: the popup at the top of the screen shows the new value.</p>
 <p><img alt="NOTE of the locked step raised to F#4; the popup shows the value" src="manual/img/step_lock_note.png" /></p>
 <p><img alt="VELOCITY of the same step lowered to 40" src="manual/img/step_lock_vel.png" /></p>
-<p>With no step selected the header says <code>BRUSH</code>: the board then sets the defaults for steps you place afterwards. Selection is dropped when you change page or track.</p>
+<p>With no step selected the header says <code>BRUSH</code>: the board then sets the defaults for steps you place afterwards. Selection is dropped when it scrolls off the pads or you change track.</p>
 <h3 id="75-zoom-length-and-pages">7.5 Zoom, length and pages</h3>
-<p>Set <strong>STEPS</strong> (K10) above 16 and the pattern grows to more pages. The header shows <code>2/2</code>, and <strong>NEXT</strong> and <strong>PREV</strong> move between the 16-step pages.</p>
+<p>Set <strong>STEPS</strong> (K10) above 16 and the pattern no longer fits on the 16 pad columns. <strong>NEXT</strong> and <strong>PREV</strong> then scroll the pads <strong>one step</strong> at a time, and the header shows which steps are on the pads, for example <code>S04-19/32</code> (steps 4 to 19 of 32). Hold NEXT or PREV to keep scrolling; it speeds up after a second and a half and stops at the first and last step. Any two notes up to 16 steps apart can be on the pads together, which is what linking needs (<a href="#732-linking-notes-for-a-glide">section 7.3.2</a>).</p>
+<p>With a generator engaged the board still pages 16 steps at a time.</p>
 <p><img alt="STEPS raised past 16" src="manual/img/step_len32.png" /></p>
-<p><img alt="Page 2 of a longer pattern" src="manual/img/step_page2.png" /></p>
+<p><img alt="NEXT pressed once on a 20-step pattern: every note moved one pad to the left" src="manual/img/step_page2.png" /></p>
 <h3 id="76-buttons-on-step">7.6 Buttons on STEP</h3>
 <table>
 <thead>
@@ -588,8 +592,12 @@ K11  K12  K13  K14  K15
 </thead>
 <tbody>
 <tr>
+<td><strong>PREV / NEXT</strong></td>
+<td>scroll the pads one step back / on (patterns longer than 16 steps); hold to keep scrolling</td>
+</tr>
+<tr>
 <td><strong>PATTERNS</strong></td>
-<td><strong>RANDOMIZE</strong>: re-rolls the notes of the current page (a new random pattern in the project scale)</td>
+<td><strong>RANDOMIZE</strong>: re-rolls the notes of the 16 steps on the pads (a new random pattern in the project scale)</td>
 </tr>
 <tr>
 <td><strong>Shift + PATTERNS</strong></td>
@@ -2709,7 +2717,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <tbody>
 <tr>
 <td>STEP</td>
-<td>the SOURCE carousel, then the board (a long pattern adds pages of 16 steps)</td>
+<td>the SOURCE carousel, then the board (on a long pattern PREV / NEXT scroll the pads one step)</td>
 </tr>
 <tr>
 <td>SOUND</td>

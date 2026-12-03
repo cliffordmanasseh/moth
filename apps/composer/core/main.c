@@ -1644,6 +1644,7 @@ int main(void)
                         s_last_input_ms = hk_ms;
                     }
                 }
+                u1_page_key_repeat(hk_ms);
                 u3_tick_count_in(hk_ms);
                 u3_rec_sweep_poll();
                 g_metro_on = (uint8_t)composer_metronome_active(

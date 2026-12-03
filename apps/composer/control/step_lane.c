@@ -659,7 +659,7 @@ int step_lane_select(int track, int lane, int step)
         return 0;
     }
     t->sel_lane = (int8_t)lane;
-    t->sel_step = (int8_t)step;
+    t->sel_step = (int16_t)step;
     return 1;
 }
 
@@ -787,7 +787,7 @@ static int pad_core(const pad_view_t *pv, step_lane_gesture_t *g, int track,
                 pad_lane(pv, track, row, step) >= 0) {
                 g->pair = 1;
                 g->lane2 = (int8_t)row;
-                g->col2 = (int8_t)step;
+                g->col2 = (int16_t)step;
                 g->ms2 = now_ms;
                 return 0;
             }
@@ -816,7 +816,7 @@ static int pad_core(const pad_view_t *pv, step_lane_gesture_t *g, int track,
         if (!g->down) {
             g->down = 1;
             g->lane = (int8_t)row;
-            g->col = (int8_t)step;
+            g->col = (int16_t)step;
             g->ms = now_ms;
             g->dragged = 0;
             g->pair = 0;
@@ -1194,6 +1194,8 @@ static int roll_place(int track, proj_pattern_t *pat, int row, int step,
     if (best < 0) return STEP_PAD_FULL;
     if (step_lane_tap(track, pat, best, step, is_sample) != 1) return 0;
     t->cell[best][step].v[STEP_PARAM_NOTE] = (int16_t)note;
+    /* The brush NOTE tile shows the last pitch placed, not a stale default. */
+    t->brush.v[STEP_PARAM_NOTE] = (int16_t)note;
     cell_write(track, pat, best, step, is_sample);
     return 1;
 }
@@ -1301,6 +1303,15 @@ int step_lane_page_count(int track)
     return (step_lane_steps(track) + STEP_PAGE_STEPS - 1) / STEP_PAGE_STEPS;
 }
 
+int step_lane_clamp_first(int track, int first)
+{
+    int max = step_lane_steps(track) - STEP_PAGE_STEPS;
+
+    if (first > max) first = max;
+    if (first < 0) first = 0;
+    return first;
+}
+
 int step_lane_zoom(int track)
 {
     return step_lane_track(track)->zoom;
@@ -1311,7 +1322,7 @@ int step_lane_playhead(int track)
     return step_lane_track(track)->playhead;
 }
 
-int step_lane_copy(int track, int page)
+int step_lane_copy(int track, int first)
 {
     step_lane_track_t *t = step_lane_track(track);
     int lane = -1, step = -1;
@@ -1321,10 +1332,10 @@ int step_lane_copy(int track, int page)
         s_clip_kind = STEP_CLIP_CELL;
         return STEP_CLIP_CELL;
     }
-    if (page < 0) page = 0;
+    if (first < 0) first = 0;
     for (int l = 0; l < STEP_LANES; l++) {
         for (int col = 0; col < STEP_PAGE_STEPS; col++) {
-            int s = page * STEP_PAGE_STEPS + col;
+            int s = first + col;
             if (s >= 0 && s < (int)t->steps && s < STEP_MAX_STEPS)
                 s_clip_page[l][col] = t->cell[l][s];
             else
@@ -1335,7 +1346,7 @@ int step_lane_copy(int track, int page)
     return STEP_CLIP_PAGE;
 }
 
-int step_lane_paste(int track, proj_pattern_t *pat, int page, int is_sample,
+int step_lane_paste(int track, proj_pattern_t *pat, int first, int is_sample,
                     void (*undo)(void *user, const proj_pattern_t *pat),
                     void *user)
 {
@@ -1351,11 +1362,11 @@ int step_lane_paste(int track, proj_pattern_t *pat, int page, int is_sample,
         step_lane_commit_cell(track, pat, lane, step, is_sample);
         return STEP_CLIP_CELL;
     }
-    if (page < 0) page = 0;
+    if (first < 0) first = 0;
     if (undo) undo(user, pat);
     for (int l = 0; l < STEP_LANES; l++) {
         for (int col = 0; col < STEP_PAGE_STEPS; col++) {
-            int s = page * STEP_PAGE_STEPS + col;
+            int s = first + col;
             if (s >= 0 && s < (int)t->steps && s < STEP_MAX_STEPS)
                 t->cell[l][s] = s_clip_page[l][col];
         }
@@ -1364,14 +1375,14 @@ int step_lane_paste(int track, proj_pattern_t *pat, int page, int is_sample,
     return STEP_CLIP_PAGE;
 }
 
-static int step_lane_lane_cols(int track, int lane, int page)
+static int step_lane_lane_cols(int track, int lane, int first)
 {
     step_lane_track_t *t = step_lane_track(track);
     int col, mask = 0;
 
     if (lane < 0 || lane >= STEP_LANES) return 0;
     for (col = 0; col < STEP_PAGE_STEPS; col++) {
-        if (t->cell[lane][page * STEP_PAGE_STEPS + col].on)
+        if (first + col < STEP_MAX_STEPS && t->cell[lane][first + col].on)
             mask |= 1 << col;
     }
     return mask;
@@ -1391,6 +1402,16 @@ int step_lane_play_pos(int track, uint32_t play_tick, int *page, int *col)
     return 1;
 }
 
+int step_lane_play_step(int track, uint32_t play_tick)
+{
+    step_lane_track_t *t = step_lane_track(track);
+    uint32_t ticks = (uint32_t)step_zoom_ticks(t->zoom);
+    uint32_t total = ticks * (uint32_t)t->steps;
+
+    if (ticks == 0u || total == 0u) return -1;
+    return (int)((play_tick % total) / ticks);
+}
+
 /* ------------------------------------------------------------- the view --- */
 
 void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
@@ -1398,26 +1419,36 @@ void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
     step_lane_track_t *t = step_lane_track(track);
     int page = st ? st->page : 0;
     int pc = step_lane_page_count(track);
+    int first;
 
     if (!st) return;
     if (page >= pc) page = pc - 1;
     if (page < 0) page = 0;
     st->page = page;
     st->page_count = pc;
+    if (st->step_paged) {
+        /* A generator pages in 16s: keep its page, even past steps-16. */
+        first = st->step_first;
+        if (first > (pc - 1) * STEP_PAGE_STEPS) first = (pc - 1) * STEP_PAGE_STEPS;
+        if (first < 0) first = 0;
+        first -= first % STEP_PAGE_STEPS;
+    } else {
+        first = step_lane_clamp_first(track, st->step_first);
+    }
+    st->step_first = (int16_t)first;
     st->step_held_row = -1;
     st->step_held_col = -1;
-    if (t->sel_lane >= 0 && t->sel_step / STEP_PAGE_STEPS == page) {
+    if (t->sel_lane >= 0 && t->sel_step >= first &&
+        t->sel_step < first + STEP_PAGE_STEPS) {
         st->step_held_row = t->sel_lane;
-        st->step_held_col = (int8_t)(t->sel_step % STEP_PAGE_STEPS);
+        st->step_held_col = (int8_t)(t->sel_step - first);
     }
     st->step_playhead_col = -1;
     if (play_tick >= 0) {
-        int pp = 0, cc = 0;
+        int ps = step_lane_play_step(track, (uint32_t)play_tick);
 
-        if (step_lane_play_pos(track, (uint32_t)play_tick, &pp, &cc) &&
-            pp == page) {
-            st->step_playhead_col = (int8_t)cc;
-        }
+        if (ps >= first && ps < first + STEP_PAGE_STEPS)
+            st->step_playhead_col = (int8_t)(ps - first);
     }
     {
         int is_sample = (st->track_type == (uint8_t)ENGINE_ID_SAMPLE);
@@ -1437,7 +1468,7 @@ void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
             if (piano && step_roll_row_is_root(track, row))
                 st->step_row_flags[row] |= STEP_ROW_ROOT;
             for (int col = 0; col < STEP_PAGE_STEPS; col++) {
-                int step = page * STEP_PAGE_STEPS + col;
+                int step = first + col;
                 int lane = piano ? step_roll_lane_of(track, step, note)
                                  : (t->cell[row][step].on ? row : -1);
 
@@ -1450,7 +1481,8 @@ void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
         if (piano) {
             /* The held/selected pad follows its note's pitch row. */
             st->step_held_row = -1;
-            if (t->sel_lane >= 0 && t->sel_step / STEP_PAGE_STEPS == page) {
+            if (t->sel_lane >= 0 && t->sel_step >= first &&
+                t->sel_step < first + STEP_PAGE_STEPS) {
                 int n = t->cell[t->sel_lane][t->sel_step].v[STEP_PARAM_NOTE];
 
                 for (int row = 0; row < STEP_LANES; row++)
@@ -1459,10 +1491,10 @@ void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
             }
         }
         for (int lane = 0; lane < STEP_LANES; lane++) {
-            st->step_grid_mask[lane] = (uint16_t)step_lane_lane_cols(track, lane, page);
+            st->step_grid_mask[lane] = (uint16_t)step_lane_lane_cols(track, lane, first);
             st->step_lock_mask[lane] = 0;
             for (int col = 0; col < STEP_PAGE_STEPS; col++) {
-                int step = page * STEP_PAGE_STEPS + col;
+                int step = first + col;
 
                 if (step_lane_locked(track, lane, step))
                     st->step_lock_mask[lane] |= (uint16_t)(1u << col);
@@ -1477,7 +1509,7 @@ void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
     }
 }
 
-void step_lane_page_view(step_page_view_t *v, int track, int page,
+void step_lane_page_view(step_page_view_t *v, int track, int first,
                          uint32_t play_tick, int playing, int hl_knob)
 {
     step_lane_track_t *t = step_lane_track(track);
@@ -1487,15 +1519,16 @@ void step_lane_page_view(step_page_view_t *v, int track, int page,
     if (!v) return;
     memset(v, 0, sizeof *v);
     pc = step_lane_page_count(track);
-    if (page < 0) page = 0;
-    if (page >= pc) page = pc - 1;
-    v->page = page;
+    first = step_lane_clamp_first(track, first);
+    v->first = first;
+    v->page = first / STEP_PAGE_STEPS;
     v->pages = pc;
     v->playing = (uint8_t)(playing ? 1 : 0);
     v->steps = t->steps;
     v->sel_lane = (t->sel_lane >= 0) ? t->sel_lane : -1;
-    v->sel_col = (t->sel_lane >= 0) ? (int8_t)(t->sel_step % STEP_PAGE_STEPS) : -1;
-    if (v->sel_lane >= 0 && t->sel_step / STEP_PAGE_STEPS != page) {
+    v->sel_col = (t->sel_lane >= 0) ? (int8_t)(t->sel_step - first) : -1;
+    if (v->sel_lane >= 0 &&
+        (t->sel_step < first || t->sel_step >= first + STEP_PAGE_STEPS)) {
         v->sel_lane = -1;
         v->sel_col = -1;
     }
@@ -1507,13 +1540,17 @@ void step_lane_page_view(step_page_view_t *v, int track, int page,
         v->bot_l = "BRUSH";
     }
     v->play_col = -1;
-    if (playing && step_lane_play_pos(track, play_tick, &i, &col) && i == page)
-        v->play_col = (int8_t)col;
+    if (playing) {
+        int ps = step_lane_play_step(track, play_tick);
+
+        if (ps >= first && ps < first + STEP_PAGE_STEPS)
+            v->play_col = (int8_t)(ps - first);
+    }
     for (col = 0; col < STEP_PAGE_STEPS; col++) {
         int lane, n = 0;
 
         for (lane = 0; lane < STEP_LANES; lane++) {
-            int abs_step = page * STEP_PAGE_STEPS + col;
+            int abs_step = first + col;
 
             if (t->cell[lane][abs_step].on) n++;
             if (t->cell[lane][abs_step].lock) v->lock_col[col] = 1;
@@ -1535,7 +1572,7 @@ void step_lane_page_view(step_page_view_t *v, int track, int page,
         }
         step_roll_range(track, v->range, sizeof v->range);
         for (col = 0; col < STEP_PAGE_STEPS; col++) {
-            int abs_step = page * STEP_PAGE_STEPS + col;
+            int abs_step = first + col;
 
             for (lane = 0; lane < STEP_LANES; lane++) {
                 int n;
@@ -1565,7 +1602,7 @@ void step_lane_page_view(step_page_view_t *v, int track, int page,
         c->norm = step_lane_norm(i, value, is_sample);
         c->active = (uint8_t)(hl_knob == i);
         if (!s_params[i].global && v->sel_lane >= 0 && v->sel_col >= 0) {
-            int sel = page * STEP_PAGE_STEPS + v->sel_col;
+            int sel = first + v->sel_col;
 
             if (sel >= 0 && sel < STEP_MAX_STEPS &&
                 (t->cell[v->sel_lane][sel].lock & (1u << i)))

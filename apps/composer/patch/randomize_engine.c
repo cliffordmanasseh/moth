@@ -394,17 +394,17 @@ static int page_step(ui_ctx_t *c, int mutate, uint32_t seed,
         return n > 0;
     }
     if (mutate) {
-        int movable = gen_board_step_mutable(c->track, c->page);
+        int movable = gen_board_step_mutable(c->track, c->step_first);
 
         if (movable <= 0) return 0;
         *undo = UI_RAND_UNDO_PATTERN;
         if (ops->undo_pat) ops->undo_pat(ops->user, c->track, 0u, "MUTATE");
-        return gen_board_step_mutate(c->track, pat, c->page, is_sample, seed,
+        return gen_board_step_mutate(c->track, pat, c->step_first, is_sample, seed,
                                      NULL, NULL) > 0;
     }
     *undo = UI_RAND_UNDO_PATTERN;
     if (ops->undo_pat) ops->undo_pat(ops->user, c->track, 0u, "RANDOMIZE");
-    return gen_board_step_randomize_seeded(c->track, pat, c->page, is_sample,
+    return gen_board_step_randomize_seeded(c->track, pat, c->step_first, is_sample,
                                            seed, NULL, NULL) > 0;
 }
 

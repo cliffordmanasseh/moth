@@ -45,6 +45,8 @@ typedef struct composer_ui_state_s {
     uint8_t playing;                /* transport playing */
     int page;                       /* current page (0-based) */
     int page_count;                 /* total pages (>=1) */
+    int16_t step_first;             /* STEP: first step on the pads (any) */
+    uint8_t step_paged;             /* 1: a generator pages the pads by 16 */
     int zoom;                       /* zoom index */
     int hl_index;                   /* highlighted item on current screen */
 

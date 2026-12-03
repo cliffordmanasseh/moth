@@ -519,6 +519,7 @@ UI_SIZE static uint32_t bt_ui_sig(void)
     h = bt_sig_mix(h, (uint32_t)g_u1.hl_index);
     h = bt_sig_mix(h, (uint32_t)g_u1.page);
     h = bt_sig_mix(h, (uint32_t)g_u1.page_count);
+    h = bt_sig_mix(h, (uint32_t)g_u1.step_first);
     h = bt_sig_mix(h, (uint32_t)g_u1.step_zoom);
     h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_pitch_scroll);
     h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_held_row);
@@ -586,10 +587,12 @@ UI_SIZE static uint32_t bt_ui_sig(void)
                 g_u1_hl_knob, g_u1_hl_knob_shift) * 4096.0f));
     h = bt_sig_mix(h, (uint32_t)g_last_note);
     if (on_main && g_u1.mode == UI_MODE_STEP && g_playing) {
-        int pp = -1, cc = -1;
-        if (step_lane_play_pos(g_track, u2_track_play_tick(g_track),
-                               &pp, &cc) && pp == g_u1.page)
-            h = bt_sig_mix(h, (uint32_t)(cc + 1));
+        int ps = step_lane_play_step(g_track, u2_track_play_tick(g_track));
+
+        /* Redraw when the playhead column on the pads moves, not on every
+         * step of a long pattern. */
+        if (ps >= g_u1.step_first && ps < g_u1.step_first + STEP_PAGE_STEPS)
+            h = bt_sig_mix(h, (uint32_t)(ps - g_u1.step_first + 1));
     }
     h = bt_sig_mix(h, g_la.seq.bpm_milli);
     h = bt_sig_mix(h, (uint32_t)(g_master * 1000.0f));
@@ -853,6 +856,7 @@ UI_SIZE static void u1_build_page(void)
         if (page < 0) page = 0;
         g_u1.page = page;
         g_u1.page_count = pages;
+        u1_step_window_sync();
         if (gen_board_active(g_track) || gen_board_carousel_open())
             gen_board_prepare(g_track, u2_active_pattern(g_track),
                               composer_is_sample_track(track_type()));
@@ -879,12 +883,17 @@ UI_SIZE static void u1_build_page(void)
             int hl = (g_u1_hl_knob >= 0) ? (int)g_u1_hl_knob
                                          : (int)g_u1.hl_index;
 
-            step_lane_page_view(&v, g_track, page, (uint32_t)play_tick, playing,
-                                hl);
+            step_lane_page_view(&v, g_track, g_u1.step_first,
+                                (uint32_t)play_tick, playing, hl);
             if (g_u1.step_held_row >= 0 && g_u1.step_held_col >= 0) {
                 v.context = bt_str("T%02d  V%d S%02d", g_track + 1,
                                    (int)g_u1.step_held_row + 1,
-                                   (int)g_u1.step_held_col + 1);
+                                   v.first + (int)g_u1.step_held_col + 1);
+            } else if (v.steps > STEP_PAGE_STEPS) {
+                /* The steps on the pads: NEXT/PREV move them by one. */
+                v.context = bt_str("T%02d  \xc2\xb7  S%02d-%02d/%d",
+                                   g_track + 1, v.first + 1,
+                                   v.first + STEP_PAGE_STEPS, v.steps);
             } else {
                 v.context = bt_str("T%02d  \xc2\xb7  LANE", g_track + 1);
             }

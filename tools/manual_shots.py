@@ -545,7 +545,9 @@ def sc_piano():
     s.push()
     s.shift("VIEW", 600)
     s.shot("step_piano_empty")
-    for (r, c) in [(4, 1), (6, 1), (2, 1), (3, 5), (5, 5), (1, 5),
+    s.grid(4, 1)
+    s.shot("step_piano_add", wait=50)
+    for (r, c) in [(6, 1), (2, 1), (3, 5), (5, 5), (1, 5),
                    (4, 9), (3, 13)]:
         s.grid(r, c)
     s.shot("step_piano")
