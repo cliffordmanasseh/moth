@@ -299,6 +299,23 @@ void autom_win_reset(autom_win_t *w)
     if (w) memset(w, 0, sizeof *w);
 }
 
+/* LANE PITCH addresses (step lanes 0..7) the track's window plays now. */
+static uint8_t win_lane_pitch_mask(const autom_win_t *w, int t)
+{
+    const autom_win_track_t *wt = &w->track[t];
+    uint8_t m = 0;
+    int i;
+
+    for (i = 0; i < (int)wt->count; i++) {
+        const autom_win_lane_t *wl = &w->lane[t][i];
+
+        if ((wt->lane_mask & (uint16_t)(1u << i)) &&
+            wl->kind == PROJ_DEST_LANE_PITCH && wl->addr < 8u)
+            m |= (uint8_t)(1u << wl->addr);
+    }
+    return m;
+}
+
 static int win_track_eval(autom_win_t *w, int t, proj_pattern_t *pat,
                           uint32_t tick, autom_emit_fn emit, void *user)
 {
@@ -310,8 +327,19 @@ static int win_track_eval(autom_win_t *w, int t, proj_pattern_t *pat,
         (1u << (unsigned)t))
         return 0;
     if (wt->pat != pat || wt->rev != proj_autom_rev) {
+        uint8_t lp_gone = win_lane_pitch_mask(w, t);
+        unsigned a;
+
         atomic_signal_fence(memory_order_acquire);
         win_refill_track(w, t, pat);
+        /* A LANE PITCH lane that left (deleted, muted, retargeted, another
+         * pattern) has no knob to hold its bend: put the lane back in tune. */
+        lp_gone &= (uint8_t)~win_lane_pitch_mask(w, t);
+        for (a = 0; lp_gone && a < 8u; a++) {
+            if (!(lp_gone & (1u << a))) continue;
+            lp_gone &= (uint8_t)~(1u << a);
+            if (emit) emit(user, t, PROJ_DEST_LANE_PITCH, (uint16_t)a, 0.5f);
+        }
         if (wt->lane_mask)
             w->active_mask |= (uint16_t)(1u << (unsigned)t);
         else

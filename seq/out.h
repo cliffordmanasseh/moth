@@ -36,6 +36,7 @@ void seq_out_state_init(seq_out_state_t *st);
  * start with it.  Audio context only (the state is audio-owned). */
 void seq_out_lane_bend(seq_out_state_t *st, engine_t *e, int track, int lane,
                        int16_t cents);
+void seq_out_lane_bends_clear(seq_out_state_t *st);
 
 /* Apply one event.  `st` is audio-owned. */
 void seq_apply_event_state(engine_t *e, const seq_event_t *ev,

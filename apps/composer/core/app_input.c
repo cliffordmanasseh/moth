@@ -1256,13 +1256,28 @@ UI_SIZE void pad_event(const hal_event *ev)
                 u3_toast(k_link_msg[m][0], k_link_msg[m][1]);
             if (rc <= STEP_PAD_RELINKED) u2_request_pat_sync(g_track);
         }
-        if (rc == 1 || rc == 2) {
-            u2_request_pat_sync(g_track);
-            ui_snprintf(g_status, sizeof g_status, "%s V%d S%02d",
-                        rc == 1 ? "STEP" : "REST", row + 1, abs_step + 1);
-        } else if (rc == 3) {
-            ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
-                        row + 1, abs_step + 1);
+        {
+            /* In PIANO the row is a pitch: name the lane the note went to
+             * (the selected one), or leave the voice out. */
+            int vl = row, vs;
+            int piano = step_lane_view(g_track,
+                                       composer_is_drum_track(track_type()))
+                        == STEP_VIEW_PIANO;
+
+            if (piano && !(rc == 3 && step_lane_selected(g_track, &vl, &vs)))
+                vl = -1;
+            if (rc == 1 || rc == 2) {
+                u2_request_pat_sync(g_track);
+                if (vl >= 0)
+                    ui_snprintf(g_status, sizeof g_status, "%s V%d S%02d",
+                                rc == 1 ? "STEP" : "REST", vl + 1, abs_step + 1);
+                else
+                    ui_snprintf(g_status, sizeof g_status, "%s S%02d",
+                                rc == 1 ? "STEP" : "REST", abs_step + 1);
+            } else if (rc == 3) {
+                ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
+                            (vl >= 0 ? vl : row) + 1, abs_step + 1);
+            }
         }
         step_lane_publish(&g_u1, g_track, -1);
         g_ui_sent_sig = 0;

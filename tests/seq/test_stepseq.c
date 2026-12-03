@@ -958,6 +958,34 @@ static void test_glide_link(void)
     CHECK(v1 && v2 && v1->cents_blocks > 0 && v2->cents_blocks > 0,
           "both are sliding");
 
+    /* The source plays an octave up (OCT UP): the glide starts from the
+     * pitch that sounded, C5, not the stored C4. */
+    {
+        static seq_lane_pattern_t p2;
+        static seq_stepseq_t s2;
+        static engine_t e2;
+        static seq_out_state_t st2;
+        apply_ctx_t c2;
+        const engine_voice_t *v;
+
+        engine_cfg(&e2);
+        seq_out_state_init(&st2);
+        c2.e = &e2;
+        c2.st = &st2;
+        p2 = pat;
+        p2.step[0][0].action = SEQ_LANE_ACT_OCT_UP;
+        p2.step[2][1].flags = 0;
+        seq_stepseq_bind(&s2, &p2, &cfg);
+        seq_stepseq_start(&s2, 0, apply_emit, &c2);
+        for (t = 0; t < 26; t++)
+            seq_stepseq_advance(&s2, 1, apply_emit, &c2);
+        v = st2.lane[0][1].active ? &e2.voices[st2.lane[0][1].handle & 0xFFFFu]
+                                  : NULL;
+        CHECK(v && v->note == 72 && v->pitch_applied > -100 &&
+              v->pitch_applied < 100,
+              "a link glides from the pitch the source played (OCT UP)");
+    }
+
     /* Older firmware drops the link bits on load: plain own-lane glide. */
     {
         seq_lane_step_t c = pat.step[1][1];
@@ -966,6 +994,40 @@ static void test_glide_link(void)
                                        SEQ_LANE_FLAG_SAMPLE));
         CHECK(seq_lane_link_src(&c) < 0, "without the flag there is no link");
     }
+}
+
+/* A lane note that has to steal a voice still gets its lane's bend. */
+static void test_stolen_bend(void)
+{
+    static engine_t e;
+    engine_config_t cfg;
+    float l[ENGINE_BLOCK_FRAMES], r[ENGINE_BLOCK_FRAMES];
+    uint32_t h;
+    int b, i, found = 0;
+
+    engine_config_defaults(&cfg);
+    cfg.max_voices = 16;
+    cfg.voice_budget = ENGINE_BUDGET_UNLIMITED;
+    cfg.track_type[0] = (uint8_t)engine_type_find("wavetable");
+    cfg.track_polyphony[0] = 1;
+    (void)engine_init(&e, &cfg);
+    engine_flush_params(&e);
+    h = engine_note_on_lane_locked_cents(&e, 0, 60, 0.8f, 0, 0, NULL, 0, 700);
+    CHECK(h != ENGINE_VOICE_NONE && e.voices[h & 0xFFFFu].bend == 700,
+          "a lane note starts with its bend");
+    h = engine_note_on_lane_locked_cents(&e, 0, 64, 0.8f, 0, 0, NULL, 0, 700);
+    CHECK(h == ENGINE_VOICE_NONE, "polyphony 1: the second note steals");
+    for (b = 0; b < 40; b++) engine_render(&e, l, r, ENGINE_BLOCK_FRAMES);
+    for (i = 0; i < 16; i++) {
+        const engine_voice_t *v = &e.voices[i];
+
+        if (v->active && !v->retiring && v->note == 64) {
+            found = 1;
+            CHECK(v->bend == 700 && v->pitch_applied == 700,
+                  "the stolen note starts bent like its lane");
+        }
+    }
+    CHECK(found, "the stolen note started after the fade");
 }
 
 int main(void)
@@ -983,6 +1045,7 @@ int main(void)
     test_determinism();
     test_lane_voice();
     test_glide_link();
+    test_stolen_bend();
     test_steps_edit_no_restart_and_phase_locked();
     test_zoom_edit_keeps_grid_sync();
     test_mid_song_start_aligns_to_clock();

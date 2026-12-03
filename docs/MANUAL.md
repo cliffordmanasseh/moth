@@ -371,7 +371,7 @@ The screen shows **LINKED / GLIDE ON**.
 - **Unlink:** do the same hold on a linked pair. The screen shows **UNLINKED / GLIDE OFF** and the glide is set to OFF.
 - **One note into many:** you can link one note to several notes on the next step, for example a single bass note gliding out into a whole chord. The first target may move into the source lane; the others keep their own lanes, and all glide from the same source pitch.
 - **A new source:** linking a note that already glides from somewhere else replaces the source (**RELINKED / NEW SOURCE**).
-- **Only consecutive notes:** the earlier note must be the last note in its lane before the later one, or the screen says **CAN'T LINK / NOT NEXT NOTE**. Two notes on the same step cannot link (**CAN'T LINK / SAME STEP**), and sample tracks have no glide (**CAN'T LINK / NO GLIDE ON SAMPLE**).
+- **Only consecutive notes:** the earlier note must be the last note in its lane before the later one, or the screen says **CAN'T LINK / NOT NEXT NOTE**. Two notes on the same step cannot link (holding them does nothing), and sample tracks have no glide (**CAN'T LINK / NO GLIDE ON SAMPLE**).
 - A quick tap of two pads on the same row (shorter than half a second) still erases both, and a third pad on that row turns the gesture into a drag, as before.
 
 The new note still starts its own envelope; the link only changes where its pitch starts.

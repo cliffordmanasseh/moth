@@ -70,10 +70,8 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
     ls->handle = engine_note_on_lane_locked_cents(
         o->engine, ev->track, ev->note, vel, (int16_t)cents,
         (uint8_t)(vibrato > 0 ? vibrato : 0),
-        n > 0 ? vl : NULL, n);
+        n > 0 ? vl : NULL, n, ls->bend);
     ls->active = ls->handle != ENGINE_VOICE_NONE;
-    if (ls->active && ls->bend != 0)
-        (void)engine_voice_set_bend(o->engine, ls->handle, ls->bend);
     /* A note that has to steal a voice starts after the fade and has no handle
      * yet: remember it so its OFF still reaches it by note number (P5). */
     ls->pending = ls->active ? 0u : 1u;
@@ -106,6 +104,18 @@ void seq_out_lane_bend(seq_out_state_t *st, engine_t *e, int track, int lane,
     ls->bend = cents;
     if (e && ls->active && engine_voice_alive(e, ls->handle))
         (void)engine_voice_set_bend(e, ls->handle, cents);
+}
+
+/* Every lane back in tune (a fresh project: no LANE PITCH lane holds a
+ * bend any more).  Sounding voices keep theirs until they end. */
+void seq_out_lane_bends_clear(seq_out_state_t *st)
+{
+    int t, l;
+
+    if (!st) return;
+    for (t = 0; t < SEQ_MAX_TRACKS; t++)
+        for (l = 0; l < SEQ_LANE_COUNT; l++)
+            st->lane[t][l].bend = 0;
 }
 
 /* A lane note-off releases exactly the lane's voice (its note may have moved

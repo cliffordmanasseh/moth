@@ -691,6 +691,30 @@ static int pad_lane(const pad_view_t *pv, int track, int row, int step)
 static int roll_place(int track, proj_pattern_t *pat, int row, int step,
                       int is_sample);
 
+static int link_check(int track, int lane_a, int step_a, int lane_b,
+                      int step_b, int is_sample);
+
+/* PIANO: a free lane (not on, not user-locked) is left at this step. */
+static int roll_room(int track, int step)
+{
+    step_lane_track_t *t = step_lane_track(track);
+    int lane;
+
+    for (lane = 0; lane < STEP_LANES; lane++)
+        if (!t->cell[lane][step].on &&
+            !(t->cell[lane][step].lock & STEP_LANE_USER_LOCK))
+            return 1;
+    return 0;
+}
+
+/* Would a tap/select on this pad change the pattern?  Undo is pushed only
+ * then, so a refused gesture does not leave an empty undo step. */
+static int pad_changes(const pad_view_t *pv, int track, int row, int step)
+{
+    return !pv->piano || pad_lane(pv, track, row, step) >= 0 ||
+           roll_room(track, step);
+}
+
 /* Tap: erase the note under the pad, or place one.  1 placed, 2 erased,
  * STEP_PAD_FULL, or 0. */
 static int pad_tap(const pad_view_t *pv, int track, proj_pattern_t *pat,
@@ -736,7 +760,8 @@ static int pad_core(const pad_view_t *pv, step_lane_gesture_t *g, int track,
     if (step < 0 || step >= step_lane_steps(track)) return 0;
     if (down) {
         if (shift) {
-            if (pv->piano && undo && pad_lane(pv, track, row, step) < 0)
+            if (pv->piano && undo && pad_lane(pv, track, row, step) < 0 &&
+                roll_room(track, step))
                 undo(user, pat);
             return pad_select(pv, track, pat, row, step, is_sample);
         }
@@ -810,6 +835,12 @@ static int pad_core(const pad_view_t *pv, step_lane_gesture_t *g, int track,
         g->dragged = 0;
         if (held >= STEP_LINK_HOLD_MS) {
             if (la < 0 || lb < 0) return 0;
+            {
+                int bad = link_check(track, la, g->col, lb, g->col2,
+                                     is_sample);
+
+                if (bad) return bad < 0 ? 0 : bad;
+            }
             if (undo) undo(user, pat);
             return step_lane_link(track, pat, la, g->col, lb, g->col2,
                                   is_sample);
@@ -831,11 +862,12 @@ static int pad_core(const pad_view_t *pv, step_lane_gesture_t *g, int track,
         g->dragged = 0;
         if (was_dragged || g->col != step) return 0;
         if (held >= 350u) {
-            if (pv->piano && undo && pad_lane(pv, track, row, step) < 0)
+            if (pv->piano && undo && pad_lane(pv, track, row, step) < 0 &&
+                roll_room(track, step))
                 undo(user, pat);
             return pad_select(pv, track, pat, row, step, is_sample);
         }
-        if (undo) undo(user, pat);
+        if (undo && pad_changes(pv, track, row, step)) undo(user, pat);
         return pad_tap(pv, track, pat, row, step, is_sample);
     }
     return 0;
@@ -889,18 +921,17 @@ static int prev_on(const step_lane_track_t *t, int lane, int step)
     return -1;
 }
 
-int step_lane_link(int track, proj_pattern_t *pat, int lane_a, int step_a,
-                   int lane_b, int step_b, int is_sample)
+/* 0 if the two notes can link, a STEP_PAD_* refusal, or -1 (bad input). */
+static int link_check(int track, int lane_a, int step_a, int lane_b,
+                      int step_b, int is_sample)
 {
     step_lane_track_t *t = step_lane_track(track);
-    step_lane_cell_t *b;
-    int src, glide;
 
-    if (!pat || lane_a < 0 || lane_a >= STEP_LANES ||
+    if (lane_a < 0 || lane_a >= STEP_LANES ||
         lane_b < 0 || lane_b >= STEP_LANES ||
         step_a < 0 || step_a >= STEP_MAX_STEPS ||
         step_b < 0 || step_b >= STEP_MAX_STEPS)
-        return 0;
+        return -1;
     if (step_a == step_b) return STEP_PAD_SAME_STEP;
     if (step_b < step_a) {
         int tl = lane_a, ts = step_a;
@@ -908,10 +939,30 @@ int step_lane_link(int track, proj_pattern_t *pat, int lane_a, int step_a,
         lane_a = lane_b; step_a = step_b;
         lane_b = tl; step_b = ts;
     }
-    if (!t->cell[lane_a][step_a].on || !t->cell[lane_b][step_b].on) return 0;
+    if (!t->cell[lane_a][step_a].on || !t->cell[lane_b][step_b].on) return -1;
     if (is_sample) return STEP_PAD_NO_GLIDE;
     /* Only consecutive notes glide: A must be its lane's last note before B. */
     if (prev_on(t, lane_a, step_b) != step_a) return STEP_PAD_NOT_NEXT;
+    return 0;
+}
+
+int step_lane_link(int track, proj_pattern_t *pat, int lane_a, int step_a,
+                   int lane_b, int step_b, int is_sample)
+{
+    step_lane_track_t *t = step_lane_track(track);
+    step_lane_cell_t *b;
+    int src, glide, lane_b0, bad;
+
+    if (!pat) return 0;
+    bad = link_check(track, lane_a, step_a, lane_b, step_b, is_sample);
+    if (bad) return bad < 0 ? 0 : bad;
+    if (step_b < step_a) {
+        int tl = lane_a, ts = step_a;
+
+        lane_a = lane_b; step_a = step_b;
+        lane_b = tl; step_b = ts;
+    }
+    lane_b0 = lane_b;
 
     b = &t->cell[lane_b][step_b];
     src = step_lane_glide_src(track, lane_b, step_b);
@@ -945,7 +996,9 @@ int step_lane_link(int track, proj_pattern_t *pat, int lane_a, int step_a,
     b->lock |= (uint16_t)(1u << STEP_PARAM_GLIDE);
     b->link = (lane_b == lane_a) ? 0u : (uint8_t)(STEP_LINK_ON | lane_a);
     cell_write(track, pat, lane_b, step_b, is_sample);
-    return src >= 0 ? STEP_PAD_RELINKED : STEP_PAD_LINKED;
+    /* RELINKED only when B already glided from another lane (a plain glide
+     * from its own lane is not a link). */
+    return (src >= 0 && src != lane_b0) ? STEP_PAD_RELINKED : STEP_PAD_LINKED;
 }
 
 /* ---- views ----------------------------------------------------------------- */
@@ -959,7 +1012,7 @@ static uint8_t s_view[PROJ_TRACKS] = {
     VIEW_FOLLOW, VIEW_FOLLOW, VIEW_FOLLOW, VIEW_FOLLOW,
     VIEW_FOLLOW, VIEW_FOLLOW, VIEW_FOLLOW, VIEW_FOLLOW
 };
-/* PIANO: the scale degree of the bottom row; INT16_MIN = not placed yet. */
+/* PIANO: the MIDI note of the bottom row; INT16_MIN = not placed yet. */
 static int16_t s_roll_base[PROJ_TRACKS] = {
     INT16_MIN, INT16_MIN, INT16_MIN, INT16_MIN,
     INT16_MIN, INT16_MIN, INT16_MIN, INT16_MIN,
@@ -1020,11 +1073,15 @@ static int deg_note(const seq_scale_t *sc, int deg)
 /* The lowest scale degree whose note is >= `note`. */
 static int note_deg(const seq_scale_t *sc, int note)
 {
-    int d;
+    int lo = -16, hi = 160;     /* deg_note rises with d: binary search */
 
-    for (d = -16; d < 160; d++)
-        if (deg_note(sc, d) >= note) return d;
-    return 160;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;  /* floors, also below 0 */
+
+        if (deg_note(sc, mid) >= note) hi = mid;
+        else lo = mid + 1;
+    }
+    return lo;
 }
 
 static int roll_base(int track, const seq_scale_t *sc)
@@ -1036,14 +1093,15 @@ static int roll_base(int track, const seq_scale_t *sc)
     int b;
 
     track = clamp_track(track);
-    if (s_roll_base[track] == INT16_MIN) {
+    if (s_roll_base[track] == INT16_MIN)
         /* First look: the brush note sits on the fifth row from the top. */
-        s_roll_base[track] = (int16_t)(note_deg(sc, t->brush.v[STEP_PARAM_NOTE]) - 3);
-    }
-    b = s_roll_base[track];
+        b = note_deg(sc, t->brush.v[STEP_PARAM_NOTE]) - 3;
+    else
+        /* Kept as a pitch, so a scale change does not jump octaves. */
+        b = note_deg(sc, s_roll_base[track]);
     if (b < lo) b = lo;
     if (b > hi) b = hi;
-    s_roll_base[track] = (int16_t)b;
+    s_roll_base[track] = (int16_t)deg_note(sc, b);
     return b;
 }
 
@@ -1075,7 +1133,7 @@ void step_roll_scroll(int track, int rows)
 
     roll_scale(&sc);
     track = clamp_track(track);
-    s_roll_base[track] = (int16_t)(roll_base(track, &sc) + rows);
+    s_roll_base[track] = (int16_t)deg_note(&sc, roll_base(track, &sc) + rows);
     (void)roll_base(track, &sc);
 }
 

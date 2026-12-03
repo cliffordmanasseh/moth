@@ -191,6 +191,11 @@ static void composer_audio_amp(int on)
 engine_t g_engine __attribute__((aligned(16)));
 seq_la_t g_la __attribute__((section(".sdram_bss"), aligned(16)));
 static seq_out_state_t g_out_state __attribute__((aligned(16)));
+
+void composer_lane_bends_clear(void)
+{
+    seq_out_lane_bends_clear(&g_out_state);
+}
 /* Block-rate MOD application state: once per 32-frame block. */
 mod_audio_t g_mod_audio __attribute__((aligned(16)));
 static uint32_t mod_cycles_now(void) { return DWT_CYCCNT; }

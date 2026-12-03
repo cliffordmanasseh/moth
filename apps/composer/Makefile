@@ -125,9 +125,10 @@ COLD_MODEL := $(LPB)/composer/model/project.o \
 COLD_OTHER := $(LPB)/composer/engine/param_pages.o \
             $(LPB)/composer/rt/main_sched.o \
             $(LPB)/composer/rt/telemetry.o
-# The 17 generators and the scale tables only run when a pattern is
-# (re)filled from the GEN page or model/gen_unified.c (-Os already), never on
-# the audio block.  2026-12-03: ~8 KB of flash for the STEP piano roll.
+# The 17 generators and the scale tables never run on the audio block: the
+# generators when a pattern is (re)filled from the GEN page or
+# model/gen_unified.c (-Os already), the scales there and on the STEP PIANO
+# view's UI path (a binary search per row, control context).  2026-12-03: ~8 KB of flash for the STEP piano roll.
 COLD_SEQ := $(filter $(LPB)/composer/seq/gen/%,$(APP_OBJ)) \
             $(LPB)/composer/seq/harmony/scales.o
 COLD_OBJ := $(COLD_APP) $(COLD_MODEL) $(COLD_OTHER) $(COLD_SEQ)

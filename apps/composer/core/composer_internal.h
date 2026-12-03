@@ -585,6 +585,7 @@ extern void step_lookahead_refresh(uint32_t audio);
 extern void u2_request_pat_sync(int track);
 extern void control_pendsv(void);
 extern void composer_pendsv_kick(void);
+extern void composer_lane_bends_clear(void);
 static inline int seq_cmd_push_raw(const cmd_t *c)
 {
     if (!c) return -1;

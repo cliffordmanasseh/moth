@@ -703,8 +703,13 @@ static void test_links(void)
 
     /* Not consecutive: a note sits between them in the source lane. */
     place(0, 2, 65);
-    CHECK(hold_pair(&g, 0, 0, 0, 1, 4, 600u) == STEP_PAD_NOT_NEXT,
-          "only consecutive notes link");
+    {
+        int u = s_undos;
+
+        CHECK(hold_pair(&g, 0, 0, 0, 1, 4, 600u) == STEP_PAD_NOT_NEXT,
+              "only consecutive notes link");
+        CHECK(s_undos == u, "a refused link pushes no undo step");
+    }
     CHECK(hold_pair(&g, 0, 0, 0, 1, 0, 600u) == 0,
           "holding two notes of one chord does nothing");
     CHECK(step_lane_link(0, s_pat, 0, 0, 1, 0, 0) == STEP_PAD_SAME_STEP,

@@ -369,7 +369,11 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
 {
     uint32_t d = step_ticks(ss);
     int lane;
+    /* What each lane played before this step: a linked note glides from the
+     * pitch that sounded, even if its source lane plays again now. */
+    uint8_t prev[SEQ_LANE_COUNT];
 
+    memcpy(prev, ss->played, sizeof prev);
     for (lane = 0; lane < SEQ_LANE_COUNT; lane++) {
         const seq_lane_step_t *c = seq_lane_cell_const(ss->pat, lane, step);
         int note, vel, repeats;
@@ -447,6 +451,7 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
 
             if (!e) continue;
             e->note = (uint8_t)note;
+            ss->played[lane] = (uint8_t)note;
             e->velocity = (uint8_t)clamp_i(vel, 1, 127);
             e->cents = c->cents;
             e->length = (uint16_t)(repeats > 1 ? (uint32_t)(gap * 3 / 4) :
@@ -466,7 +471,8 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
                     const seq_lane_step_t *sc = ps >= 0
                         ? seq_lane_cell_const(ss->pat, src, ps) : NULL;
 
-                    if (sc) e->glide_from = sc->note;
+                    if (prev[src] != 0u) e->glide_from = prev[src];
+                    else if (sc) e->glide_from = sc->note;
                 }
             }
             e->burst_left = (uint8_t)(repeats > 1 ? repeats - 1 : 0);
@@ -690,6 +696,7 @@ void seq_stepseq_start(seq_stepseq_t *ss, uint32_t tick, seq_emit_fn emit,
     }
     ss->sound = 0;
     memset(ss->sound_note, 0, sizeof ss->sound_note);
+    memset(ss->played, 0, sizeof ss->played);
     ss->nev = 0;
     ss->dropped = 0;
     ss->steps_fired = 0;
