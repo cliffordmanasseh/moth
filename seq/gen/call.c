@@ -55,8 +55,15 @@ static int call_fill(void *vf)
 
         if (pos < plen) {
             deg = motif[pos];
-            if (deg >= 0)
-                written += u_put_deg(f, 0, step, deg, 102, 75);
+            if (deg >= 0) {
+                int l;
+                for (l = 0; l < f->lanes; l += 2) {
+                    int k = l / 2;
+                    int vel = 102 - k * 8;
+                    if (vel < 56) vel = 56;
+                    written += u_put_deg(f, l, step, deg + k * 2, vel, 75);
+                }
+            }
         } else if (pos >= plen + gap) {
             i = pos - (plen + gap);
             if (i >= plen) continue;
@@ -73,8 +80,18 @@ static int call_fill(void *vf)
             }
             if (i == plen - 1 && u_chance(f, resolve, SEQ_R_U_GEN, 768 + step))
                 deg = 0;
-            written += u_put_deg(f, f->lanes > 1 ? 1 : 0, step,
-                                 deg + shift * 7, 88, 75);
+            if (f->lanes <= 1) {
+                written += u_put_deg(f, 0, step, deg + shift * 7, 88, 75);
+            } else {
+                int l;
+                for (l = 1; l < f->lanes; l += 2) {
+                    int k = l / 2;
+                    int vel = 88 - k * 8;
+                    if (vel < 48) vel = 48;
+                    written += u_put_deg(f, l, step,
+                                         deg + shift * 7 + k * 2, vel, 75);
+                }
+            }
         }
         word += 0;
     }

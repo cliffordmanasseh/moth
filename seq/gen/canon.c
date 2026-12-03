@@ -58,12 +58,15 @@ static int canon_fill(void *vf)
     }
     for (v = 1; v < f->lanes; v++) {
         int delay = dly * v;
+        int wrap = delay >= steps;
+        int off = wrap ? (delay % steps) : delay;
 
+        if (wrap && off == 0) off = v % steps;
         for (i = 0; i < steps; i++) {
             int src, sdeg, note, vel, skip;
 
-            if (i < delay) continue;
-            src = i - delay;
+            if (!wrap && i < off) continue;
+            src = (i - off + steps) % steps;
             if (tscale == 0) src /= 2;
             else if (tscale == 2) src = (src * 2) % steps;
             if (inv == 2) src = steps - 1 - src;
