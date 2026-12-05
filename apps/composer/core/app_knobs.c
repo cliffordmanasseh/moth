@@ -62,9 +62,9 @@ UI_SIZE void u1_apply_track_audibility(void)
 
     /* MIX owns the per-track mute/solo state; the existing P2TR prefix
      * already carries muted + soloed, so this is the whole persistence
-     * write (no chunk size or version change).  The mute-group command
-     * above writes muted too; writing both here keeps the file correct even
-     * if the command ring is full. */
+     * write (no chunk size or version change).  This is the only writer:
+     * the AUDIBLE mute command above touches the sequencer, not the project,
+     * so a solo never leaks into the saved mutes. */
     {
         proj_project_t *p = proj_get();
 
