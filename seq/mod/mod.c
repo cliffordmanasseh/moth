@@ -458,6 +458,10 @@ static float lfo_shape_value(const mod_lfo_cfg_t *c, const mod_lfo_run_t *r)
 
         return r->rnd_a + (r->rnd_b - r->rnd_a) * s;
     }
+    case MOD_LFO_SINE:
+        /* TRI rounded off, in TRI's phase: -1 at 0, +1 at a half cycle, so
+         * switching TRI <-> SINE never jumps the modulation. */
+        return -fast_cosf(th * 6.28318531f);
     default:
         return 0.0f;
     }

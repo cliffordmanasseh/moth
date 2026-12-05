@@ -754,7 +754,7 @@ Top row (every pin): **DEPTH** (how far it moves, with a sign), **CURVE** (the r
 
 | Source | Tiles |
 |---|---|
-| **L1 to L4** (LFOs) | **SHAPE** (TRI, SAW, SQR, S&H, RND), **RATE**, **RATE MODE** (HZ or synced to the tempo), **PHASE**, **RETRIG** (FREE, NOTE, BAR), **FADE-IN** (0 to 4 s), **SCOPE** (GLOBAL = shared by all tracks, or per track) |
+| **L1 to L4** (LFOs) | **SHAPE** (TRI, SAW, SQR, S&H, RND, SINE), **RATE**, **RATE MODE** (HZ or synced to the tempo), **PHASE**, **RETRIG** (FREE, NOTE, BAR), **FADE-IN** (0 to 4 s), **SCOPE** (GLOBAL = shared by all tracks, or per track) |
 | **E1, E2** (envelopes) | **ATTACK**, **DECAY**, **SUSTAIN**, **RELEASE**, **TRIG MODE** (RETRIG, LEGATO or BAR), **ENV CURVE** (LIN, EXP, LOG), **ENV LOOP** |
 | **ST** (step) | **SMOOTH**, **DIRECTION**, **DIVIDER** |
 | **RN** (random) | **SLEW**, **TRIG SRC**, **SEED MODE** |

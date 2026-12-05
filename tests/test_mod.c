@@ -114,6 +114,23 @@ static void test_lfo_shapes(void)
     (void)mod_lfo_cfg_set(2, &c);
     OK(near(source(0, MOD_SRC_L3), -1.0f, 1e-6f), "SQR second half is -1");
 
+    /* SINE: TRI's phase, rounded: -1 at 0, 0 at 1/4, +1 at 1/2, and
+     * sin(pi/4)-shaped between (TRI would be -0.5 at 1/8). */
+    c = lfo_cfg(MOD_LFO_SINE, 0.1f);
+    c.phase_off = 0.0f;
+    OK(mod_lfo_cfg_set(3, &c) == MOD_OK, "SINE config");
+    OK(near(source(0, MOD_SRC_L4), -1.0f, 1e-4f), "SINE at 0 is -1");
+    c.phase_off = 0.25f;
+    (void)mod_lfo_cfg_set(3, &c);
+    OK(near(source(0, MOD_SRC_L4), 0.0f, 1e-4f), "SINE at 1/4 is 0");
+    c.phase_off = 0.5f;
+    (void)mod_lfo_cfg_set(3, &c);
+    OK(near(source(0, MOD_SRC_L4), 1.0f, 1e-4f), "SINE at 1/2 is +1");
+    c.phase_off = 0.125f;
+    (void)mod_lfo_cfg_set(3, &c);
+    OK(near(source(0, MOD_SRC_L4), -0.70710678f, 1e-3f),
+       "SINE at 1/8 is -cos(pi/4), not TRI's -0.5");
+
     /* S&H latches on the wrap.  20 Hz wraps every ~69 blocks at 44.1 kHz. */
     reset(0xABCDEF01u);
     c = lfo_cfg(MOD_LFO_SH, 20.0f);

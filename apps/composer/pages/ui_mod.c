@@ -223,7 +223,10 @@ static int enum_list(int field, const char *const **out)
     static const char *const curve[] = { "LIN", "SQR", "CUB" };
     static const char *const pol[] = { "BIP", "UNI" };
     static const char *const onoff[] = { "ON", "MUTE" };
-    static const char *const shape[] = { "TRI", "SAW", "SQR", "S&H", "RND" };
+    static const char *const shape[] = { "TRI", "SAW", "SQR", "S&H", "RND",
+                                         "SINE" };
+    _Static_assert(sizeof shape / sizeof shape[0] == MOD_LFO_SHAPE_COUNT,
+                   "one SHAPE name per mod_lfo_shape_t");
     static const char *const rmode[] = { "SYNC", "HZ" };
     static const char *const retrig[] = { "FREE", "NOTE", "BAR" };
     static const char *const scope[] = { "GLOBAL", "TRACK" };
@@ -302,8 +305,9 @@ static void build_cell(int cell, char *vbuf, size_t cap, cell_info_t *ci)
             ci->kind = CELL_ENUM; ci->raw = lfo->shape;
             ci->imin = 0; ci->imax = MOD_LFO_SHAPE_COUNT - 1;
             ui_snprintf(vbuf, cap, "%s",
-                        (const char *[]){ "TRI", "SAW", "SQR", "S&H", "RND" }
-                            [clampi(lfo->shape, 0, 4)]);
+                        (const char *[]){ "TRI", "SAW", "SQR", "S&H", "RND",
+                                          "SINE" }
+                            [clampi(lfo->shape, 0, MOD_LFO_SHAPE_COUNT - 1)]);
         } else if (cell == 6) {
             ci->label = "RATE"; ci->field = PF_RATE;
             ci->kind = CELL_RATE;
