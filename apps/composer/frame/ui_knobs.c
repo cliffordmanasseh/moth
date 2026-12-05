@@ -613,6 +613,22 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
     value = step_lane_value(tr, 0, 0, knob);
     next = step_lane_step_value(knob, value, delta_steps, shift, is_sample);
     if (next == value) return 0;
+    if (knob == STEP_PARAM_ZOOM) {
+        /* ZOOM is a view; only a refine (zooming finer than the pattern's
+         * step rate) or an empty pattern's new rate rewrites the pattern,
+         * and only that is an undo step. */
+        int rewrites = 0;
+
+        if (step_lane_zoom_target(tr, next, &rewrites) < 0) return 0;
+        if (!rewrites) {
+            /* A view change: nothing to sync, save or undo. */
+            if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
+            if (st) step_lane_publish(st, tr, -1);
+            return 1;
+        }
+        if (s_env && s_env->push_undo_track)
+            s_env->push_undo_track(tr, 0u, "ZOOM");
+    }
     if (step_lane_selected(tr, &lane, &step) && s_env &&
         s_env->push_undo_track) {
         s_env->push_undo_track(tr, 0u, "STEP LOCK");

@@ -255,7 +255,9 @@ static void test_board_turn(void)
         float a0 = gen_board_value_algo(0, k >= 10 ? k - 6 : (k >= 5 ? k - 5 : 0));
         int moved;
 
-        moved = gen_board_knob(0, k, 1, 0, s_pat, 0, undo, NULL);
+        /* ZOOM is a view on a generator and the rate is its finest view,
+         * so it moves out (coarser), not in. */
+        moved = gen_board_knob(0, k, k == 4 ? -1 : 1, 0, s_pat, 0, undo, NULL);
         if (k >= 5 && k <= 8) {
             moved = gen_board_value_algo(0, k - 5) != a0;
         } else if (k >= 10 && k <= 12) {
@@ -283,9 +285,12 @@ static void test_board_turn(void)
         int z0 = step_lane_zoom(0);
         int s0 = step_lane_steps(0);
 
-        CHECK(gen_board_knob(0, 4, 1, 0, s_pat, 0, undo, NULL) == 1,
-              "turn: ZOOM edits the track clock");
-        CHECK(step_lane_zoom(0) == z0 + 1, "turn: ZOOM stored in the lane");
+        uint8_t rate0 = s_pat->lanes.zoom;
+
+        CHECK(gen_board_knob(0, 4, -1, 0, s_pat, 0, undo, NULL) == 1,
+              "turn: ZOOM zooms the view out");
+        CHECK(step_lane_zoom(0) < z0 && s_pat->lanes.zoom == rate0,
+              "turn: ZOOM is a view; the track clock (rate) stays");
         CHECK(gen_board_knob(0, 9, 1, 1, s_pat, 0, undo, NULL) == 1,
               "turn: Shift+STEPS pages by 16");
         CHECK(step_lane_steps(0) == s0 + 16, "turn: STEPS pages by 16");

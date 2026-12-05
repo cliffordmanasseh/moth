@@ -427,7 +427,10 @@ static void test_gen(void)
           "GEN: OCT RANGE shows 1 OCT..4 OCT");
     drive(4, 0, 1);
     popup_text(4, name, sizeof name, value, sizeof value);
-    CHECK(has_alpha(value), "GEN: ZOOM shows its division name");
+    /* On a generator ZOOM is view-only, so a turn finer than the rate
+     * holds at 1/16: a division, letters or not. */
+    CHECK(has_alpha(value) || strchr(value, '/') != NULL,
+          "GEN: ZOOM shows its division name");
     drive(14, 0, 1);
     popup_text(14, name, sizeof name, value, sizeof value);
     CHECK(has_alpha(value), "GEN: PLAYHEAD shows its mode name");

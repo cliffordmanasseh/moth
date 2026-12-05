@@ -385,12 +385,12 @@ static void sync_page_params(int track, proj_pattern_t *pat, int is_sample)
                             (int)pat->lanes.playhead, is_sample);
 }
 
-/* The zoom knob keeps the page's fifteen clock intervals (4BAR..1/128); the
- * lane block's six-value zoom follows the shared mapping. */
+/* ZOOM is a view (step_lane.h): the lane block's rate is never derived
+ * from it.  Writing it here made a ZOOM turn change the playback speed. */
 static void sync_lane_zoom(int track, proj_pattern_t *pat)
 {
-    if (pat)
-        pat->lanes.zoom = (uint8_t)step_lane_zoom_to_seq(step_lane_zoom(track));
+    (void)track;
+    (void)pat;
 }
 
 /* The core fills proj_pattern_t.lanes directly.  Synchronise the STEP page's
@@ -603,7 +603,12 @@ int gen_board_knob(int track, int knob, int detents, int shift,
         case 4: {
             int before = step_lane_zoom(t);
             int nv = clamp_i(before + detents, 0, step_zoom_count() - 1);
+            int rewrites = 0;
 
+            /* A generator writes one note per stored step: refining its
+             * rate would double its speed.  ZOOM stays a view here. */
+            nv = step_lane_zoom_target(t, nv, &rewrites);
+            if (nv < 0 || rewrites) nv = before;
             if (nv != before && pat) {
                 if (undo) undo(user, pat);
                 changed = step_lane_set(t, pat, STEP_PARAM_ZOOM, nv,
@@ -728,6 +733,7 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
     seq_scale_t sc;
     uint32_t rng = seed ? seed : 0x2545F491u;
     int steps = step_lane_steps(track);
+    int k = step_lane_view_k(track);        /* `first` is a view column */
     int lane, col, placed = 0;
 
     if (!pat || !u) return 0;
@@ -735,8 +741,8 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
     rng ^= 0x2545F491u;
     seq_scale_init(&sc, (int)u->root % 12, gen_board_scale_type((int)u->scale));
     for (lane = 0; lane < GEN_LANES; lane++) {
-        for (col = 0; col < STEP_PAGE_STEPS; col++) {
-            int step = first + col;
+        for (col = 0; col < STEP_PAGE_STEPS * k; col++) {
+            int step = first * k + col;
             step_lane_cell_t *c;
             uint32_t r;
 
@@ -771,11 +777,12 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
 int gen_board_step_mutable(int track, int first)
 {
     int steps = step_lane_steps(track);
+    int k = step_lane_view_k(track);        /* `first` is a view column */
     int lane, col, n = 0;
 
     for (lane = 0; lane < GEN_LANES; lane++) {
-        for (col = 0; col < STEP_PAGE_STEPS; col++) {
-            int step = first + col;
+        for (col = 0; col < STEP_PAGE_STEPS * k; col++) {
+            int step = first * k + col;
             const step_lane_cell_t *c;
 
             if (step >= steps) continue;
@@ -801,20 +808,23 @@ int gen_board_step_mutate(int track, proj_pattern_t *pat, int first,
     seq_scale_t sc;
     uint32_t rng = seed ? seed : 0x2545F491u;
     int steps = step_lane_steps(track);
+    int k = step_lane_view_k(track);        /* `first` is a view column */
+    int span = STEP_PAGE_STEPS * k;
     int total, n, i, changed = 0;
-    int16_t idx[GEN_LANES * STEP_PAGE_STEPS];
+    /* The pads' stored steps: 16 columns of ZOOM steps each. */
+    static int16_t idx[GEN_LANES * STEP_MAX_STEPS] GEN_SDRAM;
 
     if (!pat || !u) return 0;
     total = 0;
     for (int lane = 0; lane < GEN_LANES; lane++) {
-        for (int col = 0; col < STEP_PAGE_STEPS; col++) {
-            int step = first + col;
+        for (int col = 0; col < span; col++) {
+            int step = first * k + col;
             const step_lane_cell_t *c;
 
             if (step >= steps) continue;
             c = step_lane_cell(track, lane, step);
             if (c && c->on && c->lock == 0)
-                idx[total++] = (int16_t)(lane * STEP_PAGE_STEPS + col);
+                idx[total++] = (int16_t)(lane * span + col);
         }
     }
     if (total == 0) return 0;
@@ -840,9 +850,9 @@ int gen_board_step_mutate(int track, proj_pattern_t *pat, int first,
             idx[i] = idx[pick];
             idx[pick] = t;
         }
-        lane = idx[i] / STEP_PAGE_STEPS;
-        col = idx[i] % STEP_PAGE_STEPS;
-        step = first + col;
+        lane = idx[i] / span;
+        col = idx[i] % span;
+        step = first * k + col;
         c = step_lane_cell(track, lane, step);
         if (!c || !c->on || c->lock != 0) continue;
 
@@ -970,7 +980,9 @@ int gen_board_service(int track, uint32_t play_tick, int playing,
     proj_project_t *p = proj_get();
     gen_page_t *g = gen_board_page(track);
     int t = clamp_track(track);
-    int ticks = step_zoom_ticks(step_lane_zoom(t));
+    /* The generator clocks stored steps: the lane rate, not the view. */
+    int ticks = (int)seq_lane_zoom_ticks(pat ? (int)pat->lanes.zoom
+                                             : SEQ_LANE_ZOOM_16);
     int steps = step_lane_steps(t);
     int pidx = pat_index(t, pat);
     uint32_t total, rel;
@@ -993,7 +1005,7 @@ int gen_board_service(int track, uint32_t play_tick, int playing,
         r = 2;
     }
     if (r == 1 || r == 2) {
-        g->last_page = (int16_t)(rel / (uint32_t)(ticks * STEP_PAGE_STEPS));
+        g->last_page = (int16_t)(col / step_lane_view_k(t) / STEP_PAGE_STEPS);
         (void)undo;
         (void)user;
         sync_lane_zoom(t, pat);

@@ -1907,17 +1907,126 @@ int main(int argc, char **argv)
             int zoom0 = step_lane_zoom(0);
             int8_t scroll0 = k2st.step_pitch_scroll;
 
-            check(ui_step_knob(&uc, 4, 1, 0) == 1 &&
-                  step_lane_zoom(0) == zoom0 + 1,
-                  "D12: ZOOM is its own cell");
+            uint8_t rate0 = pat->lanes.zoom;
+            int cols0;
+
+            /* One detent out from 1/16 skips 1/8T (not whole sixteenths)
+             * and lands on 1/8: two steps per column. */
+            check(ui_step_knob(&uc, 4, -1, 0) == 1 &&
+                  step_lane_zoom(0) < zoom0 && step_lane_view_k(0) == 2 &&
+                  pat->lanes.zoom == rate0,
+                  "D12: ZOOM is its own cell (a view: the rate stays)");
             check(pat->length == len0,
                   "D12: ZOOM re-times the grid, STEPS owns the length");
+            cols0 = step_lane_cols(0);
             check(ui_step_knob(&uc, 9, 4, 0) == 1 &&
-                  pat->length == 20u * (uint32_t)step_zoom_ticks(
-                      step_lane_zoom(0)),
+                  pat->length == (uint32_t)(cols0 + 4) *
+                      (uint32_t)step_zoom_ticks(step_lane_zoom(0)),
                   "D12: the STEPS cell writes the pattern length");
             check(k2st.step_pitch_scroll == scroll0,
                   "D12: the lane board never flips a pitch scroll");
+        }
+
+        /* ZOOM is a view (step_lane.h): it never changes the playback rate.
+         * Zoomed out, a column blurs its steps; zoomed in past the rate, the
+         * storage refines and the notes keep their time. */
+        {
+            proj_pattern_t *zp = proj_pattern(&k2p, 0, 1);
+            step_lane_gesture_t g;
+            int z1bar = -1, z18 = -1, z116t = -1, z14 = -1;
+
+            for (int i = 0; i < step_zoom_count(); i++) {
+                if (step_zoom_ticks(i) == 384) z1bar = i;
+                if (step_zoom_ticks(i) == 48) z18 = i;
+                if (step_zoom_ticks(i) == 16) z116t = i;
+                if (step_zoom_ticks(i) == 96) z14 = i;
+            }
+            /* 16 sixteenths on lane 0, one bar at 1/16. */
+            zp->used = 1;
+            for (int i = 0; i < 16; i++)
+                tc_add_step(zp, (uint32_t)i * PROJ_STEP_TICKS, 60);
+            (void)proj_pattern_set_length(zp, 16u * PROJ_STEP_TICKS);
+            step_lane_invalidate();
+            step_lane_enter(0, zp);
+            check(step_lane_set(0, zp, STEP_PARAM_ZOOM, z1bar, 0) == 1 &&
+                  zp->lanes.zoom == SEQ_LANE_ZOOM_16 &&
+                  zp->length == 16u * PROJ_STEP_TICKS &&
+                  step_lane_steps(0) == 16,
+                  "ZOOM 1BAR: rate, length and steps are untouched");
+            check(step_lane_view_k(0) == 16 && step_lane_cols(0) == 1 &&
+                  step_lane_col_on(0, 0, 0) && !step_lane_col_on(0, 1, 0),
+                  "ZOOM 1BAR: one column holds the bar, lit by its notes");
+            check(step_lane_play_step(0, 15u * PROJ_STEP_TICKS) == 0,
+                  "ZOOM 1BAR: the playhead stays in the bar's column");
+            check(step_lane_zoom_target(0, z116t, NULL) != z116t,
+                  "a triplet ZOOM is skipped on a straight pattern with notes");
+            memset(&g, 0, sizeof g);
+            (void)step_lane_pad(&g, 0, zp, 0, 0, 1, 0u, 0, 0, NULL, NULL);
+            check(step_lane_pad(&g, 0, zp, 0, 0, 0, 10u, 0, 0, NULL, NULL) == 2 &&
+                  tc_steps_on(zp) == 0,
+                  "ZOOM 1BAR: a tap on a lit column clears its row");
+            memset(&g, 0, sizeof g);
+            (void)step_lane_pad(&g, 0, zp, 1, 0, 1, 20u, 0, 0, NULL, NULL);
+            check(step_lane_pad(&g, 0, zp, 1, 0, 0, 30u, 0, 0, NULL, NULL) == 1 &&
+                  tc_steps_on(zp) == 1 && step_lane_on(0, 1, 0),
+                  "ZOOM 1BAR: a tap on a dark column places on its first step");
+
+            /* Refine: notes a quarter apart at a 1/4 rate, zoom to 1/8. */
+            step_lane_invalidate();
+            zp = proj_pattern(&k2p, 0, 2);
+            zp->used = 1;
+            zp->lanes.zoom = SEQ_LANE_ZOOM_4;
+            (void)seq_lane_pattern_resize(&zp->lanes, 4);
+            zp->lanes.steps = 4;
+            (void)proj_pattern_set_length(zp, 4u * 96u);
+            {
+                seq_lane_step_t *c0 = seq_lane_cell(&zp->lanes, 0, 0);
+                seq_lane_step_t *c1 = seq_lane_cell(&zp->lanes, 0, 1);
+
+                seq_lane_defaults(c0);
+                c0->flags = SEQ_LANE_FLAG_ON;
+                c0->note = 60;
+                c0->length = 75;
+                seq_lane_defaults(c1);
+                c1->flags = SEQ_LANE_FLAG_ON;
+                c1->note = 62;
+                c1->length = 75;
+            }
+            step_lane_enter(0, zp);
+            check(step_lane_zoom(0) == z1bar && step_lane_view_k(0) == 4,
+                  "a 1/4-rate pattern keeps the 1BAR view (whole steps)");
+            check(step_lane_set(0, zp, STEP_PARAM_ZOOM, z14, 0) == 1 &&
+                  step_lane_view_k(0) == 1 && zp->lanes.zoom == SEQ_LANE_ZOOM_4,
+                  "ZOOM 1/4 on a 1/4 rate: one step per column");
+            check(step_lane_set(0, zp, STEP_PARAM_ZOOM, z18, 0) == 1 &&
+                  zp->lanes.zoom == SEQ_LANE_ZOOM_8 && zp->lanes.steps == 8 &&
+                  zp->length == 4u * 96u,
+                  "ZOOM finer than the rate refines it; the length stays");
+            check(step_lane_on(0, 0, 0) && !step_lane_on(0, 0, 1) &&
+                  step_lane_on(0, 0, 2) && !step_lane_on(0, 0, 3) &&
+                  seq_lane_cell_const(&zp->lanes, 0, 2)->note == 62 &&
+                  seq_lane_cell_const(&zp->lanes, 0, 2)->length == 150,
+                  "refine: notes keep their time and their length in ticks");
+            check(step_lane_set(0, zp, STEP_PARAM_ZOOM, z14, 0) == 1 &&
+                  zp->lanes.zoom == SEQ_LANE_ZOOM_8 &&
+                  step_lane_view_k(0) == 2 && step_lane_cols(0) == 4,
+                  "zooming back out is a view again (never coarsens)");
+            step_lane_invalidate();
+            step_lane_enter(0, zp);
+            check(step_lane_zoom(0) == z14 && zp->lanes.zoom == SEQ_LANE_ZOOM_8,
+                  "re-entering keeps the ZOOM and the rate");
+
+            /* An empty pattern takes a triplet ZOOM as its rate. */
+            step_lane_invalidate();
+            zp = proj_pattern(&k2p, 0, 3);
+            zp->used = 1;
+            (void)proj_pattern_set_length(zp, 16u * PROJ_STEP_TICKS);
+            step_lane_enter(0, zp);
+            check(step_lane_set(0, zp, STEP_PARAM_ZOOM, z116t, 0) == 1 &&
+                  zp->lanes.zoom == SEQ_LANE_ZOOM_16T &&
+                  step_lane_steps(0) == 24 && zp->length == 384u,
+                  "an empty pattern takes a triplet ZOOM as its rate");
+            step_lane_invalidate();
         }
 
         /* AUTOM mode: unmapped slots are 0/do nothing; mapped slots work. */

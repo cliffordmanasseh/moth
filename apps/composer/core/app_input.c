@@ -357,14 +357,14 @@ UI_SIZE static void u1_choice_apply(uint8_t kind, int tr, int val)
 UI_SIZE static void u1_step_cursor(int col_dir, int lane_dir)
 {
     int lane = 0, step = 0;
-    int maxs = step_lane_steps(g_track) - 1;
+    int maxs = step_lane_cols(g_track) - 1;     /* view columns (ZOOM) */
     int page_first = g_u1.step_first;
     int page_last = page_first + STEP_PAGE_STEPS - 1;
 
     if (page_first > maxs) page_first = maxs;
     if (page_last > maxs) page_last = maxs;
     if (page_last < page_first) page_last = page_first;
-    if (!step_lane_selected(g_track, &lane, &step)) {
+    if (!step_lane_selected_col(g_track, &lane, &step)) {
         lane = 0;
         step = page_first;
     } else {
@@ -377,10 +377,11 @@ UI_SIZE static void u1_step_cursor(int col_dir, int lane_dir)
             lane = (lane + lane_dir + STEP_LANES) % STEP_LANES;
         }
     }
-    (void)step_lane_select(g_track, lane, step);
+    (void)step_lane_select_col(g_track, lane, step);
     step_lane_publish(&g_u1, g_track, -1);
-    ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d", lane + 1,
-                step + 1);
+    if (step_lane_selected(g_track, &lane, &step))
+        ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d", lane + 1,
+                    step + 1);
     g_ui_sent_sig = 0;
 }
 
@@ -1310,18 +1311,18 @@ UI_SIZE void pad_event(const hal_event *ev)
                                      step_roll_row_note(g_track, row),
                                      is_sample);
                     ui_snprintf(det, sizeof det, "%s S%02d",
-                                rc == 1 ? "ADDED" : "REMOVED", abs_step + 1);
+                                rc == 1 ? "ADDED" : "REMOVED", abs_step * step_lane_view_k(g_track) + 1);
                     u3_toast(nn, det);
                 }
                 if (vl >= 0)
                     ui_snprintf(g_status, sizeof g_status, "%s V%d S%02d",
-                                rc == 1 ? "STEP" : "REST", vl + 1, abs_step + 1);
+                                rc == 1 ? "STEP" : "REST", vl + 1, abs_step * step_lane_view_k(g_track) + 1);
                 else
                     ui_snprintf(g_status, sizeof g_status, "%s S%02d",
-                                rc == 1 ? "STEP" : "REST", abs_step + 1);
+                                rc == 1 ? "STEP" : "REST", abs_step * step_lane_view_k(g_track) + 1);
             } else if (rc == 3) {
                 ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
-                            (vl >= 0 ? vl : row) + 1, abs_step + 1);
+                            (vl >= 0 ? vl : row) + 1, abs_step * step_lane_view_k(g_track) + 1);
             }
         }
         step_lane_publish(&g_u1, g_track, -1);
@@ -1492,7 +1493,7 @@ UI_SIZE void u1_step_window_sync(void)
     g_u1.step_paged = (uint8_t)paged;
     if (!paged) return;
     g_u1.step_first = (int16_t)(g_u1.page * STEP_PAGE_STEPS);
-    if (step_lane_selected(g_track, &lane, &step) &&
+    if (step_lane_selected_col(g_track, &lane, &step) &&
         (step < g_u1.step_first ||
          step >= g_u1.step_first + STEP_PAGE_STEPS))
         step_lane_clear_selection(g_track);
@@ -1546,7 +1547,7 @@ UI_SIZE static void u1_page_move(int dir)
         g_u1.page = first / STEP_PAGE_STEPS;
         /* A selection that scrolled off the pads would leave the knobs
          * editing an invisible step: drop it. */
-        if (step_lane_selected(g_track, &lane, &step) &&
+        if (step_lane_selected_col(g_track, &lane, &step) &&
             (step < first || step >= first + STEP_PAGE_STEPS))
             step_lane_clear_selection(g_track);
         step_lane_publish(&g_u1, g_track, -1);
@@ -1564,7 +1565,7 @@ UI_SIZE static void u1_page_move(int dir)
             u1_step_window_sync();
             /* A selection that is not on the new pads would leave the knobs
              * editing an invisible step: drop it. */
-            if (step_lane_selected(g_track, &lane, &step) &&
+            if (step_lane_selected_col(g_track, &lane, &step) &&
                 (step < g_u1.step_first ||
                  step >= g_u1.step_first + STEP_PAGE_STEPS))
                 step_lane_clear_selection(g_track);
