@@ -870,11 +870,36 @@ static void test_piano(void)
         CHECK(led[7][0][0] == (uint8_t)((lc[0] * 3 + 2) / 4) &&
               led[7][0][1] == (uint8_t)((lc[1] * 3 + 2) / 4),
               "the pad shows lane 3's colour");
+        /* A menu change drops the Shift+VIEW choice: every track follows. */
         step_lane_set_view_default(STEP_VIEW_LANES);
-        (void)step_lane_toggle_view(0, 0);
+        CHECK(step_lane_view(0, 0) == STEP_VIEW_LANES &&
+              step_lane_view(1, 1) == STEP_VIEW_LANES,
+              "SETTINGS STEP VIEW resets every track's view");
         step_lane_publish(&st, 0, -1);
         CHECK(st.step_view == STEP_VIEW_LANES && st.step_pad[2][0] == 3,
               "LANES publishes the same note on its lane row");
+        CHECK(step_lane_toggle_view(0, 0) == STEP_VIEW_PIANO &&
+              step_lane_view(2, 0) == STEP_VIEW_LANES,
+              "after a reset Shift+VIEW still switches one track");
+        (void)step_lane_toggle_view(0, 0);
+
+        /* Opening PIANO brings the page's notes onto the rows: a generator
+         * writes around its ROOT, far from where the roll was left. */
+        reset();
+        place(1, 0, 36);
+        place(2, 3, 40);
+        step_roll_scroll(0, 100);
+        step_lane_set_view_default(STEP_VIEW_LANES);
+        step_lane_publish(&st, 0, -1);
+        step_lane_set_view_default(STEP_VIEW_PIANO);
+        step_lane_publish(&st, 0, -1);
+        CHECK(st.step_view == STEP_VIEW_PIANO &&
+              step_roll_row_note(0, 7) == 36 && st.step_pad[7][0] == 2,
+              "opening PIANO puts the page's lowest note on the bottom row");
+        step_roll_scroll(0, 1);
+        step_lane_publish(&st, 0, -1);
+        CHECK(step_roll_row_note(0, 7) == 38,
+              "once open the roll stays where it is scrolled");
     }
     gp->scale_type = (uint8_t)seq_scale_type_find("chromatic");
 }

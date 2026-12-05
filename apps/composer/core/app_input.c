@@ -105,6 +105,23 @@ UI_SIZE static int u4_lookup_ops(const u4_mode_entry_t *tab, size_t n, int id,
     return 0;
 }
 
+/* FILTER keeps SOUND's playable keyboard on pad rows 2..7 (same notes,
+ * same lights); rows 0..1, SOUND's preset slots, stay dark and inert. */
+UI_SIZE static void u4_filter_pad(ui_ctx_t *c, int row, int col, int vel,
+                                  bool down)
+{
+    if (row < 2) ui_filter_pad(c, row, col, vel, down);
+    else if (ui_sound_pad) ui_sound_pad(c, row, col, vel, down);
+}
+
+UI_SIZE static void u4_filter_leds(ui_ctx_t *c, uint8_t led[8][16])
+{
+    if (!led) return;
+    if (ui_sound_leds) ui_sound_leds(c, led);
+    else memset(led, 0, 8u * 16u);
+    memset(led, 0, 2u * 16u);
+}
+
 UI_SIZE int u4_mode_ops(int mode, u4_overlay_t ov, u4_mode_ops_t *out)
 {
     static const u4_mode_entry_t ov_tab[] = {
@@ -119,7 +136,9 @@ UI_SIZE int u4_mode_ops(int mode, u4_overlay_t ov, u4_mode_ops_t *out)
         U4_OP_ENT(UI_MODE_SESSION, ui_session),
         U4_OP_ENT(UI_MODE_SONG, ui_session),
         U4_OP_ENT(UI_MODE_SOUND, ui_sound),
-        U4_OP_ENT(UI_MODE_FILTER, ui_filter),
+        { UI_MODE_FILTER, { ui_filter_enter, u4_filter_pad,
+                            ui_filter_button, ui_filter_encoder,
+                            ui_filter_draw, u4_filter_leds } },
         /* The five settings pages (col 18 R1..R5). */
         U4_OP_ENT(UI_MODE_MIDI, ui_midi),
         U4_OP_ENT(UI_MODE_SYNC, ui_sync),
@@ -474,11 +493,11 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             return;
         }
         if (detents != 0) {
-            int fine = (s_enc_down || s_enc_fine_latch) ? 1 : 0;
-            int steps = fine ? detents : (detents * (g_shift ? 4 : 1));
+            int is_fine = (s_enc_down || s_enc_fine_latch) ? 1 : 0;
+            int steps = is_fine ? detents : (detents * (g_shift ? 4 : 1));
             if (s_enc_down) s_enc_turned = 1;
             g_u1_knob_caught[s][k] = 1;
-            g_ui_ctx.fine = fine;
+            g_ui_ctx.fine = is_fine;
             u1_apply_knob_turn(k, s, steps, 1, 0, 0.0f);
             g_ui_ctx.fine = 0;
             /* The clicky encoder shows the same overlay a printed knob
@@ -1563,6 +1582,26 @@ UI_SIZE static void u1_page_move(int dir)
 
 /* ---------------------------------------------------- right-hand buttons --- */
 
+/* PIANO view on STEP (any source): scroll the pitch rows by `rows` scale
+ * notes, refresh the pads and name the range.  0 = not in the PIANO view. */
+UI_SIZE int u1_piano_scroll(int rows)
+{
+    char range[12];
+
+    if (u4_active_overlay() != U4_OV_NONE || g_u1.mode != UI_MODE_STEP ||
+        gen_board_carousel_open() ||
+        step_lane_view(g_track, composer_is_drum_track(track_type()))
+            != STEP_VIEW_PIANO)
+        return 0;
+    step_roll_scroll(g_track, rows);
+    step_lane_publish(&g_u1, g_track, -1);
+    led_frame_invalidate();
+    step_roll_range(g_track, range, sizeof range);
+    u3_toast("PIANO", range);
+    g_ui_sent_sig = 0;
+    return 1;
+}
+
 /* CLEAR (the View button): one page action, always undoable where the page
  * has an edit stack.  STEP/GEN drop the active pattern's notes and lane grid
  * (GEN user locks included); AUTOM clears the selected lane; CLIPS, PATTERNS
@@ -1852,16 +1891,18 @@ UI_SIZE void button_event(const hal_event *ev)
         }
         return;
     }
-    if (down && ev->id == BTN_MASTER_FX && g_shift &&
-        g_u1.mode == UI_MODE_STEP && u4_active_overlay() == U4_OV_NONE &&
-        !gen_board_carousel_open() && !gen_board_active(g_track)) {
-        /* Shift+VIEW on STEP: LANES <-> PIANO for this track. */
-        int v = step_lane_toggle_view(g_track,
-                                      composer_is_drum_track(track_type()));
+    if (ev->id == BTN_MASTER_FX && g_shift) {
+        /* Shift+VIEW is never CLEAR (plain VIEW is): it switches the current
+         * track's STEP pads between LANES and PIANO, on every page and with
+         * any STEP source, generators included. */
+        int v;
 
+        if (!down) return;
         g_shift_used = 1;
+        v = step_lane_toggle_view(g_track,
+                                  composer_is_drum_track(track_type()));
         memset(&g_u2_step_gesture, 0, sizeof g_u2_step_gesture);
-        step_lane_publish(&g_u1, g_track, -1);
+        if (g_u1.mode == UI_MODE_STEP) step_lane_publish(&g_u1, g_track, -1);
         led_frame_invalidate();
         u3_toast("STEP VIEW", v == STEP_VIEW_PIANO ? "PIANO" : "LANES");
         g_ui_sent_sig = 0;
@@ -1935,21 +1976,10 @@ UI_SIZE void button_event(const hal_event *ev)
                                     down != 0);
             return;
         }
-        /* PIANO view: Shift+A / Shift+B scroll the pitch rows up / down
-         * by six scale notes (two rows stay in view). */
-        if (down && g_shift && ov == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
-            !gen_board_carousel_open() && !gen_board_active(g_track) &&
-            step_lane_view(g_track, composer_is_drum_track(track_type()))
-                == STEP_VIEW_PIANO) {
-            char range[12];
-
+        /* PIANO view: Shift+A / Shift+B scroll the pitch rows up / down by
+         * one scale note; holding them keeps scrolling (main.c repeat). */
+        if (down && g_shift && u1_piano_scroll(ev->id == 8 ? 1 : -1)) {
             g_shift_used = 1;
-            step_roll_scroll(g_track, ev->id == 8 ? 6 : -6);
-            step_lane_publish(&g_u1, g_track, -1);
-            led_frame_invalidate();
-            step_roll_range(g_track, range, sizeof range);
-            u3_toast("PIANO", range);
-            g_ui_sent_sig = 0;
             return;
         }
         /* A/B always move the highlight.  Where the page is a carousel

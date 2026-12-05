@@ -287,6 +287,24 @@ void ui_filter_draw(ui_ctx_t *c) { (void)c; }
 void ui_filter_leds(ui_ctx_t *c, uint8_t led[8][16]) { (void)c; (void)led; }
 
 midi_io_settings_t *midi_io_settings(void) { return NULL; }
+/* SOUND's keyboard, as FILTER borrows it: count the notes it is asked for. */
+static int s_snd_pad_n, s_snd_pad_row;
+void ui_sound_pad(ui_ctx_t *c, int r, int col, int v, bool d)
+{
+    (void)c; (void)col; (void)v;
+    if (d) { s_snd_pad_n++; s_snd_pad_row = r; }
+}
+void ui_sound_leds(ui_ctx_t *c, uint8_t led[8][16])
+{
+    (void)c;
+    memset(led, 0x11, 8u * 16u);
+}
+int ui_sound_cell_is_choice(const ui_ctx_t *c, int cell)
+{
+    (void)c; (void)cell; return 0;
+}
+int ui_fxpage_level(void) { return 0; }
+int ui_fxpage_active_board(void) { return 0; }
 int ui_sound_encoder_takeover_cell(const ui_ctx_t *c, int cell)
 {
     (void)c; (void)cell; return 0;
@@ -977,8 +995,74 @@ static void test_carousel_gen_ensures_clip(void)
     s_car_open = 0;
 }
 
+
+/* Shift+VIEW is never CLEAR: on STEP it switches LANES/PIANO, generators
+ * included, and on the other pages it never deletes anything (owner,
+ * 2026-12-05). */
+static void test_shift_view_never_clears(void)
+{
+    proj_pattern_t *p;
+    int v0;
+
+    reset();
+    p = pat();
+    proj_pattern_set_length(p, 16u * PROJ_STEP_TICKS);
+    add_step(p, 0u, 60);
+    g_u1.mode = UI_MODE_STEP;
+    s_gen_active = 1;
+    v0 = step_lane_view(0, 0);
+    press(BTN_SHIFT, 1);
+    tap(BTN_MASTER_FX);
+    press(BTN_SHIFT, 0);
+    CHECK(note_at(0u) == 60, "Shift+VIEW on a generator keeps the notes");
+    CHECK(step_lane_view(0, 0) != v0 && strcmp(s_toast_head, "STEP VIEW") == 0,
+          "Shift+VIEW on a generator switches LANES/PIANO");
+    s_gen_active = 0;
+    press(BTN_SHIFT, 1);
+    tap(BTN_MASTER_FX);
+    press(BTN_SHIFT, 0);
+    CHECK(note_at(0u) == 60 && step_lane_view(0, 0) == v0,
+          "Shift+VIEW on STEP switches back without clearing");
+
+    p->lane[2].used = 1;
+    p->lane[2].count = 2;
+    g_u1.mode = UI_MODE_AUTOM;
+    g_u1.autom_lane = 2;
+    press(BTN_SHIFT, 1);
+    tap(BTN_MASTER_FX);
+    press(BTN_SHIFT, 0);
+    CHECK(pat()->lane[2].count == 2 && strcmp(s_toast_head, "CLEARED") != 0,
+          "Shift+VIEW on AUTOM does not clear the lane");
+    (void)step_lane_toggle_view(0, 0);     /* back to the start view */
+    tap(BTN_MASTER_FX);
+    CHECK(pat()->lane[2].count == 0, "plain VIEW still CLEARs");
+}
+
+/* FILTER keeps SOUND's playable keyboard on pad rows 2..7. */
+static void test_filter_keyboard(void)
+{
+    u4_mode_ops_t ops;
+    uint8_t led[8][16];
+
+    reset();
+    g_u1.mode = UI_MODE_FILTER;
+    s_snd_pad_n = 0;
+    pad(5, 3);
+    CHECK(s_snd_pad_n == 1 && s_snd_pad_row == 5,
+          "a FILTER pad on rows 2..7 plays SOUND's keyboard");
+    pad(0, 3);
+    CHECK(s_snd_pad_n == 1, "FILTER rows 0..1 (SOUND's slots) are inert");
+    CHECK(u4_mode_ops(UI_MODE_FILTER, U4_OV_NONE, &ops) && ops.leds,
+          "FILTER has LEDs");
+    ops.leds(&g_ui_ctx, led);
+    CHECK(led[0][0] == 0 && led[1][15] == 0 && led[2][0] == 0x11 &&
+          led[7][15] == 0x11, "FILTER lights the keyboard rows only");
+}
+
 int main(void)
 {
+    test_shift_view_never_clears();
+    test_filter_keyboard();
     test_undo_redo_order();
     test_clear_step_and_undo();
     test_clear_autom_and_inert();

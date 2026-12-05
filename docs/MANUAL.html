@@ -199,7 +199,7 @@
 <tr>
 <td><strong>View</strong> / Master FX</td>
 <td><strong>CLEAR</strong></td>
-<td>on STEP: switch between the <strong>LANES</strong> and <strong>PIANO</strong> views</td>
+<td>switch the STEP pads between the <strong>LANES</strong> and <strong>PIANO</strong> views (never clears)</td>
 </tr>
 <tr>
 <td><strong>Shift</strong></td>
@@ -544,10 +544,10 @@ K11  K12  K13  K14  K15
 <h3 id="731-the-piano-view">7.3.1 The PIANO view</h3>
 <p><strong>Shift + VIEW</strong> switches the pad grid between the lane grid and a <strong>piano roll</strong>.</p>
 <p><img alt="The PIANO view: rows are notes, the dim row is the root (C)" src="manual/img/step_piano_empty.png" />
- The default for every track is set under SETTINGS &gt; DISPLAY &gt; <strong>STEP VIEW</strong> (<a href="#194-display-row-5">section 19.4</a>); Shift + VIEW changes it for the current track only.</p>
-<p>In the PIANO view the <strong>8 rows are 8 notes of the project scale</strong>, highest at the top; the 16 columns are still the steps of the page. Rows holding the scale's root note are lit dimly so you can find your place. The screen header shows <code>PIANO</code> and the note range (for example <code>PIANO A3-E4</code>: a new project's scale is chromatic, so the rows are semitones; set a scale on the SYSTEM page and the rows follow it). <strong>Shift + A</strong> and <strong>Shift + B</strong> scroll the roll up and down by six rows, anywhere from C1 to C6. A grey tick above a mini-bar column means that step has notes above or below the rows you can see.</p>
+ It works with every STEP source, generators included, and from any page. The default for every track is set under SETTINGS &gt; DISPLAY &gt; <strong>STEP VIEW</strong> (<a href="#194-display-row-5">section 19.4</a>); Shift + VIEW changes it for the current track only, and changing STEP VIEW sets every track again.</p>
+<p>In the PIANO view the <strong>8 rows are 8 notes of the project scale</strong>, highest at the top; the 16 columns are still the steps of the page. Rows holding the scale's root note are lit dimly so you can find your place. The screen header shows <code>PIANO</code> and the note range (for example <code>PIANO A3-E4</code>: a new project's scale is chromatic, so the rows are semitones; set a scale on the SYSTEM page and the rows follow it). <strong>Shift + A</strong> and <strong>Shift + B</strong> scroll the roll up and down by one row (one scale note); hold them to keep scrolling, anywhere from C1 to C6. When you open the PIANO view, or the notes on the page change (a generator refills it, you move to another page) and none of them is on the rows, the roll moves so the lowest note is on the bottom row. A grey tick above a mini-bar column means that step has notes above or below the rows you can see.</p>
 <p><img alt="Chords placed in the PIANO view; each lane keeps its colour" src="manual/img/step_piano.png" /></p>
-<p><img alt="Shift + A: the roll scrolled up six rows; the toast shows the new range" src="manual/img/step_piano_scroll.png" /></p>
+<p><img alt="Shift + A: the roll scrolled up one row; the toast shows the new range" src="manual/img/step_piano_scroll.png" /></p>
 <p>The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold or Shift + tap to select). Each tap names the note it placed or removed in a toast (for example <strong>C#4 / ADDED S01</strong>), and the brush's NOTE dial follows the last note you placed.</p>
 <p><img alt="A tap in the PIANO view: the toast names the note and step" src="manual/img/step_piano_add.png" /></p>
 <p>Under the hood a note still goes into one of the 8 lanes: the firmware picks a free lane at that step, preferring the lane whose previous note is closest in pitch, so melody lines stay in one lane (and one colour). When all 8 lanes are used at a step the screen shows <strong>STEP FULL / 8 LANES USED</strong>. Switching back to LANES shows exactly the same steps.</p>
@@ -613,11 +613,11 @@ K11  K12  K13  K14  K15
 </tr>
 <tr>
 <td><strong>Shift + VIEW</strong></td>
-<td>switches the pad grid between the <strong>LANES</strong> and <strong>PIANO</strong> views (<a href="#731-the-piano-view">section 7.3.1</a>)</td>
+<td>switches the pad grid between the <strong>LANES</strong> and <strong>PIANO</strong> views, generators included (<a href="#731-the-piano-view">section 7.3.1</a>); it never clears</td>
 </tr>
 <tr>
 <td><strong>Shift + A / Shift + B</strong></td>
-<td>in the PIANO view, scrolls the roll up / down by six rows</td>
+<td>in the PIANO view, scrolls the roll up / down by one row; hold to keep scrolling</td>
 </tr>
 </tbody>
 </table>
@@ -1152,6 +1152,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <h2 id="11-filter">11. FILTER</h2>
 <p>Tap the <strong>FILTER</strong> page pad (column 20, row 3). Every track has the same filter: a drive stage, a state-variable filter (SVF) and a comb filter.</p>
 <p><img alt="FILTER" src="manual/img/filter.png" /></p>
+<p>The pads stay a <strong>keyboard</strong> while you are on FILTER: rows 3 to 8 play the same notes as on SOUND (<a href="#92-playing-the-track-from-the-pads">section 9.2</a>), so you can hear the filter as you turn it. Rows 1 and 2 (SOUND's preset slots) do nothing here.</p>
 <table>
 <thead>
 <tr>
@@ -1952,7 +1953,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <p><img alt="Recording" src="manual/img/rec_recording.png" /></p>
 <ol>
 <li>Play. What is recorded:</li>
-<li><strong>Notes</strong> you play on the SOUND page pads, or from a <strong>MIDI keyboard</strong>, are written into the selected track's pattern. They are quantised by <strong>REC QUANT</strong> (OFF, 1/32, 1/16, 1/16T, 1/8).</li>
+<li><strong>Notes</strong> you play on the SOUND or FILTER page pads, or from a <strong>MIDI keyboard</strong>, are written into the selected track's pattern. They are quantised by <strong>REC QUANT</strong> (OFF, 1/32, 1/16, 1/16T, 1/8).</li>
 <li><strong>Knob moves</strong> are written as <strong>automation</strong> into the parameter's lane (<a href="#136-recording-automation-live">section 13.6</a>).</li>
 <li>Press <strong>PLAY</strong> to stop. Everything you recorded is <strong>one undo step</strong> (FILL).</li>
 </ol>
@@ -2057,7 +2058,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 </tr>
 <tr>
 <td>K3 <strong>STEP VIEW</strong></td>
-<td>the view STEP opens in: <strong>LANES</strong> (the lane grid) or <strong>PIANO</strong> (the piano roll). Shift + VIEW on STEP still switches one track.</td>
+<td>the view STEP opens in: <strong>LANES</strong> (the lane grid) or <strong>PIANO</strong> (the piano roll). Changing it sets every track; Shift + VIEW then switches one track.</td>
 </tr>
 </tbody>
 </table>
@@ -2670,7 +2671,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 </tr>
 <tr>
 <td>FILTER</td>
-<td>not used</td>
+<td>the same keyboard as SOUND (rows 3 to 8); rows 1 and 2 are not used</td>
 </tr>
 <tr>
 <td>MOD</td>

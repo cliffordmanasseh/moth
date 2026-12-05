@@ -1037,15 +1037,33 @@ static int clamp_track(int track)
     return (track < 0 || track >= PROJ_TRACKS) ? 0 : track;
 }
 
+/* The default view as last seen: a change (SETTINGS > STEP VIEW) drops
+ * every per-track Shift+VIEW choice, so the menu sets all tracks. */
+static uint8_t s_view_default_seen = VIEW_FOLLOW;
+
+static int view_default(void)
+{
+    int d = s_view_default_fn
+          ? (s_view_default_fn() == STEP_VIEW_PIANO ? STEP_VIEW_PIANO
+                                                    : STEP_VIEW_LANES)
+          : (int)s_view_default;
+
+    if ((uint8_t)d != s_view_default_seen) {
+        if (s_view_default_seen != VIEW_FOLLOW)
+            memset(s_view, VIEW_FOLLOW, sizeof s_view);
+        s_view_default_seen = (uint8_t)d;
+    }
+    return d;
+}
+
 int step_lane_view(int track, int is_drum)
 {
+    int d = view_default();
+
     track = clamp_track(track);
     if (s_view[track] != VIEW_FOLLOW) return (int)s_view[track];
     if (is_drum) return STEP_VIEW_LANES;
-    if (s_view_default_fn)
-        return s_view_default_fn() == STEP_VIEW_PIANO ? STEP_VIEW_PIANO
-                                                      : STEP_VIEW_LANES;
-    return (int)s_view_default;
+    return d;
 }
 
 int step_lane_toggle_view(int track, int is_drum)
@@ -1135,6 +1153,52 @@ void step_roll_scroll(int track, int rows)
     track = clamp_track(track);
     s_roll_base[track] = (int16_t)deg_note(&sc, roll_base(track, &sc) + rows);
     (void)roll_base(track, &sc);
+}
+
+/* PIANO follows the page's notes: on opening the view, when they are not
+ * all on the eight rows, and later whenever they change (a generator
+ * refill, a new page) and none of them is on the rows, the lowest one goes
+ * to the bottom row.  A generator writes around its own ROOT, far from the
+ * brush note.  Scrolling away from unchanged notes is left alone. */
+static uint32_t s_roll_sig[PROJ_TRACKS];
+
+static void roll_follow(int track, int first, int opened)
+{
+    step_lane_track_t *t = step_lane_track(track);
+    int lo = 128, hi = -1, vis_lo, vis_hi, deg, col, lane, shown = 0;
+    uint32_t sig = 2166136261u;
+    seq_scale_t sc;
+    int tr = clamp_track(track);
+
+    vis_lo = step_roll_row_note(track, STEP_LANES - 1);
+    vis_hi = step_roll_row_note(track, 0);
+    for (col = 0; col < STEP_PAGE_STEPS; col++) {
+        int step = first + col;
+
+        if (step < 0 || step >= STEP_MAX_STEPS) continue;
+        for (lane = 0; lane < STEP_LANES; lane++) {
+            int n;
+
+            if (!t->cell[lane][step].on) continue;
+            n = t->cell[lane][step].v[STEP_PARAM_NOTE];
+            sig = (sig ^ (uint32_t)(step * 128 + n)) * 16777619u;
+            if (n < lo) lo = n;
+            if (n > hi) hi = n;
+            if (vis_lo >= 0 && vis_hi >= 0 && n >= vis_lo && n <= vis_hi)
+                shown = 1;
+        }
+    }
+    if (!opened && sig == s_roll_sig[tr]) return;
+    s_roll_sig[tr] = sig;
+    if (hi < 0) return;
+    if (opened ? (vis_lo >= 0 && vis_hi >= 0 && lo >= vis_lo && hi <= vis_hi)
+               : shown)
+        return;
+    roll_scale(&sc);
+    deg = note_deg(&sc, lo);
+    if (deg_note(&sc, deg) > lo) deg--;    /* off-scale: the row below it */
+    s_roll_base[tr] = (int16_t)deg_note(&sc, deg);
+    (void)roll_base(tr, &sc);
 }
 
 int step_roll_lane_of(int track, int step, int note)
@@ -1457,6 +1521,9 @@ void step_lane_publish(composer_ui_state_t *st, int track, int play_tick)
                                    st->track_type == (uint8_t)ENGINE_ID_DRUMS2)
                     == STEP_VIEW_PIANO;
 
+        if (piano)
+            roll_follow(track, first,
+                        s_view_shown[clamp_track(track)] != STEP_VIEW_PIANO);
         st->step_view = (uint8_t)(piano ? STEP_VIEW_PIANO : STEP_VIEW_LANES);
         s_view_shown[clamp_track(track)] = st->step_view;
         memset(st->step_pad, 0, sizeof st->step_pad);

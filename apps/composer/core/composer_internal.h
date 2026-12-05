@@ -407,6 +407,8 @@ extern frame_screen_t u1_frame_screen(void);
 /* STEP lanes/PIANO with no generator: NEXT/PREV scroll the pads by a step. */
 extern int u1_step_scrolls(void);
 extern void u1_step_window_sync(void);
+/* STEP PIANO view: scroll the rows by `rows` scale notes; 0 = not PIANO. */
+extern int u1_piano_scroll(int rows);
 extern void u1_page_key_repeat(uint32_t now);
 
 /* app_screen.c */
