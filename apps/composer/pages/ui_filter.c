@@ -177,7 +177,8 @@ void ui_filter_pad(ui_ctx_t *c, int row, int col, int vel, bool down)
     (void)col;
     (void)vel;
     (void)down;
-    /* The board is knob-only; the pads keep selecting tracks and playing. */
+    /* The board is knob-only.  The frame plays SOUND's keyboard on pad rows
+     * 2..7 (app_input.c u4_filter_pad); rows 0..1 reach this and do nothing. */
 }
 
 void ui_filter_button(ui_ctx_t *c, int btn, bool down)

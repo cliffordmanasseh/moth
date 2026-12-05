@@ -1037,15 +1037,33 @@ static int clamp_track(int track)
     return (track < 0 || track >= PROJ_TRACKS) ? 0 : track;
 }
 
+/* The default view as last seen: a change (SETTINGS > STEP VIEW) drops
+ * every per-track Shift+VIEW choice, so the menu sets all tracks. */
+static uint8_t s_view_default_seen = VIEW_FOLLOW;
+
+static int view_default(void)
+{
+    int d = s_view_default_fn
+          ? (s_view_default_fn() == STEP_VIEW_PIANO ? STEP_VIEW_PIANO
+                                                    : STEP_VIEW_LANES)
+          : (int)s_view_default;
+
+    if ((uint8_t)d != s_view_default_seen) {
+        if (s_view_default_seen != VIEW_FOLLOW)
+            memset(s_view, VIEW_FOLLOW, sizeof s_view);
+        s_view_default_seen = (uint8_t)d;
+    }
+    return d;
+}
+
 int step_lane_view(int track, int is_drum)
 {
+    int d = view_default();
+
     track = clamp_track(track);
     if (s_view[track] != VIEW_FOLLOW) return (int)s_view[track];
     if (is_drum) return STEP_VIEW_LANES;
-    if (s_view_default_fn)
-        return s_view_default_fn() == STEP_VIEW_PIANO ? STEP_VIEW_PIANO
-                                                      : STEP_VIEW_LANES;
-    return (int)s_view_default;
+    return d;
 }
 
 int step_lane_toggle_view(int track, int is_drum)

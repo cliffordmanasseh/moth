@@ -116,7 +116,7 @@ A and B sit at the left of the screen. PREV, PLAY and NEXT are under it, and the
 | **Patterns** / Audio / MIDI | **RANDOMIZE** the page | **MUTATE** the page |
 | **Save** / Reset | **SAVE** the project | open the **PROJECTS** page |
 | **Copy** / Paste | **COPY** | **PASTE** |
-| **View** / Master FX | **CLEAR** | on STEP: switch between the **LANES** and **PIANO** views |
+| **View** / Master FX | **CLEAR** | switch the STEP pads between the **LANES** and **PIANO** views (never clears) |
 | **Shift** | hold it while you press something else | |
 
 COPY and PASTE work on SOUND (a whole sound), SESSION (clips and patterns) and AUTOM (a lane). RANDOMIZE and MUTATE are explained in [section 21](#21-undo-redo-copy-paste-clear-randomize).
@@ -343,13 +343,13 @@ The playhead column lights while the transport runs.
 **Shift + VIEW** switches the pad grid between the lane grid and a **piano roll**.
 
 ![The PIANO view: rows are notes, the dim row is the root (C)](manual/img/step_piano_empty.png)
- The default for every track is set under SETTINGS > DISPLAY > **STEP VIEW** ([section 19.4](#194-display-row-5)); Shift + VIEW changes it for the current track only.
+ It works with every STEP source, generators included, and from any page. The default for every track is set under SETTINGS > DISPLAY > **STEP VIEW** ([section 19.4](#194-display-row-5)); Shift + VIEW changes it for the current track only, and changing STEP VIEW sets every track again.
 
-In the PIANO view the **8 rows are 8 notes of the project scale**, highest at the top; the 16 columns are still the steps of the page. Rows holding the scale's root note are lit dimly so you can find your place. The screen header shows `PIANO` and the note range (for example `PIANO A3-E4`: a new project's scale is chromatic, so the rows are semitones; set a scale on the SYSTEM page and the rows follow it). **Shift + A** and **Shift + B** scroll the roll up and down by six rows, anywhere from C1 to C6. A grey tick above a mini-bar column means that step has notes above or below the rows you can see.
+In the PIANO view the **8 rows are 8 notes of the project scale**, highest at the top; the 16 columns are still the steps of the page. Rows holding the scale's root note are lit dimly so you can find your place. The screen header shows `PIANO` and the note range (for example `PIANO A3-E4`: a new project's scale is chromatic, so the rows are semitones; set a scale on the SYSTEM page and the rows follow it). **Shift + A** and **Shift + B** scroll the roll up and down by one row (one scale note); hold them to keep scrolling, anywhere from C1 to C6. A grey tick above a mini-bar column means that step has notes above or below the rows you can see.
 
 ![Chords placed in the PIANO view; each lane keeps its colour](manual/img/step_piano.png)
 
-![Shift + A: the roll scrolled up six rows; the toast shows the new range](manual/img/step_piano_scroll.png)
+![Shift + A: the roll scrolled up one row; the toast shows the new range](manual/img/step_piano_scroll.png)
 
 The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold or Shift + tap to select). Each tap names the note it placed or removed in a toast (for example **C#4 / ADDED S01**), and the brush's NOTE dial follows the last note you placed.
 
@@ -414,8 +414,8 @@ With a generator engaged the board still pages 16 steps at a time.
 | **Shift + PATTERNS** | **MUTATE**: changes about a fifth of the unlocked steps and leaves the rest |
 | **FILL** | **UNDO** the last change; **Shift + FILL** is REDO |
 | **VIEW** | **CLEAR**: empties the whole pattern (undo brings it back) |
-| **Shift + VIEW** | switches the pad grid between the **LANES** and **PIANO** views ([section 7.3.1](#731-the-piano-view)) |
-| **Shift + A / Shift + B** | in the PIANO view, scrolls the roll up / down by six rows |
+| **Shift + VIEW** | switches the pad grid between the **LANES** and **PIANO** views, generators included ([section 7.3.1](#731-the-piano-view)); it never clears |
+| **Shift + A / Shift + B** | in the PIANO view, scrolls the roll up / down by one row; hold to keep scrolling |
 
 ![RANDOMIZE](manual/img/step_randomize.png)
 
@@ -707,6 +707,8 @@ An amp and a pitch envelope (TRGT chooses which): **ATK, DEC, SUS, REL**, **HOLD
 Tap the **FILTER** page pad (column 20, row 3). Every track has the same filter: a drive stage, a state-variable filter (SVF) and a comb filter.
 
 ![FILTER](manual/img/filter.png)
+
+The pads stay a **keyboard** while you are on FILTER: rows 3 to 8 play the same notes as on SOUND ([section 9.2](#92-playing-the-track-from-the-pads)), so you can hear the filter as you turn it. Rows 1 and 2 (SOUND's preset slots) do nothing here.
 
 | row | K1 to K5 |
 |---|---|
@@ -1154,7 +1156,7 @@ The **REC** mode pad (column 19, row 1) is the only record control.
    ![Recording](manual/img/rec_recording.png)
 
 3. Play. What is recorded:
-   - **Notes** you play on the SOUND page pads, or from a **MIDI keyboard**, are written into the selected track's pattern. They are quantised by **REC QUANT** (OFF, 1/32, 1/16, 1/16T, 1/8).
+   - **Notes** you play on the SOUND or FILTER page pads, or from a **MIDI keyboard**, are written into the selected track's pattern. They are quantised by **REC QUANT** (OFF, 1/32, 1/16, 1/16T, 1/8).
    - **Knob moves** are written as **automation** into the parameter's lane ([section 13.6](#136-recording-automation-live)).
 4. Press **PLAY** to stop. Everything you recorded is **one undo step** (FILL).
 
@@ -1224,7 +1226,7 @@ See [section 18.3](#183-the-rec-set-page).
 |---|---|
 | K1 **SCREEN** | screen brightness, 10 to 100 % |
 | K2 **LED** | pad light brightness |
-| K3 **STEP VIEW** | the view STEP opens in: **LANES** (the lane grid) or **PIANO** (the piano roll). Shift + VIEW on STEP still switches one track. |
+| K3 **STEP VIEW** | the view STEP opens in: **LANES** (the lane grid) or **PIANO** (the piano roll). Changing it sets every track; Shift + VIEW then switches one track. |
 
 ### 19.5 SYSTEM (row 6)
 
@@ -1536,7 +1538,7 @@ A worked example that touches most of the instrument. It makes a four-track loop
 |---|---|
 | STEP | 8 lanes x 16 steps; tap = step on/off, hold = select the step; on a generator: tap = lock |
 | SOUND | a keyboard in the project scale (rows 3 to 8); on drums, the drum pads |
-| FILTER | not used |
+| FILTER | the same keyboard as SOUND (rows 3 to 8); rows 1 and 2 are not used |
 | MOD | the matrix: sources in columns 1 to 8, destinations in rows (A / B scroll) |
 | AUTOM | value x step; tap = point, hold + tap = ramp |
 | MIX | per track (columns): mute, solo, select, momentary mute, level fader |

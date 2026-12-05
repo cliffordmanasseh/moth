@@ -1635,12 +1635,17 @@ int main(void)
                 }
 #endif
                 for (k = 0; k < 2; k++) {
-                    if (!g_u1_key_held[k] || g_shift) continue;
-                    /* The repeat path owns held A/B. */
+                    if (!g_u1_key_held[k]) continue;
+                    /* The repeat path owns held A/B; held Shift+A/B keeps
+                     * scrolling the PIANO rows one note at a time. */
                     if (hk_ms - g_u1_key_ms[k] >= 400u &&
                         hk_ms - g_u1_key_rep_ms[k] >= 120u) {
+                        if (g_shift) {
+                            if (!u1_piano_scroll(k == 0 ? 1 : -1)) continue;
+                        } else {
+                            u1_nav_step(k == 0 ? -1 : 1);
+                        }
                         g_u1_key_rep_ms[k] = hk_ms;
-                        u1_nav_step(k == 0 ? -1 : 1);
                         s_last_input_ms = hk_ms;
                     }
                 }
