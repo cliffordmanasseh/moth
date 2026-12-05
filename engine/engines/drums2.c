@@ -66,7 +66,11 @@ static const engine_param_info_t drums2_param_info[DRUMS2_PARAM_COUNT] = {
     { DRUM_PARAM_HUMAN,      ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.18f,  "human",      "" },
     { DRUM_PARAM_DRIFT,      ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.15f,  "drift",      "" },
     { DRUM_PARAM_GRIT,       ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.10f,  "grit",       "" },
-    { DRUM_PARAM_PAN,        ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.50f,  "pan",        "" },
+    /* Reserved: the track's MIX PAN is the one pan control.  The id stays
+     * so saved projects keep their layout; unit "internal" keeps it off
+     * the SOUND boards, AUTOM, presets and SOUND INIT, and the voice
+     * ignores it. */
+    { DRUM_PARAM_PAN,        ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.50f,  "pan",        "internal" },
     { DRUM_PARAM_RAND,       ENGINE_PARAM_CONTINUOUS, 0.0f,   100.0f, 0.0f,   "rand",       "seed" }
 };
 
@@ -112,17 +116,6 @@ static ENGINE_RAMCODE_HI void env_block(float *raw, float coef, float coef32, ui
 static inline float snap_gamma(float snap)
 {
     return dsp_lut_exp2(4.0f * (0.5f - snap));
-}
-
-static inline float pan_fold(float pan)
-{
-    /* The track bus is mono, so PAN applies the equal-power fold-down gain:
-     * centre unity, hard left/right -3 dB.  The stereo direction is the
-     * track's own PAN in the project (one drum per track). */
-    float d = pan * 2.0f - 1.0f;
-
-    if (d < 0.0f) d = -d;
-    return 1.0f - 0.2929f * d;
 }
 
 static inline float quantize_crush(float x, float levels, float inv_levels)
@@ -187,7 +180,7 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
     float vel = dsp_clampf(velocity, 0.0f, 1.0f);
     float tight, k, tscale, vdec, vlevel, vclick;
     float body_t, noise_t, pitch_t, click_t;
-    float accent, human, pan, lvl;
+    float accent, human, lvl;
     float gamma_b, gamma_n;
     (void)track_cache;
     (void)note;
@@ -230,8 +223,6 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
         v->delay = (uint16_t)(human * 0.003f * v->sr * h3);
         v->vel_pitch_amt = p[DRUM_PARAM_VEL_PITCH] * (vel - 1.0f) * 2.0f -
                            human * 0.10f * h2;
-        pan = dsp_clampf(p[DRUM_PARAM_PAN], 0.0f, 1.0f);
-        v->gain *= pan_fold(pan);
     }
 
     /* ---- envelopes and time constants -------------------------------- */

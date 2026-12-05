@@ -2116,6 +2116,16 @@ static void test_drum_pages(proj_project_t *p, play_t *pl)
 
         if (id < 0) continue;
         have++;
+        if (i == DRUM_PARAM_PAN) {
+            /* MIX PAN is the one pan: the reserved drum pan has no knob,
+             * its DYNAMICS slot is blank. */
+            CHECK(drum_page_dynamics[knob] < 0 &&
+                  ui_sound_cell_param(&c, page, knob) == -1,
+                  "the drum PAN knob is gone from DYNAMICS");
+            CHECK(ui_sound_cell_of_param(&c, id) < 0,
+                  "the reserved drum pan sits on no SOUND cell");
+            continue;
+        }
         CHECK(ui_sound_cell_param(&c, page, knob) == id,
               "the canonical parameter sits on its page and knob");
         CHECK(ui_sound_cell_of_param(&c, id) == page * 16 + knob,

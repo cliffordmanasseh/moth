@@ -223,6 +223,10 @@ static void fm_env_sanitise(fm_env_pack_t *x)
     }
 }
 
+/* The operator envelopes' default decay/release (fm_param_info). */
+#define FMENV_GLOBAL_SEED_D_MS 400u
+#define FMENV_GLOBAL_SEED_R_MS 300u
+
 void fm_env_set(int track, int target, int field, float value)
 {
     fm_env_pack_t *x;
@@ -233,6 +237,17 @@ void fm_env_set(int track, int target, int field, float value)
     fm_envx_rev[track]++;
     x = &fm_envx[track];
     i = fm_env_adr_index(target);
+    /* GLOBAL AMP is off while its attack and sustain are both 0 (a cleared
+     * table).  The first ADSR edit engages it as a held envelope - sustain
+     * 100 %, decay/release at the operator defaults - so touching A, D or
+     * R alone never turns the note into a blip.  Loaded tables are never
+     * seeded (fm_env_import does not come here). */
+    if (target == FMENV_GLOBAL_AMP && i >= 0 && field <= FMENV_R &&
+        x->a_ms[i] == 0u && x->sus[i] == 0u) {
+        x->sus[i] = 255u;
+        x->d_ms[i] = FMENV_GLOBAL_SEED_D_MS;
+        x->r_ms[i] = FMENV_GLOBAL_SEED_R_MS;
+    }
     switch (field) {
     case FMENV_A:
         if (i >= 0) x->a_ms[i] = clampms((int)(value * 1000.0f + 0.5f),
@@ -424,8 +439,6 @@ typedef struct {
     uint8_t first;
     fm_envst_t st[FMENV_TARGETS];
     const fm_track_cache_t *xc;
-    float gstart;
-    float gstep;
     float xpv[4];           /* this block's OPn PITCH envelope values     */
     float xgpv;             /* this block's GLOBAL PITCH envelope value   */
     float inv_sr;
@@ -503,8 +516,6 @@ static void fm_note_on(void *state, const void *track_cache,
      * neutral defaults instead of reading foreign floats. */
     v->xc = (c && c->magic == FM_CACHE_MAGIC) ? c : NULL;
     memset(v->st, 0, sizeof v->st);
-    v->gstart = 1.0f;
-    v->gstep = 0.0f;
     for (op = 0; op < 4; op++) v->ph[op] = 0;
 }
 
@@ -581,8 +592,6 @@ ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const 
             v->env_start[i] = 0.0f;
             v->env_step[i] = 0.0f;
         }
-        v->gstart = 1.0f;
-        v->gstep = 0.0f;
         return;
     }
     for (i = 0; i < FMENV_TARGETS; i++) {
@@ -590,15 +599,21 @@ ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const 
         env_curve_t cu;
         float rel_t0, rel_t1, lvl, e0, e1;
 
-        if (i == 4 && !c->x_any) {
-            g0 = 1.0f;
-            g1 = 1.0f;
+        /* Targets 4..9 are the extension (fm.h order: OP1..OP4 PITCH,
+         * GLOBAL AMP, GLOBAL PITCH).  None engaged: the pitch values a
+         * previous cache may have left behind are cleared and the global
+         * amp is a passthrough. */
+        if (i == FMENV_OP1_PITCH && !c->x_any) {
+            v->xpv[0] = 0.0f;
+            v->xpv[1] = 0.0f;
+            v->xpv[2] = 0.0f;
+            v->xpv[3] = 0.0f;
+            v->xgpv = 0.0f;
             break;
         }
-        if (i >= 4 && !c->tgt[i].on) {
-            if (i == 4) { g0 = 1.0f; g1 = 1.0f; }
-            else if (i < 9) { v->xpv[i - 5] = 0.0f; }
-            else { v->xgpv = 0.0f; }
+        if (i >= FMENV_OP1_PITCH && !c->tgt[i].on) {
+            if (i <= FMENV_OP4_PITCH) v->xpv[i - FMENV_OP1_PITCH] = 0.0f;
+            else if (i == FMENV_GLOBAL_PITCH) v->xgpv = 0.0f;
             continue;
         }
         fm_curve_of(&c->tgt[i], &cu);
@@ -625,7 +640,7 @@ ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const 
         rel_t1 = st->rel ? rel_t0 + step : -1.0f;
 #if PLAY
         if (i < 4 && st->t_blk > 0u && (!st->rel || st->off_blk > 0u) &&
-            !c->tgt[4].on) {
+            !c->tgt[FMENV_GLOBAL_AMP].on) {
             e0 = m4_mac(v->env_start[i], v->env_step[i], (float)frames);
             e1 = env_eval(&cu, (float)(st->t_blk + 1) * step, rel_t1, lvl);
             e1 = env_eval_invert(e1, c->tgt[i].inv, 0);
@@ -647,29 +662,18 @@ ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const 
             e1 = env_eval_invert(e1, c->tgt[i].inv, 0);
             v->env_start[i] = e0;
             v->env_step[i] = (e1 - e0) * inv_n;
-        } else if (i == 4) {
-            /* GLOBAL AMP: unipolar, folded into every ramp below. */
-            if (!c->tgt[i].on) {
-                g0 = 1.0f;
-                g1 = 1.0f;
-            } else {
-                g0 = env_eval_invert(e0, c->tgt[i].inv, 0);
-                g1 = env_eval_invert(e1, c->tgt[i].inv, 0);
-            }
-        } else if (i < 9) {
+        } else if (i <= FMENV_OP4_PITCH) {
             /* OPn PITCH: bipolar, per-block phase multiplier. */
-            v->xpv[i - 5] = c->tgt[i].on
-                ? env_eval_invert(e0, c->tgt[i].inv, 1) : 0.0f;
+            v->xpv[i - FMENV_OP1_PITCH] =
+                env_eval_invert(e0, c->tgt[i].inv, 1);
+        } else if (i == FMENV_GLOBAL_AMP) {
+            /* GLOBAL AMP: unipolar, folded into every ramp below. */
+            g0 = env_eval_invert(e0, c->tgt[i].inv, 0);
+            g1 = env_eval_invert(e1, c->tgt[i].inv, 0);
         } else {
             /* GLOBAL PITCH. */
-            v->xgpv = c->tgt[i].on
-                ? env_eval_invert(e0, c->tgt[i].inv, 1) : 0.0f;
+            v->xgpv = env_eval_invert(e0, c->tgt[i].inv, 1);
         }
-    }
-    if (!c || !c->x_any) {
-        v->gstart = 1.0f;
-        v->gstep = 0.0f;
-        return;
     }
     /* Bias for the neutral case: the global amp envelope off is a
      * passthrough; on, its block ramp multiplies the operator ramps. */
@@ -682,8 +686,6 @@ ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const 
             v->env_step[op] = m4_mac(es0 * g0, e0 * (g1 - g0), inv_n);
         }
     }
-    v->gstart = g0;
-    v->gstep = (g1 - g0) * inv_n;
 }
 
 /* Phase increments from the base frequency plus the pitch envelope values
@@ -1054,6 +1056,12 @@ static ENGINE_RAMFUNC_HI int fm_done(const void *state)
     if (!v->xc) return 1;
     for (op = 0; op < 4; op++)
         if (!fm_env_finished(&v->xc->tgt[op], &v->st[op], sr)) return 0;
+    /* An engaged GLOBAL AMP envelope still in its release (or held) keeps
+     * the voice: it is the voice-level envelope the note ends on. */
+    if (v->xc->tgt[FMENV_GLOBAL_AMP].on &&
+        !fm_env_finished(&v->xc->tgt[FMENV_GLOBAL_AMP],
+                         &v->st[FMENV_GLOBAL_AMP], sr))
+        return 0;
     return 1;
 }
 
@@ -1177,10 +1185,13 @@ static void fm_track_prepare(void *state, const float *p,
         r->sr = x->snap[i][1];
         r->inv = (x->inv & (uint16_t)(1u << (unsigned)i)) ? 1u : 0u;
         r->on = (uint8_t)on;
+        /* The extension targets count when engaged: `on` tests the RAW
+         * stored attack/sustain (the primed r->a_ms is clamped to >= 1 ms
+         * and so was always non-zero). */
         if (r->pre_ms > 0u || r->sa != 0 || r->sr != 0 || x->str[i] != 0 ||
-            r->inv || (i >= 4 && (r->a_ms > 0u || r->s > 0u)))
+            r->inv || (i >= FMENV_OP1_PITCH && on))
             c->x_any = 1u;
-        if (i >= 5 && on)
+        if (on && i >= FMENV_OP1_PITCH && i != FMENV_GLOBAL_AMP)
             c->pitch_any = 1u;
     }
     for (i = 0; i < 4; i++) {

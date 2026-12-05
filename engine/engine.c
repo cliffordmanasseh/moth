@@ -1146,7 +1146,14 @@ void engine_param(engine_t *e, int track, int id, float value)
     e->params_dirty[track] = 1;
     tr->param_epoch++;
     if (info->kind == ENGINE_PARAM_DISCRETE) tr->params[id] = value;
-    if (cur != value) tr->param_dirty_mask |= (1ull << (unsigned)id);
+    /* An unchanged write is a no-op, except for the internal discrete
+     * registration (env_slot): the ENVELOPES pages write it after every
+     * extension edit as the explicit "rebuild the track cache" request,
+     * and its value is normally already the track's own.  Automation never
+     * writes internal parameters, so this stays off the block path. */
+    if (cur != value ||
+        (info->kind == ENGINE_PARAM_DISCRETE && engine_param_is_internal(info)))
+        tr->param_dirty_mask |= (1ull << (unsigned)id);
 }
 
 float engine_param_value(const engine_t *e, int track, int id)

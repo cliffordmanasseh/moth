@@ -63,7 +63,7 @@ enum {
     DRUM_PARAM_HUMAN,
     DRUM_PARAM_DRIFT,
     DRUM_PARAM_GRIT,
-    DRUM_PARAM_PAN,
+    DRUM_PARAM_PAN,         /* reserved: hidden and ignored (MIX PAN) */
     DRUM_PARAM_RAND
 };
 

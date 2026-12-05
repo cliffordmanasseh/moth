@@ -1018,7 +1018,8 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <p><strong>X/Y</strong> is a macro: one knob that rewrites the four operator levels from a point on a plane, which is a quick way to find new timbres. It scales the levels you had, so turning it away and back brings them (nearly) back.</p>
 <p><strong>ENV page</strong>:</p>
 <p><img alt="FM, ENV" src="manual/img/sound_fm_env.png" /></p>
-<p>Same idea as the wavetable ENV page. TARGET lists OP1 to OP4 AMP, OP1 to OP4 PITCH, GLOBAL AMP and GLOBAL PITCH. The first four tiles are the ADSR of the chosen target, and O1 VEL to O4 VEL set velocity per operator.</p>
+<p>Same idea as the wavetable ENV page. TARGET lists OP1 to OP4 AMP, OP1 to OP4 PITCH, GLOBAL AMP and GLOBAL PITCH. The first four tiles are the ADSR of the chosen target, and O1 VEL to O4 VEL set velocity per operator. Every change on this page is heard on the next note; you do not need to touch another knob first.</p>
+<p><strong>GLOBAL AMP</strong> is off until you edit it: the note is shaped only by the operator envelopes. The first time you turn its ATK, DEC, SUS or REL it switches on as a held envelope (SUS 100 %, DEC 400 ms, REL 300 ms, like the operator defaults) with your change applied, so a longer ATK fades the note in and a longer REL lets it ring out, without cutting the sustain. A note keeps sounding until both the operators and GLOBAL AMP have finished their release. GLOBAL AMP scales all four operators, modulators included, so a slow GLOBAL AMP attack also softens the FM brightness at the start of the note.</p>
 <h3 id="95-drums">9.5 DRUMS</h3>
 <p>One synthesized drum per track. The <strong>MODEL</strong> tile (K5) picks the voice: KICK, SNARE, CLAP, C-HAT, O-HAT, TOM, RIM or FM PERC. <strong>Changing the model loads that model's default sound</strong>, so set it first.</p>
 <p><strong>CORE page</strong>:</p>
@@ -1066,10 +1067,11 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 </tr>
 <tr>
 <td>3</td>
-<td><strong>HUMAN</strong>, <strong>DRIFT</strong>, <strong>GRIT</strong> (life and a crushed edge), <strong>PAN</strong>, <strong>RAND</strong> (a seed: 0 keeps the patch, any other number loads a repeatable random variation of the model)</td>
+<td><strong>HUMAN</strong>, <strong>DRIFT</strong>, <strong>GRIT</strong> (life and a crushed edge), K4 empty, <strong>RAND</strong> (a seed: 0 keeps the patch, any other number loads a repeatable random variation of the model)</td>
 </tr>
 </tbody>
 </table>
+<p>There is no PAN knob on the drum pages: place a drum in the stereo field with <strong>PAN</strong> on the MIX page (section 14), the one pan control for every track.</p>
 <p>A note's <strong>cents</strong> tune the whole hit, so a single TOM track can play a tuned tom fill.</p>
 <h3 id="96-sample">9.6 SAMPLE</h3>
 <p>See <a href="#10-the-sample-engine-and-the-tape-rack">section 10</a>.</p>
@@ -1143,7 +1145,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <p>On the STEP page of a sample track, the <strong>GLIDE</strong> knob chooses the <strong>sample slot per step</strong>, so one track can play a whole kit by slot.</p>
 <h3 id="103-shape-env-page-4">10.3 SHAPE &amp; ENV (page 4)</h3>
 <p><img alt="SAMPLE, SHAPE &amp; ENV" src="manual/img/sound_sample_env.png" /></p>
-<p>An amp and a pitch envelope (TRGT chooses which): <strong>ATK, DEC, SUS, REL</strong>, <strong>HOLD</strong>, <strong>A SNP, R SNP</strong> (curve snap), <strong>SCALE</strong> (time scale), <strong>INVRT</strong>, <strong>V AMP</strong> (velocity to level), <strong>V STR</strong> (velocity to start point), <strong>PAN</strong>, <strong>CHOKE</strong> (a choke group: samples in the same group cut each other off, like a hi-hat pair) and <strong>RAND</strong>.</p>
+<p>An amp and a pitch envelope (TRGT chooses which): <strong>ATK, DEC, SUS, REL</strong>, <strong>HOLD</strong>, <strong>A SNP, R SNP</strong> (curve snap), <strong>SCALE</strong> (time scale), <strong>INVRT</strong>, <strong>V AMP</strong> (velocity to level), <strong>V STR</strong> (velocity to start point), <strong>CHOKE</strong> (a choke group: samples in the same group cut each other off, like a hi-hat pair) and <strong>RAND</strong>. The cell after V STR is empty: a sample track is panned with <strong>PAN</strong> on the MIX page, like every other track.</p>
 <hr />
 <h2 id="11-filter">11. FILTER</h2>
 <p>Tap the <strong>FILTER</strong> page pad (column 20, row 3). Every track has the same filter: a drive stage, a state-variable filter (SVF) and a comb filter.</p>
@@ -3627,7 +3629,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <td><code>pan</code></td>
 <td>0 .. 1</td>
 <td>0.5</td>
-<td></td>
+<td>reserved, no effect (use MIX PAN)</td>
 </tr>
 <tr>
 <td>29</td>
@@ -3830,7 +3832,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <td><code>pan</code></td>
 <td>0 .. 1</td>
 <td>0.5</td>
-<td></td>
+<td>reserved, no effect (use MIX PAN)</td>
 </tr>
 <tr>
 <td>27</td>

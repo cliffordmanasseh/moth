@@ -53,7 +53,7 @@ enum {
     /* SHAPE & ENV (5, not target-switched) */
     SMP_PARAM_VEL_AMP,          /* 0..1                                     */
     SMP_PARAM_VEL_START,        /* 0..1: velocity moves start forward       */
-    SMP_PARAM_PAN,              /* 0..1 mapped -1..+1                       */
+    SMP_PARAM_PAN,              /* reserved, ignored: MIX PAN is the pan    */
     SMP_PARAM_CHOKE,            /* 0..16                                    */
     SMP_PARAM_RAND,             /* 0..100, pure randomizer seed             */
 
