@@ -41,6 +41,7 @@
 #include <stddef.h>
 
 #include "model/project.h"
+#include "seq/harmony/scales.h"
 
 #define STEP_LANES 8
 #define STEP_PAGE_STEPS 16
@@ -55,10 +56,10 @@ typedef enum {
     STEP_PARAM_RATCH,
     STEP_PARAM_RSLOPE,
     STEP_PARAM_RPITCH,
-    STEP_PARAM_VIB,
+    STEP_PARAM_RRATE,     /* RATCH RATE: AUTO or 1/64..1 BAR (was VIB) */
     STEP_PARAM_STEPS,     /* track-global                             */
     STEP_PARAM_NUDGE,
-    STEP_PARAM_HUMAN,
+    STEP_PARAM_SCALE,     /* track-global LOCK / CHROMATIC (was HUMAN) */
     STEP_PARAM_CHANCE,
     STEP_PARAM_ACTION,
     STEP_PARAM_PLAYHEAD,  /* track-global                             */
@@ -218,6 +219,11 @@ int step_lane_selected(int track, int *lane, int *step);
 void step_lane_set_steps(int track, proj_pattern_t *pat, int steps);
 
 int step_lane_on(int track, int lane, int step);
+
+/* The track's note set: the project scale (SETTINGS ROOT/SCALE) when its
+ * SCALE is LOCK, chromatic when CHROM. */
+int step_lane_chromatic(int track);
+void step_lane_track_scale(int track, seq_scale_t *sc);
 int step_lane_locked(int track, int lane, int step);
 
 /* ---- GEN mode: USER_LOCK and direct cell writes --------------------------

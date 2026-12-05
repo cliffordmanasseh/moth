@@ -155,11 +155,13 @@ static void test_board_map(void)
         if (slots[k].mapped) mapped++;
         CHECK(slots[k].norm >= 0.0f && slots[k].norm <= 1.0f,
               "map: every norm is a position in its range");
+        if (k == 0) continue;       /* K1: the retired ROOT, left empty */
         CHECK(slots[k].value[0] != '\0' && strcmp(slots[k].value, "-") != 0,
               "map: every cell has a value");
     }
-    CHECK(mapped == 15, "map: zero unused knobs, no page 2");
-    CHECK(strcmp(slots[0].label, "ROOT") == 0, "map: K1 ROOT");
+    /* ROOT is the project's (SETTINGS); K1 is the one empty slot. */
+    CHECK(mapped == 14 && !slots[0].mapped,
+          "map: only the retired ROOT slot is unused, no page 2");
     CHECK(strcmp(slots[1].label, "SCALE") == 0, "map: K2 SCALE");
     CHECK(strcmp(slots[2].label, "VOICES") == 0, "map: K3 VOICES");
     CHECK(strcmp(slots[3].label, "SEED") == 0, "map: K4 SEED");
@@ -183,9 +185,8 @@ static void test_board_map(void)
           strcmp(slots[6].label, "ROTATE") == 0 &&
           strcmp(slots[12].label, "BAR SHIFT") == 0,
           "map: ALGO labels follow the source's seven-parameter row");
-    CHECK(strcmp(slots[1].value, gen_board_scale_name(0)) == 0,
-          "map: SCALE value is the board's short name");
-    CHECK(strcmp(slots[0].value, "C3") == 0, "map: ROOT value is a note name");
+    CHECK(strcmp(slots[1].value, "LOCK") == 0,
+          "map: SCALE shows LOCK (to the project scale)");
 }
 
 static void test_board_turn(void)
@@ -198,14 +199,17 @@ static void test_board_turn(void)
     set_common(SEQ_UGEN_P_VOICES, 4.0f);   /* room to move up */
     gen_board_knob_map(0, before);
 
-    /* Root, one semitone; Shift is the spec's +-12 st. */
-    CHECK(gen_board_knob(0, 0, 1, 0, s_pat, 0, undo, NULL) == 1,
-          "turn: ROOT steps a semitone");
+    /* K1 (the retired ROOT) edits nothing; SCALE flips LOCK/CHROM. */
+    CHECK(gen_board_knob(0, 0, 1, 0, s_pat, 0, undo, NULL) == 0,
+          "turn: the retired ROOT slot is inert");
+    CHECK(gen_board_knob(0, 1, 1, 0, s_pat, 0, undo, NULL) == 1 &&
+              gen_board_value_int(0, 1) == 1 &&
+              proj_get()->track[0].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC,
+          "turn: SCALE goes CHROM");
+    CHECK(gen_board_knob(0, 1, -1, 0, s_pat, 0, undo, NULL) == 1 &&
+              gen_board_value_int(0, 1) == 0,
+          "turn: SCALE back to LOCK");
     gen_board_knob_map(0, after);
-    CHECK(gen_board_value_int(0, 0) == 49, "turn: ROOT = C#3");
-    set_common(SEQ_UGEN_P_ROOT, 36.0f);
-    CHECK(gen_board_knob(0, 0, 1, 1, s_pat, 0, undo, NULL) == 1 &&
-          gen_board_value_int(0, 0) == 48, "turn: Shift+ROOT steps 12 st");
 
     /* SEED: 0..999, one detent per value, Shift = +-10, clamped. */
     {
@@ -257,6 +261,7 @@ static void test_board_turn(void)
 
         /* ZOOM is a view on a generator and the rate is its finest view,
          * so it moves out (coarser), not in. */
+        if (k == 0) continue;       /* the retired ROOT slot */
         moved = gen_board_knob(0, k, k == 4 ? -1 : 1, 0, s_pat, 0, undo, NULL);
         if (k >= 5 && k <= 8) {
             moved = gen_board_value_algo(0, k - 5) != a0;
@@ -265,7 +270,7 @@ static void test_board_turn(void)
         } else {
             moved = gen_board_value_int(0, k) != v0;
         }
-        CHECK(moved, "turn: every one of the 15 knobs edits something");
+        CHECK(moved, "turn: every mapped knob edits something");
     }
 
     /* A dead detent at the top of a range must not restamp the grid. */

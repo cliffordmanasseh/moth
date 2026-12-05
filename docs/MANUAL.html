@@ -455,7 +455,7 @@ K11  K12  K13  K14  K15
 <tr>
 <td>K7</td>
 <td><strong>RATCH SLOPE</strong></td>
-<td>-100 to +100: the repeats get louder or quieter</td>
+<td>-100 to +100: a velocity ramp across the repeats. +100 ends at twice the step's velocity, -100 fades to silence.</td>
 <td>0</td>
 </tr>
 <tr>
@@ -466,9 +466,9 @@ K11  K12  K13  K14  K15
 </tr>
 <tr>
 <td>K9</td>
-<td><strong>VIBRATO</strong></td>
-<td>0 to 100 %</td>
-<td>0</td>
+<td><strong>RATCH RATE</strong></td>
+<td>the spacing of the repeats. <strong>AUTO</strong> splits the step evenly. 1/64, 1/32T, 1/32, 1/16T, 1/16, 1/8T, 1/8, 1/4T, 1/4, 1/2 and <strong>BAR</strong> put the repeats on that beat grid, so a burst can run past its own step (up to one repeat per bar). The lane's next note ends a burst early.</td>
+<td>AUTO</td>
 </tr>
 <tr>
 <td>K10</td>
@@ -484,9 +484,9 @@ K11  K12  K13  K14  K15
 </tr>
 <tr>
 <td>K12</td>
-<td><strong>HUMANIZE</strong></td>
-<td>0 to 100 % random timing and velocity</td>
-<td>10 %</td>
+<td><strong>SCALE</strong></td>
+<td><strong>LOCK</strong>: the track's notes follow the project scale (SETTINGS ROOT and SCALE). <strong>CHROM</strong>: any note. Track-wide, and shared with the generator board's SCALE.</td>
+<td>LOCK</td>
 </tr>
 <tr>
 <td>K13</td>
@@ -645,7 +645,7 @@ K11  K12  K13  K14  K15
 </ol>
 <h3 id="82-the-generator-board">8.2 The generator board</h3>
 <p>All generators share the same layout. The first row and the right-hand column are the same for all, and the seven <strong>ALGO</strong> tiles change with the generator.</p>
-<pre><code>ROOT     SCALE    VOICES   SEED     ZOOM
+<pre><code>-        SCALE    VOICES   SEED     ZOOM
 ALGO 1   ALGO 2   ALGO 3   ALGO 4   STEPS
 ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 </code></pre>
@@ -659,12 +659,8 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 </thead>
 <tbody>
 <tr>
-<td><strong>ROOT</strong></td>
-<td>the lowest note of the generated music</td>
-</tr>
-<tr>
 <td><strong>SCALE</strong></td>
-<td>MAJOR, MINOR, DORIAN, PHRYG, LYDIAN, MIXO, HARM MIN, PENTA MAJ, PENTA MIN, BLUES</td>
+<td><strong>LOCK</strong> to the project scale (SETTINGS ROOT and SCALE) or <strong>CHROM</strong>. The root is the project's, so K1 is empty.</td>
 </tr>
 <tr>
 <td><strong>VOICES</strong></td>
@@ -680,7 +676,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 </tr>
 <tr>
 <td><strong>OCT RANGE</strong></td>
-<td>1 to 4 octaves above the root</td>
+<td>1 to 4 octaves above the project root (in octave 3)</td>
 </tr>
 <tr>
 <td><strong>ALGO 1 to 7</strong></td>
@@ -2073,12 +2069,12 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 </thead>
 <tbody>
 <tr>
-<td>K1 <strong>DEF ROOT</strong></td>
-<td>the project's root note (C to B) for the scale keyboard and generators</td>
+<td>K1 <strong>ROOT</strong></td>
+<td>the project's root note (C to B): the one root for the scale keyboard, STEP and the generators</td>
 </tr>
 <tr>
-<td>K2 <strong>DEF SCL</strong></td>
-<td>the project's default scale (chromatic is the default)</td>
+<td>K2 <strong>SCALE</strong></td>
+<td>the project's one scale (chromatic is the default). Each track's SCALE knob only chooses to LOCK to it or play CHROM.</td>
 </tr>
 <tr>
 <td>K3 <strong>AUTOSAVE</strong></td>

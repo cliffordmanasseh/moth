@@ -48,7 +48,7 @@ typedef struct {
     uint16_t length;        /* note length in ticks                       */
     uint8_t flags;          /* SEQ_EVF_SLIDE / TIE / RATCHET on an on     */
     uint8_t glide;          /* 10 ms units                                */
-    uint8_t vibrato;        /* 0..100 %                                   */
+    uint8_t burst_cont;     /* 1: a ratchet repeat (not a step's attack)  */
     uint8_t burst_left;     /* repeats still to fire after this one       */
     uint16_t burst_gap;     /* ticks between repeats                      */
     int16_t burst_pitch;    /* cents added per repeat                     */

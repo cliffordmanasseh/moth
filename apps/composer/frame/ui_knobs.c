@@ -539,21 +539,6 @@ static void gen_undo_cb(void *user, const proj_pattern_t *pat)
         s_env->push_undo_pat(tr, (proj_pattern_t *)pat, 0u, "GEN");
 }
 
-/* knob 0 (ROOT) moves only the project's root note and keeps its scale type;
- * knob 1 (SCALE) is the explicit scale choice (BUG_HUNT 40, owner). */
-static void gen_sync_scale(ui_ctx_t *c, int tr, int knob)
-{
-    int root = gen_board_value_int(tr, 0) % 12;
-    int type = gen_board_scale_type(gen_board_value_int(tr, 1));
-
-    if (knob == 0 && c && c->p) type = c->p->scale_type;
-    if (type < 0) return;
-    if (c && c->p) (void)composer_scale_apply(c->p, root, type);
-    if (s_env && s_env->seq_cmd)
-        (void)s_env->seq_cmd(CMD_TRACK_MUTE, 0u, 4u, (uint16_t)root,
-                             (uint16_t)type, 0.0f);
-}
-
 int ui_step_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 {
     int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
@@ -605,7 +590,6 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
                                  is_sample, gen_undo_cb,
                                  (void *)(intptr_t)(tr + 1));
         if (!changed) return 0;
-        if (knob == 0 || knob == 1) gen_sync_scale(c, tr, knob);
         if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
         if (st) step_lane_publish(st, tr, -1);
         return 1;

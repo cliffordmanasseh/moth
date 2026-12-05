@@ -1545,7 +1545,7 @@ static void test_join_chunks(void)
           "join: two MOD pins");
     p->track[0].ugen.source = 7;
     p->track[0].ugen.root = 36;
-    p->track[0].ugen.scale = 2;
+    p->track[0].ugen.scale = SEQ_UGEN_SCALE_CHROMATIC;
     p->track[0].ugen.oct_range = 3;
     p->track[0].ugen.seed = 777;
     {
@@ -1588,7 +1588,7 @@ static void test_join_chunks(void)
           pins[1].depth == -55, "join: the second track's pins load too");
     CHECK(p->track[0].ugen.seed == 777 &&
           p->track[0].ugen.oct_range == 3 &&
-          p->track[0].ugen.root == 36 && p->track[0].ugen.scale == 2 &&
+          p->track[0].ugen.root == 36 && p->track[0].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC &&
           p->track[0].ugen.source == 7,
           "join: the GEN SEED/OCT RANGE/root/scale load (P2UG v2)");
     CHECK(ses.bank[0].clip[ses_clip_index(0, 0)].used &&

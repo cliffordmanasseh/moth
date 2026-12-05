@@ -33,7 +33,7 @@ static const seq_lane_step_t k_step_default = {
     .rpitch = 0,
     .vibrato = 0,
     .nudge = 0,
-    .humanize = 10,
+    .humanize = 0,              /* retired */
     .chance = 100,
     .action = SEQ_LANE_ACT_PLAY,
     .jump = 0,
@@ -93,7 +93,8 @@ static void seq_lane_sanitise(seq_lane_step_t *s)
     s->length = (uint8_t)clamp_i(s->length, 3, 255);   /* the STEP page range (P3) */
     s->glide = (uint8_t)clamp_i(s->glide, 0,
                                 (s->flags & SEQ_LANE_FLAG_SAMPLE) ? 63 : 100);
-    s->ratchet = (uint8_t)clamp_i(s->ratchet, 1, 8);
+    s->ratchet = seq_lane_ratchet_pack(seq_lane_ratchet_count(s),
+                                       seq_lane_ratchet_rate(s));
     s->rslope = (int8_t)clamp_i(s->rslope, -100, 100);
     s->rpitch = (int8_t)clamp_i(s->rpitch, -12, 12);
     s->vibrato = (uint8_t)clamp_i(s->vibrato, 0, 100);
@@ -330,6 +331,26 @@ const seq_lane_step_t *seq_lane_cell_const(const seq_lane_pattern_t *p,
         if (handled) return c;
     }
     return lane_cell_direct((seq_lane_pattern_t *)p, lane, step);
+}
+
+static const uint16_t k_ratch_ticks[SEQ_RATCH_RATE_COUNT] = {
+    0, 6, 8, 12, 16, 24, 32, 48, 64, 96, 192, 384
+};
+static const char *const k_ratch_names[SEQ_RATCH_RATE_COUNT] = {
+    "AUTO", "1/64", "1/32T", "1/32", "1/16T", "1/16", "1/8T", "1/8",
+    "1/4T", "1/4", "1/2", "1 BAR"
+};
+
+uint32_t seq_lane_ratch_rate_ticks(int rate)
+{
+    if (rate < 0 || rate >= (int)SEQ_RATCH_RATE_COUNT) return 0u;
+    return k_ratch_ticks[rate];
+}
+
+const char *seq_lane_ratch_rate_name(int rate)
+{
+    if (rate < 0 || rate >= (int)SEQ_RATCH_RATE_COUNT) rate = SEQ_RATCH_AUTO;
+    return k_ratch_names[rate];
 }
 
 uint32_t seq_lane_zoom_ticks(int zoom)

@@ -77,8 +77,9 @@ static const set_row_t s_display_rows[] = {
 /* The SYSTEM board keeps the five controls on row 1.  The read-only values are
  * drawn as a text block in the space the other two board rows would use. */
 static const set_row_t s_system_rows[] = {
-    { "DEF ROOT", "DEF ROOT",        UI_SET_DEF_ROOT,      SET_CHOICE },
-    { "DEF SCL",  "DEF SCALE",       UI_SET_DEF_SCALE,     SET_CHOICE },
+    /* The one project scale: every track LOCKs to it or plays CHROM. */
+    { "ROOT",     "ROOT",            UI_SET_DEF_ROOT,      SET_CHOICE },
+    { "SCALE",    "SCALE",           UI_SET_DEF_SCALE,     SET_CHOICE },
     { "AUTOSAVE", "AUTOSAVE",        UI_SET_AUTOSAVE,      SET_BOOL },
     { "RESET",    "FACTORY RESET",   UI_SET_FACTORY_RESET, SET_ACTION },
     { "FW UPD",   "FIRMWARE UPDATE", UI_SET_FW_UPDATE,     SET_ACTION }

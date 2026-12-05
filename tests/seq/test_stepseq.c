@@ -413,10 +413,96 @@ static void test_ratchet_curve(void)
     CHECK(i < cap.n, "glide lane fires");
     if (i < cap.n) {
         CHECK(cap.ev[i].glide_ms == 450, "glide reaches the event in ms");
-        CHECK(cap.ev[i].vibrato == 40, "vibrato reaches the event in %");
+        CHECK(cap.ev[i].vibrato == 0,
+              "lane VIBRATO is retired: a saved value no longer plays");
         CHECK((cap.ev[i].flags & SEQ_EVF_SLIDE) != 0,
               "a glide step carries the slide flag");
     }
+}
+
+/* RATCH RATE: the repeats sit on the beat (here 1/16 = 24 ticks apart),
+ * even across later steps; a later note on the lane ends the burst. */
+static void test_ratchet_rate(void)
+{
+    seq_lane_pattern_t pat;
+    seq_stepseq_t ss;
+    static cap_t cap;
+    const cap_ev_t *on[8];
+    int n = 0, i;
+
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 16;
+    pat.zoom = SEQ_LANE_ZOOM_32;            /* 12-tick steps */
+    pat.playhead = SEQ_PH_FWD;
+    pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][0].note = 60;
+    pat.step[0][0].length = 75;
+    pat.step[0][0].ratchet = seq_lane_ratchet_pack(4, SEQ_RATCH_16);
+    seq_lane_pattern_sanitise(&pat);
+    CHECK(seq_lane_ratchet_count(&pat.step[0][0]) == 4 &&
+          seq_lane_ratchet_rate(&pat.step[0][0]) == SEQ_RATCH_16,
+          "ratch rate: count and rate survive the sanitiser");
+    run_collect(&ss, &pat, &cap, NULL, 0, 10);
+    for (i = 0; i < cap.n; i++)
+        if (cap.ev[i].lane == 0 && (cap.ev[i].flags & SEQ_EVF_ON) && n < 8)
+            on[n++] = &cap.ev[i];
+    CHECK(n == 4, "ratch rate 1/16 x4: four attacks across four steps");
+    if (n == 4)
+        CHECK(on[1]->tick - on[0]->tick == 24 && on[2]->tick - on[1]->tick == 24 &&
+              on[3]->tick - on[2]->tick == 24,
+              "ratch rate 1/16: the repeats are exactly a sixteenth apart");
+
+    /* A note on step 4 (tick 48, where the third repeat would land) on the
+     * same lane ends the burst. */
+    pat.step[0][4].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][4].note = 67;
+    n = 0;
+    run_collect(&ss, &pat, &cap, NULL, 0, 10);
+    for (i = 0; i < cap.n; i++)
+        if (cap.ev[i].lane == 0 && (cap.ev[i].flags & SEQ_EVF_ON) && n < 8)
+            on[n++] = &cap.ev[i];
+    CHECK(n >= 3 && on[n - 1]->note == 67,
+          "ratch rate: the next note on the lane is the last attack");
+    for (i = 0; i < n; i++)
+        if (on[i]->note == 60) CHECK(on[i]->tick < 48u,
+                                     "ratch rate: no repeat after the next note");
+
+    /* An old step (rate nibble 0) is AUTO: spread inside the LENGTH. */
+    pat.step[0][4].flags = 0;
+    pat.step[0][0].ratchet = 4;
+    pat.step[0][0].length = 100;
+    n = 0;
+    run_collect(&ss, &pat, &cap, NULL, 0, 4);
+    for (i = 0; i < cap.n; i++)
+        if (cap.ev[i].lane == 0 && (cap.ev[i].flags & SEQ_EVF_ON) && n < 8)
+            on[n++] = &cap.ev[i];
+    CHECK(n == 4 && on[3]->tick - on[0]->tick < 12u,
+          "ratch AUTO (old files): the burst stays inside one step");
+}
+
+/* HUMANIZE is retired: a saved value no longer moves the attack. */
+static void test_humanize_retired(void)
+{
+    seq_lane_pattern_t pat;
+    seq_stepseq_t ss;
+    static cap_t cap;
+    int i, off_grid = 0;
+
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 16;
+    pat.zoom = SEQ_LANE_ZOOM_16;
+    pat.playhead = SEQ_PH_FWD;
+    for (i = 0; i < 16; i++) {
+        pat.step[0][i].flags = SEQ_LANE_FLAG_ON;
+        pat.step[0][i].note = 60;
+        pat.step[0][i].humanize = 100;
+    }
+    run_collect(&ss, &pat, &cap, NULL, 0, 16);
+    for (i = 0; i < cap.n; i++)
+        if ((cap.ev[i].flags & SEQ_EVF_ON) && (cap.ev[i].tick % 24u) != 0u &&
+            cap.ev[i].tick != 1u)
+            off_grid++;
+    CHECK(off_grid == 0, "humanize 100 % no longer jitters the timing");
 }
 
 static void test_jump(void)
@@ -1040,6 +1126,8 @@ int main(void)
     test_rand();
     test_actions();
     test_ratchet_curve();
+    test_ratchet_rate();
+    test_humanize_retired();
     test_jump();
     test_nudge();
     test_determinism();

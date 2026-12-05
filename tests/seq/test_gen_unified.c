@@ -78,6 +78,7 @@ static int fill_gen(int source, int lanes, int steps, uint32_t seed,
 {
     seq_ugen_job_t job;
 
+    memset(&job, 0, sizeof job);
     seq_lane_pattern_release(pat);
     memset(pat, 0, sizeof *pat);
     pat->seed = seed;
@@ -173,8 +174,12 @@ static void test_ranges(void)
               "root clamps to C1");
         CHECK(seq_ugen_set_param(p, 0, 7, 127.0f) == 60.0f,
               "root clamps to C5");
-        CHECK(seq_ugen_set_param(p, 0, 8, 99.0f) == 9.0f,
-              "scale clamps to the ten scales");
+        CHECK(seq_ugen_set_param(p, 0, 8, 255.0f) == 1.0f &&
+                  p->track[0].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC,
+              "SCALE knob sets CHROM");
+        CHECK(seq_ugen_set_param(p, 0, 8, 0.0f) == 0.0f &&
+                  p->track[0].ugen.scale == SEQ_UGEN_SCALE_LOCK,
+              "SCALE knob sets LOCK");
         CHECK(seq_ugen_set_param(p, 0, 9, 0.0f) == 1.0f, "voices floor");
         CHECK(seq_ugen_set_param(p, 0, 9, 99.0f) == 8.0f, "voices ceiling");
         CHECK(seq_ugen_set_param(p, 0, 10, -5.0f) == 0.0f, "seed floor");
@@ -396,7 +401,7 @@ static void test_persistence(void)
     (void)seq_ugen_set_source(p, 3, 2, 9, 1);       /* LIQUID */
     st->voices = 5;
     st->root = 55;
-    st->scale = 7;
+    st->scale = SEQ_UGEN_SCALE_CHROMATIC;
     st->oct_range = 3;
     st->seed = 421u;
     (void)seq_ugen_set_steps(p, 3, 2, 40);
@@ -415,7 +420,7 @@ static void test_persistence(void)
     CHECK(q->track[3].ugen.source == 9, "source round-trips");
     CHECK(q->track[3].ugen.armed == 12, "armed source round-trips");
     CHECK(q->track[3].ugen.voices == 5 && q->track[3].ugen.root == 55 &&
-              q->track[3].ugen.scale == 7 &&
+              q->track[3].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC &&
               q->track[3].ugen.oct_range == 3, "common knobs round-trip");
     CHECK(q->track[3].ugen.seed == 421u, "SEED knob round-trips");
     CHECK(memcmp(q->track[3].ugen.algo, st->algo,
@@ -526,6 +531,7 @@ static void test_oct_range(void)
                     int lane, step, bad = 0;
 
                     if (hi > SEQ_LANE_NOTE_MAX) hi = SEQ_LANE_NOTE_MAX;
+                    memset(&job, 0, sizeof job);
                     seq_lane_pattern_release(pat);
                     memset(pat, 0, sizeof *pat);
                     pat->steps = 32;

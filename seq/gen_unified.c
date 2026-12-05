@@ -50,9 +50,10 @@ static const char *const s_scale_names[SEQ_UGEN_SCALE_COUNT] = {
 static const seq_ugen_param_t s_root_param = {
     "ROOT", "ROOT", SEQ_UGEN_SEMI, 24.0f, 60.0f, 48.0f, NULL, 0
 };
+/* Per-track SCALE: lock to the project scale (SETTINGS) or chromatic. */
+static const char *const s_scale_lock_names[2] = { "LOCK", "CHROM" };
 static const seq_ugen_param_t s_scale_param = {
-    "SCALE", "SCAL", SEQ_UGEN_ENUM, 0.0f, 9.0f, 0.0f, s_scale_names,
-    SEQ_UGEN_SCALE_COUNT
+    "SCALE", "SCAL", SEQ_UGEN_ENUM, 0.0f, 1.0f, 0.0f, s_scale_lock_names, 2
 };
 static const seq_ugen_param_t s_voices_param = {
     "VOICES", "VOIC", SEQ_UGEN_I8, 1.0f, 8.0f, 3.0f, NULL, 0
@@ -213,7 +214,8 @@ void seq_ugen_sanitise(seq_ugen_state_t *st)
     st->voices = (uint8_t)clamp_i(st->voices, 1, SEQ_LANE_COUNT);
     st->root = (uint8_t)clamp_i(st->root, SEQ_UGEN_ROOT_MIN,
                                 SEQ_UGEN_ROOT_MAX);
-    st->scale = (uint8_t)clamp_i(st->scale, 0, SEQ_UGEN_SCALE_COUNT - 1);
+    st->scale = st->scale == SEQ_UGEN_SCALE_CHROMATIC
+        ? (uint8_t)SEQ_UGEN_SCALE_CHROMATIC : (uint8_t)SEQ_UGEN_SCALE_LOCK;
     st->oct_range = (uint8_t)clamp_i(st->oct_range, SEQ_UGEN_OCT_MIN,
                                      SEQ_UGEN_OCT_MAX);
     if (st->len_var > 100u) st->len_var = 100u;
@@ -309,8 +311,11 @@ int seq_ugen_fill_job(seq_ugen_job_t *job)
     const seq_ugen_gen_t *gen;
     int lane, step, written = 0;
     uint32_t seed;
+    int legacy_scale;
 
     if (!job || !job->pat) return -1;
+    /* A legacy job (no project scale) still names one of the 10 scales. */
+    legacy_scale = clamp_i(job->st.scale, 0, SEQ_UGEN_SCALE_COUNT - 1);
     seq_ugen_sanitise(&job->st);
     if (job->st.source == 0 || job->st.source >= SEQ_UGEN_COUNT) return 0;
     gen = seq_ugen_gen(job->st.source);
@@ -338,7 +343,12 @@ int seq_ugen_fill_job(seq_ugen_job_t *job)
                         (uint32_t)job->st.source, 0u);
     f.algo = job->st.algo;
     f.scratch = &s_scratch;
-    seq_scale_init(&f.scale_s, 0, seq_ugen_scale_type(job->st.scale));
+    if (job->use_global) {
+        f.root = SEQ_UGEN_ROOT_BASE + (int)(job->scale_root % 12u);
+        seq_scale_init(&f.scale_s, 0, (int)job->scale_type);
+    } else {
+        seq_scale_init(&f.scale_s, 0, seq_ugen_scale_type(legacy_scale));
+    }
     if (job->st.source != 5) {          /* everybody but Conductor listens */
         int g = f.track & (SEQ_UGEN_BUS_GROUPS - 1);
 

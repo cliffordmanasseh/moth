@@ -799,7 +799,7 @@ static void test_step(void)
     reset_all();
     p->track[0].ugen.source = GEN_SRC_EUCLID;
     p->track[0].ugen.root = 57;
-    p->track[0].ugen.scale = 3;
+    p->track[0].ugen.scale = SEQ_UGEN_SCALE_CHROMATIC;
     {
         uint8_t root = p->track[0].ugen.root;
         uint8_t scale = p->track[0].ugen.scale;
@@ -1165,7 +1165,7 @@ static void test_gen_join(void)
     p->scale_type = 1;
     p->track[0].ugen.source = GEN_SRC_EUCLID;
     p->track[0].ugen.root = 24;         /* C1: the state's minimum root */
-    p->track[0].ugen.scale = 1;
+    p->track[0].ugen.scale = SEQ_UGEN_SCALE_CHROMATIC;
     p->track[0].ugen.seed = 321u;
     p->track[0].ugen.oct_range = 2;
     pat = proj_pattern(p, 0, (int)p->track[0].active);

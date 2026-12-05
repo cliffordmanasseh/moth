@@ -75,6 +75,18 @@ static const seq_lane_pattern_t *pattern_of_const(
     return &p->track[track].pattern[pattern].lanes;
 }
 
+/* The project scale, or chromatic when the track's SCALE is CHROM. */
+void seq_ugen_job_scale(const struct proj_project_s *p,
+                        const seq_ugen_state_t *st, seq_ugen_job_t *job)
+{
+    if (!job) return;
+    job->use_global = 1u;
+    job->scale_root = (uint8_t)(p ? p->scale_root % 12u : 0u);
+    job->scale_type = (uint8_t)(
+        (!p || (st && st->scale == SEQ_UGEN_SCALE_CHROMATIC))
+            ? seq_scale_type_find("chromatic") : (int)p->scale_type);
+}
+
 int seq_ugen_fill(struct proj_project_s *p, int track, int pattern)
 {
     seq_ugen_job_t job;
@@ -85,6 +97,7 @@ int seq_ugen_fill(struct proj_project_s *p, int track, int pattern)
     job.st = *st;
     job.pat = pat;
     job.track = track;
+    seq_ugen_job_scale(p, st, &job);
     if (seq_ugen_fill_job(&job) < 0) return -1;
     /* The seed lives in the state; the fill never derives a new one. */
     /* Keep the pattern's Steps as the state asked for (resize clamped it to
@@ -130,14 +143,21 @@ static int mutate_cells(struct proj_project_s *p, int track, int pattern,
     seq_lane_pattern_t *pat = pattern_of(p, track, pattern);
     seq_scale_t sc;
     uint16_t total = 0;
-    int i, n, lane, step, changed = 0;
+    int i, n, lane, step, changed = 0, base;
     uint32_t key;
 
     if (!st || !pat) return -1;
     if (st->source == 0) return 0;
     next_seed(st);
     key = seq_rng_key(st->seed, (uint32_t)track + 1u, 0x4D555441u, 0u);
-    seq_scale_init(&sc, 0, seq_ugen_scale_type(st->scale));
+    {
+        seq_ugen_job_t js;
+        int root = SEQ_UGEN_ROOT_BASE + (int)(p->scale_root % 12u);
+
+        seq_ugen_job_scale(p, st, &js);
+        seq_scale_init(&sc, 0, (int)js.scale_type);
+        base = root;
+    }
 
     for (lane = 0; lane < st->voices; lane++)
         for (step = 0; step < pat->steps; step++) {
@@ -179,9 +199,8 @@ static int mutate_cells(struct proj_project_s *p, int track, int pattern,
             changed++;
         } else {
             int deg = (int)(r % 10u) - 2;
-            int note = seq_ugen_fold_note(st->root, st->oct_range,
-                                          st->root +
-                                          seq_scale_degree(&sc, deg));
+            int note = seq_ugen_fold_note(base, st->oct_range,
+                                          base + seq_scale_degree(&sc, deg));
 
             seq_lane_defaults(c);
             c->flags |= SEQ_LANE_FLAG_ON;
@@ -333,7 +352,11 @@ float seq_ugen_set_param_p(struct proj_project_s *p, int track, int pattern,
         v = clampf(value, pi->min, pi->max);
         switch (idx) {
         case SEQ_UGEN_P_ROOT: st->root = (uint8_t)fast_roundf(v); break;
-        case SEQ_UGEN_P_SCALE: st->scale = (uint8_t)fast_roundf(v); break;
+        case SEQ_UGEN_P_SCALE:
+            v = fast_roundf(v);
+            st->scale = v >= 1.0f ? (uint8_t)SEQ_UGEN_SCALE_CHROMATIC
+                                  : (uint8_t)SEQ_UGEN_SCALE_LOCK;
+            break;
         case SEQ_UGEN_P_VOICES: st->voices = (uint8_t)fast_roundf(v); break;
         case SEQ_UGEN_P_SEED: st->seed = (uint32_t)fast_roundf(v); break;
         case SEQ_UGEN_P_OCT: st->oct_range = (uint8_t)fast_roundf(v); break;

@@ -90,12 +90,12 @@ typedef struct {
     uint8_t velocity;   /* 1..127                                          */
     uint8_t length;     /* 10..200 % of the step; >100 = legato tie        */
     uint8_t glide;      /* 0..100, in 10 ms units (0 = OFF, 100 = 1000 ms) */
-    uint8_t ratchet;    /* 1..8 repeats inside the length                  */
+    uint8_t ratchet;    /* bits 0-3: 1..8 repeats; bits 4-7: RATCH RATE   */
     int8_t  rslope;     /* -100..+100 % ratchet velocity slope             */
     int8_t  rpitch;     /* -12..+12 semitones rise across the burst        */
-    uint8_t vibrato;    /* 0..100 %                                        */
+    uint8_t vibrato;    /* retired (always played as 0), kept for layout   */
     int8_t  nudge;      /* -50..+50 % of one step                          */
-    uint8_t humanize;   /* 0..100 %                                        */
+    uint8_t humanize;   /* retired (never applied), kept for layout        */
     uint8_t chance;     /* 0..100 %                                        */
     uint8_t action;     /* seq_lane_action_t                               */
     uint8_t jump;       /* JUMP target step, 0..255                        */
@@ -202,6 +202,54 @@ int seq_lane_prev_on(const seq_lane_pattern_t *p, int lane, int step);
 
 /* Step length in 96 PPQN ticks for a zoom value (unknown -> 1/16). */
 uint32_t seq_lane_zoom_ticks(int zoom);
+
+/* RATCH RATE: AUTO spreads the repeats over the note's LENGTH (the old
+ * behaviour, and what every saved step reads as: the high nibble was 0);
+ * any other value spaces them on the beat, up to one bar apart. */
+typedef enum {
+    SEQ_RATCH_AUTO = 0,
+    SEQ_RATCH_64,       /* 1/64  =   6 ticks */
+    SEQ_RATCH_32T,      /* 1/32T =   8       */
+    SEQ_RATCH_32,       /* 1/32  =  12       */
+    SEQ_RATCH_16T,      /* 1/16T =  16       */
+    SEQ_RATCH_16,       /* 1/16  =  24       */
+    SEQ_RATCH_8T,       /* 1/8T  =  32       */
+    SEQ_RATCH_8,        /* 1/8   =  48       */
+    SEQ_RATCH_4T,       /* 1/4T  =  64       */
+    SEQ_RATCH_4,        /* 1/4   =  96       */
+    SEQ_RATCH_2,        /* 1/2   = 192       */
+    SEQ_RATCH_BAR,      /* 1 BAR = 384       */
+    SEQ_RATCH_RATE_COUNT
+} seq_ratch_rate_t;
+
+#define SEQ_LANE_RATCH_COUNT_MASK 0x0Fu
+#define SEQ_LANE_RATCH_RATE_SHIFT 4
+
+/* Ticks between repeats for a rate, 0 for AUTO (or out of range). */
+uint32_t seq_lane_ratch_rate_ticks(int rate);
+const char *seq_lane_ratch_rate_name(int rate);
+
+static inline int seq_lane_ratchet_count(const seq_lane_step_t *c)
+{
+    int n = (int)(c->ratchet & SEQ_LANE_RATCH_COUNT_MASK);
+
+    return n < 1 ? 1 : (n > 8 ? 8 : n);
+}
+
+static inline int seq_lane_ratchet_rate(const seq_lane_step_t *c)
+{
+    int r = (int)(c->ratchet >> SEQ_LANE_RATCH_RATE_SHIFT);
+
+    return r < (int)SEQ_RATCH_RATE_COUNT ? r : (int)SEQ_RATCH_AUTO;
+}
+
+static inline uint8_t seq_lane_ratchet_pack(int count, int rate)
+{
+    if (count < 1) count = 1;
+    if (count > 8) count = 8;
+    if (rate < 0 || rate >= (int)SEQ_RATCH_RATE_COUNT) rate = SEQ_RATCH_AUTO;
+    return (uint8_t)(count | (rate << SEQ_LANE_RATCH_RATE_SHIFT));
+}
 const char *seq_lane_playhead_name(int mode);
 
 #endif /* SEQ_LANE_H */

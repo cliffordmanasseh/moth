@@ -220,11 +220,13 @@ static void test_gen_board_dispatch(void)
     u1_knob_mode_slots(0, out);
     for (k = 0; k < 15; k++)
         if (out[k].mapped) mapped++;
-    CHECK(mapped == 15, "GEN board: all fifteen knobs are the board");
-    CHECK(strcmp(out[0].label, "ROOT") == 0 &&
+    /* K1 is the retired ROOT (the root is the project's, SETTINGS). */
+    CHECK(mapped == 14 && !out[0].mapped,
+          "GEN board: fourteen board knobs, K1 empty");
+    CHECK(strcmp(out[1].label, "SCALE") == 0 &&
           strcmp(out[5].label, "HITS") == 0 &&
           strcmp(out[14].label, "PLAYHEAD") == 0,
-          "GEN board: ROOT ... ALGO 1 (HITS) ... PLAYHEAD, no page 2");
+          "GEN board: SCALE ... ALGO 1 (HITS) ... PLAYHEAD, no page 2");
     CHECK(strcmp(out[0].label, "VOL") != 0 &&
           strcmp(out[5].label, "TEMPO") != 0,
           "GEN board: K0/K5 are board dials on this page");
@@ -267,22 +269,19 @@ static void test_gen_board_dispatch(void)
 
     p->scale_type = 24;                       /* CHROMATIC, as at boot */
     p->scale_root = 0;
-    CHECK(u1_knob_mode_turn(0, 1, 0) == 1 && gen_board_value_int(0, 0) == 49,
-          "GEN board dispatch: K1 turns by one semitone");
-    CHECK(p->scale_type == 24,
-          "GEN ROOT turn keeps the project's scale type (BUG_HUNT 40)");
-    CHECK(p->scale_root == gen_board_value_int(0, 0) % 12,
-          "GEN ROOT turn moves the project's root");
-    CHECK(u1_knob_mode_turn(0, 1, 1) == 1 && gen_board_value_int(0, 0) == 60,
-          "GEN board dispatch: Shift+K1 steps 12 st (clamped at C4)");
+    (void)u1_knob_mode_turn(0, 1, 0);
+    CHECK(p->scale_type == 24 && p->scale_root == 0,
+          "GEN K1 (retired ROOT) never touches the project scale");
+    CHECK(u1_knob_mode_turn(1, 1, 0) == 1 && gen_board_value_int(0, 1) == 1,
+          "GEN board dispatch: K2 SCALE goes CHROM");
     CHECK(u1_knob_mode_turn(5, 1, 0) == 1 &&
           gen_board_value_algo(0, 0) > 0.0f,
           "GEN board dispatch: K6 edits ALGO 1");
     CHECK(u1_knob_mode_turn(9, 1, 0) == 1 && step_lane_steps(0) == 17,
           "GEN board dispatch: K10 edits STEPS");
     u1_knob_mode_slots(0, out);
-    CHECK(strcmp(out[0].value, "C4") == 0 && out[0].norm > 0.9f,
-          "GEN board dispatch: the strip shows the new ROOT and its norm");
+    CHECK(strcmp(out[1].value, "CHROM") == 0 && out[1].norm > 0.9f,
+          "GEN board dispatch: the strip shows CHROM and its norm");
     CHECK(pat && proj_pattern_has_lanes(pat),
           "GEN board dispatch: the turn restamped the lane grid");
 
@@ -818,8 +817,8 @@ static void test_step_board(void)
 {
     static const char *const want[15] = {
         "NOTE", "VELOCITY", "LENGTH", "GLIDE", "ZOOM",
-        "RATCHET", "RATCH SLOPE", "RATCH PITCH", "VIBRATO", "STEPS",
-        "NUDGE", "HUMANIZE", "CHANCE", "ACTION", "PLAYHEAD"
+        "RATCHET", "RATCH SLOPE", "RATCH PITCH", "RATCH RATE", "STEPS",
+        "NUDGE", "SCALE", "CHANCE", "ACTION", "PLAYHEAD"
     };
     ui_knob_slot_t *out = g_u1_knob_slots;
     proj_project_t *p = proj_get();
@@ -896,6 +895,29 @@ static void test_step_board(void)
               "STEP lock: pat->lanes follows");
     }
 
+    /* RATCH RATE (K8) packs into the ratchet byte's high nibble; the count
+     * stays.  SCALE (K11) is the track's LOCK/CHROM flag. */
+    CHECK(u1_knob_mode_turn(8, 1, 0) == 1, "STEP lock: K8 (RATCH RATE) turns");
+    {
+        const seq_lane_step_t *lc = seq_lane_cell_const(&pat->lanes, 0, 2);
+
+        CHECK(lc && seq_lane_ratchet_count(lc) == 2 &&
+              seq_lane_ratchet_rate(lc) == 1,
+              "STEP lock: RATCH RATE 1/64 with the count kept");
+    }
+    u1_knob_mode_slots(0, out);
+    CHECK(strcmp(out[8].label, "RATCH RATE") == 0 &&
+          strcmp(out[8].value, seq_lane_ratch_rate_name(1)) == 0,
+          "STEP: RATCH RATE shows the rate name");
+    CHECK(u1_knob_mode_turn(11, 1, 0) == 1 &&
+          p->track[0].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC,
+          "STEP: K11 SCALE goes CHROM");
+    u1_knob_mode_slots(0, out);
+    CHECK(strcmp(out[11].value, "CHROM") == 0, "STEP: SCALE shows CHROM");
+    CHECK(u1_knob_mode_turn(11, -1, 0) == 1 &&
+          p->track[0].ugen.scale == SEQ_UGEN_SCALE_LOCK,
+          "STEP: K11 SCALE back to LOCK");
+
     /* Discrete: one index per detent.  ACTION 0 -> 1, not 5. */
     CHECK(u1_knob_mode_turn(13, 1, 0) == 1, "STEP lock: K13 (ACTION) turns");
     CHECK(step_lane_at(0, 0, 2, STEP_PARAM_ACTION) == 1,
@@ -910,6 +932,33 @@ static void test_step_board(void)
           "STEP: the global value is the one shown");
     CHECK(step_lane_selected(0, NULL, NULL) == 1,
           "STEP: a global turn keeps the lock");
+
+    /* Sweep: with a ratcheted step selected (so the RATCH knobs act),
+     * every one of the fifteen knobs changes what its cell shows. */
+    {
+        int k;
+
+        for (k = 0; k < 15; k++) {
+            char before[sizeof out[k].value];
+            int dir = 1;
+
+            u1_knob_mode_slots(0, out);
+            memcpy(before, out[k].value, sizeof before);
+            if (u1_knob_mode_turn(k, dir, 0) != 1 ||
+                (u1_knob_mode_slots(0, out),
+                 strcmp(out[k].value, before) == 0)) {
+                dir = -1;           /* at the top of its range */
+                (void)u1_knob_mode_turn(k, dir, 0);
+                u1_knob_mode_slots(0, out);
+            }
+            CHECK(strcmp(out[k].value, before) != 0,
+                  "STEP sweep: every knob changes its cell");
+            if (strcmp(out[k].value, before) == 0)
+                fprintf(stderr, "  sweep: K%d %s stuck at %s\n", k,
+                        out[k].label, before);
+            (void)u1_knob_mode_turn(k, -dir, 0);    /* put it back */
+        }
+    }
 
     /* Back to Brush: the board reads the defaults again. */
     step_lane_clear_selection(0);
