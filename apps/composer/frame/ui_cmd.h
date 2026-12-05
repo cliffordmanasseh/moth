@@ -19,7 +19,7 @@ typedef enum {
     UI_CMD_SESSION,
     UI_CMD_SAMPLE_EDIT,         /* a = track, b = op, c = arg                */
     UI_CMD_TEMPO_NUDGE,         /* value = signed BPM delta                 */
-    UI_CMD_MUTE_GROUP,          /* a = 16-bit mask, b = set/OR/clear        */
+    UI_CMD_MUTE_GROUP,          /* a = 16-bit mask, b = CMD_MUTE_* mode     */
     UI_CMD_COUNT
 } ui_cmd_op_t;
 

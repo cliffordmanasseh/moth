@@ -201,6 +201,13 @@ void control_pendsv(void)
             uint16_t changed;
             uint32_t gid;
 
+            if (c.b == CMD_MUTE_AUDIBLE) {
+                /* MIX audibility (mute/solo/momentary): sequencer only.
+                 * Every track is set, so un-soloing always un-mutes. */
+                composer_seq_mute_sync(&g_la.seq, (uint16_t)c.a);
+                need_la_refresh = 1;
+                break;
+            }
             if (!p) break;
             for (int t = 0; t < PROJ_TRACKS; t++)
                 before |= (uint16_t)((p->track[t].muted & 1u) << t);

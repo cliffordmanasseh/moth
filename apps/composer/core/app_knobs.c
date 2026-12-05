@@ -50,17 +50,21 @@ UI_SIZE void u1_apply_track_audibility(void)
             memset(&c, 0, sizeof c);
             c.type = CMD_PARAM_SET;
             c.scope = (uint8_t)t;
-            c.domain = 5;
+            c.domain = CMD_DOMAIN_ALL_OFF;
             if (cmd_push(&g_cmd, &c) != 0) g_drops++;
         }
     }
-    (void)ui_cmd_mute_group(mute_mask, 0);
+    /* Sequencer mutes follow the effective audibility.  AUDIBLE mode, not
+     * SET: SET would write solo-silenced tracks into the project's muted
+     * flags (and push undo for them), and on un-solo the control side would
+     * see no change and leave those tracks silent. */
+    if (ui_cmd_mute_group(mute_mask, CMD_MUTE_AUDIBLE) != 0) g_drops++;
 
     /* MIX owns the per-track mute/solo state; the existing P2TR prefix
      * already carries muted + soloed, so this is the whole persistence
-     * write (no chunk size or version change).  The mute-group command
-     * above writes muted too; writing both here keeps the file correct even
-     * if the command ring is full. */
+     * write (no chunk size or version change).  This is the only writer:
+     * the AUDIBLE mute command above touches the sequencer, not the project,
+     * so a solo never leaks into the saved mutes. */
     {
         proj_project_t *p = proj_get();
 
