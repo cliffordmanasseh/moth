@@ -162,6 +162,7 @@ typedef enum {
     MOD_LFO_SQR,
     MOD_LFO_SH,
     MOD_LFO_RND,
+    MOD_LFO_SINE,       /* appended: saved shape indices 0..4 keep meaning */
     MOD_LFO_SHAPE_COUNT
 } mod_lfo_shape_t;
 

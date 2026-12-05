@@ -720,6 +720,12 @@ static void test_lfo_board(void)
     CHECK(ui_mod_knob(&c, 5, 1, 0) == 1, "K5 edits SHAPE");
     ui_mod_knob_map(&c, 0, s15);
     CHECK(strcmp(s15[5].value, "SAW") == 0, "TRI -> SAW");
+    CHECK(ui_mod_knob(&c, 5, 4, 0) == 1, "SHAPE turns on to the last shape");
+    ui_mod_knob_map(&c, 0, s15);
+    CHECK(strcmp(s15[5].value, "SINE") == 0, "SAW -> ... -> SINE");
+    CHECK(ui_mod_knob(&c, 5, -4, 0) == 1, "SHAPE turns back");
+    ui_mod_knob_map(&c, 0, s15);
+    CHECK(strcmp(s15[5].value, "SAW") == 0, "SINE -> ... -> SAW");
     CHECK(ui_mod_knob(&c, 7, -1, 0) == 1, "K7 edits RATE MODE");
     ui_mod_knob_map(&c, 0, s15);
     CHECK(strcmp(s15[7].value, "SYNC") == 0 &&
