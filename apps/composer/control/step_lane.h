@@ -19,8 +19,22 @@
  *
  * All per-step fields (note, velocity, length, glide or sample rack slot
  * on sample tracks, ratchet, ratchet slope/pitch, vibrato, nudge, humanize,
- * chance, action) plus zoom, steps and playhead live directly in
+ * chance, action) plus the step rate, steps and playhead live directly in
  * `proj_pattern_t.lanes`.
+ *
+ * RATE vs ZOOM.  The step rate (`pat->lanes.zoom`, mirrored in `rate`) is
+ * how long one stored step plays; ZOOM is only how many stored steps one
+ * pad column shows.  Turning ZOOM never changes the tempo or the sound:
+ *  - a coarser ZOOM blurs k = zoom / rate steps into one column: the column
+ *    lights when any of its steps has a note; a tap on a lit column clears
+ *    all of that row's notes in it, a tap on a dark one places a note on the
+ *    column's first step;
+ *  - a finer ZOOM than the rate refines the storage (each step becomes f
+ *    steps, notes keep their time and length), so the gaps can be filled;
+ *  - an empty pattern simply takes the ZOOM as its rate (triplets).
+ * The STEP page's pad API (pad, publish, page view, cursor, copy/paste,
+ * play position, STEPS knob) is in view columns; the cell API (cell, on,
+ * locked, commit, steps) stays in stored steps.
  */
 
 #include <stdint.h>
@@ -87,8 +101,9 @@ typedef struct {
 typedef struct {
     step_lane_cell_t cell[STEP_LANES][STEP_MAX_STEPS];
     step_lane_cell_t brush;
-    uint16_t steps;
-    uint8_t zoom;
+    uint16_t steps;                /* stored steps, at `rate`             */
+    uint8_t zoom;                  /* view: page zoom index (4BAR..1/128) */
+    uint8_t rate;                  /* storage: seq_lane_zoom_t            */
     uint8_t playhead;
     int8_t sel_lane;               /* -1 = Brush                          */
     int16_t sel_step;              /* 0..STEP_MAX_STEPS-1 (256 > int8)    */
@@ -219,9 +234,25 @@ step_lane_cell_t *step_lane_cell(int track, int lane, int step);
  * cells directly, then calls this once). */
 void step_lane_gen_commit(int track, proj_pattern_t *pat, int is_sample);
 int step_lane_steps(int track);
+/* ---- view columns (ZOOM) ------------------------------------------------ */
+/* Stored steps per pad column (>= 1). */
+int step_lane_view_k(int track);
+/* Pad columns the pattern spans at the current ZOOM. */
+int step_lane_cols(int track);
+/* Any note / any user lock among the column's steps in this lane. */
+int step_lane_col_on(int track, int lane, int col);
+int step_lane_col_user_locked(int track, int lane, int col);
+/* The selection as a (lane, column) pair; select by column picks the first
+ * note in the column (or its first step when the column is empty). */
+int step_lane_selected_col(int track, int *lane, int *col);
+int step_lane_select_col(int track, int lane, int col);
+/* The ZOOM a turn to `want` lands on (unreachable values are skipped in the
+ * turn's direction), or -1.  *rewrites is set when that ZOOM must rewrite
+ * the pattern (a refine, or an empty pattern's new rate): push undo first. */
+int step_lane_zoom_target(int track, int want, int *rewrites);
 int step_lane_page_count(int track);
-/* The pads show 16 steps from any first step (NEXT/PREV move one step):
- * `first` clamped to 0..steps-16 (0 when the pattern fits on the pads). */
+/* The pads show 16 columns from any first column (NEXT/PREV move one):
+ * `first` clamped to 0..cols-16 (0 when the pattern fits on the pads). */
 int step_lane_clamp_first(int track, int first);
 int step_lane_zoom(int track);
 int step_lane_playhead(int track);
@@ -239,7 +270,7 @@ int step_lane_paste(int track, proj_pattern_t *pat, int first, int is_sample,
 
 /* Playhead column for the frame being drawn: 1 on success. */
 int step_lane_play_pos(int track, uint32_t play_tick, int *page, int *col);
-/* The step under the playhead (0..steps-1), or -1. */
+/* The column under the playhead (0..cols-1), or -1. */
 int step_lane_play_step(int track, uint32_t play_tick);
 /* Publish the lane view into the frame state (LEDs + mini-bar). */
 struct composer_ui_state_s;

@@ -259,14 +259,25 @@ static void test_zoom_reflow(void)
         (void)step_lane_pad(&g, 0, s_pat, 0, c, 0, 150u, 0, 0, test_undo, NULL);
     }
     CHECK(lane_count() == 4, "four steps placed in pat->lanes");
-    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 13, 0) == 1, "zoom to 1/64");
-    CHECK(lane_count() == 4, "reflow keeps every step in pat->lanes");
-    CHECK(s_pat->lanes.zoom == SEQ_LANE_ZOOM_32,
-          "lane block zoom maps 1/64 to fastest seq zoom");
+    /* ZOOM is a view: zooming out blurs, it never re-times the pattern. */
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 7, 0) == 1, "zoom to 1/8");
+    CHECK(lane_count() == 4 && s_pat->lanes.zoom == SEQ_LANE_ZOOM_16,
+          "a coarser ZOOM keeps every step and the 1/16 rate");
+    CHECK(step_lane_view_k(0) == 2 && step_lane_col_on(0, 0, 0) &&
+          step_lane_col_on(0, 0, 1) && !step_lane_col_on(0, 0, 2),
+          "1/8 shows two sixteenths per column");
+    /* Finer than the rate: the storage refines, the notes keep their time. */
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 11, 0) == 1, "zoom to 1/32");
+    CHECK(lane_count() == 4 && s_pat->lanes.zoom == SEQ_LANE_ZOOM_32,
+          "a finer ZOOM refines the rate and keeps every step");
     for (int c = 0; c < 4; c++) {
-        CHECK(step_lane_on(0, 0, c) && lane_at(0, c) != NULL,
-              "the lane still holds the reflowed steps");
+        CHECK(step_lane_on(0, 0, c * 2) && lane_at(0, c * 2) != NULL &&
+              !step_lane_on(0, 0, c * 2 + 1),
+              "each sixteenth is now every other thirty-second");
     }
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 13, 0) == 0 &&
+          s_pat->lanes.zoom == SEQ_LANE_ZOOM_32,
+          "1/64 is finer than any step rate: the turn is refused");
 }
 
 static void test_sample_track(void)

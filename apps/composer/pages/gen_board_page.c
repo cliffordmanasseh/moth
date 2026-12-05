@@ -181,7 +181,7 @@ void gen_board_view(gen_page_view_t *v, int track, int page,
     v->playing = (uint8_t)(playing ? 1 : 0);
     v->page = page;
     v->pages = pc;
-    v->steps = step_lane_steps(track);
+    v->steps = step_lane_cols(track);
     v->active = (hl_knob >= 0 && hl_knob < GEN_PARAM_COUNT)
         ? (uint8_t)hl_knob : 0xFF;
     v->play_col = -1;
@@ -200,11 +200,11 @@ void gen_board_view(gen_page_view_t *v, int track, int page,
     }
     for (lane = 0; lane < GEN_LANES; lane++) {
         for (col = 0; col < STEP_PAGE_STEPS; col++) {
-            int step = page * STEP_PAGE_STEPS + col;
+            int vcol = page * STEP_PAGE_STEPS + col;   /* view column */
 
-            if (step_lane_on(track, lane, step))
+            if (step_lane_col_on(track, lane, vcol))
                 v->note_mask[lane] |= (uint16_t)(1u << col);
-            if (step_lane_user_locked(track, lane, step)) {
+            if (step_lane_col_user_locked(track, lane, vcol)) {
                 v->lock_mask[lane] |= (uint16_t)(1u << col);
                 v->lock_n++;
             }
