@@ -363,6 +363,13 @@ int composer_mute_mask_apply(proj_project_t *proj, seq_t *seq, uint16_t mask)
     return changed;
 }
 
+void composer_seq_mute_sync(seq_t *seq, uint16_t inaudible_mask)
+{
+    if (!seq) return;
+    for (int t = 0; t < PROJ_TRACKS; t++)
+        seq_set_mute(seq, t, (int)((inaudible_mask >> t) & 1u));
+}
+
 void composer_track_colour(int track, uint8_t rgb[3])
 {
     if (!rgb) return;
@@ -2492,7 +2499,7 @@ int composer_ui_cmd_sink(void *user, int op, int a, int b, int c_flag,
         cmd.value = value;
         break;
     case UI_CMD_MUTE_GROUP:
-        if (b < 0 || b > CMD_MUTE_CLEAR) return -1;
+        if (b < 0 || b > CMD_MUTE_AUDIBLE) return -1;
         cmd.type = CMD_MUTE_GROUP;
         cmd.a = (uint16_t)(a & 0xFFFF);
         cmd.b = (uint16_t)b;

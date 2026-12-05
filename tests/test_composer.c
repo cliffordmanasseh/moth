@@ -960,6 +960,22 @@ static void test_d2_commands(void)
           p->track[0].muted == 0 && seq.track[0].cfg.mute == 0,
           "mute mask clears project and sequencer");
 
+    /* MIX solo -> un-solo: AUDIBLE mode mirrors the effective audibility to
+     * the sequencer only.  Soloing T1 silences T2..T16 in the sequencer
+     * without writing their project mutes; un-soloing un-mutes them all. */
+    composer_seq_mute_sync(&seq, 0xFFFEu);
+    check(seq.track[0].cfg.mute == 0 && seq.track[1].cfg.mute == 1 &&
+          seq.track[15].cfg.mute == 1 && p->track[1].muted == 0,
+          "solo mutes the sequencer, not the project");
+    composer_seq_mute_sync(&seq, 0x0000u);
+    {
+        int all_open = 1;
+
+        for (int t = 0; t < PROJ_TRACKS; t++)
+            if (seq.track[t].cfg.mute || p->track[t].muted) all_open = 0;
+        check(all_open, "un-solo restores every track");
+    }
+
     /* CMD_CLIP_RECORD: the target pattern is snapshotted before the clear. */
     {
         proj_pattern_t *clip = proj_pattern(p, 1, 2);
@@ -1778,6 +1794,12 @@ int main(int argc, char **argv)
               cmd_pop(&ring, &out) == 0 && out.type == CMD_MUTE_GROUP &&
               out.a == 0x0005u && out.b == CMD_MUTE_OR,
               "D2: UI_CMD_MUTE_GROUP -> CMD_MUTE_GROUP");
+        check(ui_cmd_mute_group(0xFFFEu, CMD_MUTE_AUDIBLE) == 0 &&
+              cmd_pop(&ring, &out) == 0 && out.type == CMD_MUTE_GROUP &&
+              out.a == 0xFFFEu && out.b == CMD_MUTE_AUDIBLE,
+              "D2: MIX audibility mode passes validation");
+        check(ui_cmd_mute_group(0u, CMD_MUTE_AUDIBLE + 1) != 0,
+              "D2: unknown mute mode rejected");
 
         ui_cmd_set_sink(NULL, NULL);
     }

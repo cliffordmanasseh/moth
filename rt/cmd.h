@@ -71,10 +71,15 @@ typedef enum {
     CMD_SES_CLIP_ENSURE     /* scope = track: give it a clip if it has none */
 } cmd_type_t;
 
-/* CMD_MUTE_GROUP modes: replace / add (OR) / remove (AND NOT). */
-#define CMD_MUTE_SET    0
-#define CMD_MUTE_OR     1
-#define CMD_MUTE_CLEAR  2
+/* CMD_MUTE_GROUP modes: replace / add (OR) / remove (AND NOT) edit the
+ * project's muted flags (with undo).  AUDIBLE only mirrors the MIX
+ * effective audibility (mute ^ momentary, then solo) to the sequencer: it
+ * sets every track's sequencer mute to its mask bit and never touches the
+ * project or the undo stack, so a solo cannot leak into the saved mutes. */
+#define CMD_MUTE_SET     0
+#define CMD_MUTE_OR      1
+#define CMD_MUTE_CLEAR   2
+#define CMD_MUTE_AUDIBLE 3
 
 /* CMD_PARAM_SET domains.  0 is the engine parameter (scope = track).
  * 6 is the global master FX space (scope = CMD_SCOPE_GLOBAL); its address is
