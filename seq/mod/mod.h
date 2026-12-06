@@ -323,7 +323,7 @@ float mod_source(int track, int src);
  * Only configuration is copied; per-block runtime state is not published. */
 typedef struct {
     mod_pin_t pin[MOD_TRACKS][MOD_PINS_PER_TRACK];
-    mod_lfo_cfg_t lfo[4];
+    mod_lfo_cfg_t lfo[MOD_TRACKS][4];
     mod_env_cfg_t env[MOD_TRACKS][2];
     mod_step_cfg_t step[MOD_TRACKS];
     mod_rand_cfg_t rnd[MOD_TRACKS];
@@ -400,22 +400,38 @@ int mod_cmd_apply(int track, int kind, int index, int a, int b, float value);
  * validation as the commands; they return MOD_* and never allocate. */
 int mod_pin_set(int track, int slot, int src, int dest, int depth);
 int mod_pin_clear(int track, int slot);
-int mod_lfo_cfg_set(int lfo, const mod_lfo_cfg_t *cfg);
+int mod_lfo_cfg_set(int track, int lfo, const mod_lfo_cfg_t *cfg);
 int mod_env_cfg_set(int track, int env, const mod_env_cfg_t *cfg);
 int mod_step_cfg_set(int track, const mod_step_cfg_t *cfg);
 int mod_rand_cfg_set(int track, const mod_rand_cfg_t *cfg);
 
+/* Per-track MOD snapshot for synth presets (pins + 4 LFOs + 2 ENVs + STEP +
+ * RAND).  184 bytes, plain-old-data. */
+typedef struct {
+    mod_pin_t pin[MOD_PINS_PER_TRACK];
+    mod_lfo_cfg_t lfo[4];
+    mod_env_cfg_t env[2];
+    mod_step_cfg_t step;
+    mod_rand_cfg_t rnd;
+} mod_track_preset_t;
+
+_Static_assert(sizeof(mod_track_preset_t) == 184, "mod_track_preset_t size");
+
+void mod_track_preset_defaults(mod_track_preset_t *out);
+int mod_track_export(int track, mod_track_preset_t *out);
+int mod_track_import(int track, const mod_track_preset_t *in);
+
 /* ------------------------------------------------------------ persistence --- */
 /* Plain-old-data snapshot, little-endian host layout shared by the board and
- * the host; the caller writes it as the MODS chunk.  Version 1.  mod_load()
- * sanitises every field and rejects a bad version (no older chunk shims). */
-#define MOD_SAVED_VERSION 1u
+ * the host; the caller writes it as the MODS chunk.  Version 2 makes the
+ * four LFOs per-track; mod_load() also upgrades v1 blobs. */
+#define MOD_SAVED_VERSION 2u
 
 typedef struct {
     uint16_t version;
     uint16_t size;
     mod_pin_t pin[MOD_TRACKS][MOD_PINS_PER_TRACK];
-    mod_lfo_cfg_t lfo[4];
+    mod_lfo_cfg_t lfo[MOD_TRACKS][4];
     mod_env_cfg_t env[MOD_TRACKS][2];
     mod_step_cfg_t step[MOD_TRACKS];
     mod_rand_cfg_t rnd[MOD_TRACKS];

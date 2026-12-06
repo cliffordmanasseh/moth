@@ -13,6 +13,7 @@
 #include "engine/engines/sample_names.h"
 #include "seq/harmony/scales.h"
 #include "seq/lane.h"
+#include "seq/gen_unified.h"
 
 #define STEP_SDRAM __attribute__((section(".project_bss"), aligned(16)))
 #define STEP_PAT_MAX_TICKS (16u * PROJ_BAR_TICKS)
@@ -59,10 +60,10 @@ static const step_param_info_t s_params[STEP_PARAM_COUNT] = {
     { "RATCHET",     "RTCH", 1,   8,   1,   STEP_KIND_DISCRETE, 0, 1  },
     { "RATCH SLOPE", "RSLP", -100, 100, 0,  STEP_KIND_BIPOLAR,  0, 1  },
     { "RATCH PITCH", "RPTC", -12, 12,  0,   STEP_KIND_BIPOLAR,  0, 1  },
-    { "VIBRATO",     "VIB",  0,   100, 0,   STEP_KIND_RANGE,    0, 1  },
+    { "RATCH RATE",  "RRTE", 0,   11,  0,   STEP_KIND_DISCRETE, 0, 1  },
     { "STEPS",       "STPS", 1,   128, 16,  STEP_KIND_RANGE,    1, 1  },
     { "NUDGE",       "NUDG", -50, 50,  0,   STEP_KIND_BIPOLAR,  0, 1  },
-    { "HUMANIZE",    "HUMN", 0,   100, 10,  STEP_KIND_RANGE,    0, 1  },
+    { "SCALE",       "SCAL", 0,   1,   0,   STEP_KIND_DISCRETE, 1, 1  },
     { "CHANCE",      "PROB", 0,   100, 100, STEP_KIND_RANGE,    0, 1  },
     { "ACTION",      "ACTN", 0,   7,   0,   STEP_KIND_DISCRETE, 0, 1  },
     { "PLAYHEAD",    "PLAY", 0,   10,  0,   STEP_KIND_DISCRETE, 1, 1  }
@@ -72,6 +73,27 @@ _Static_assert(SMP_PARAM_SAMPLE == 0,
                "seq/out.c lane_sample assumes SMP_PARAM_SAMPLE == 0");
 
 static void step_lane_set_playhead(int track, proj_pattern_t *pat, int idx);
+static int clamp_track(int track);
+
+/* ---- scale: one project scale, each track LOCKs to it or goes CHROM ---- */
+int step_lane_chromatic(int track)
+{
+    const proj_project_t *p = proj_get();
+
+    return p && p->track[clamp_track(track)].ugen.scale ==
+                    SEQ_UGEN_SCALE_CHROMATIC;
+}
+
+void step_lane_track_scale(int track, seq_scale_t *sc)
+{
+    const proj_project_t *p = proj_get();
+    int chrom = !p || step_lane_chromatic(track);
+
+    if (!sc) return;
+    seq_scale_init(sc, p ? (int)p->scale_root % 12 : 0,
+                   chrom ? seq_scale_type_find("chromatic")
+                         : (int)p->scale_type);
+}
 
 const step_param_info_t *step_param_info(int param)
 {
@@ -226,8 +248,12 @@ void step_lane_format(char *out, size_t cap, int param, int value,
     case STEP_PARAM_RPITCH:
         ui_snprintf(out, cap, "%+dST", clamp_int(v, -12, 12));
         break;
-    case STEP_PARAM_VIB:
-    case STEP_PARAM_HUMAN:
+    case STEP_PARAM_RRATE:
+        ui_snprintf(out, cap, "%s", seq_lane_ratch_rate_name(v));
+        break;
+    case STEP_PARAM_SCALE:
+        ui_snprintf(out, cap, "%s", v ? "CHROM" : "LOCK");
+        break;
     case STEP_PARAM_CHANCE:
         ui_snprintf(out, cap, "%d%%", clamp_int(v, 0, 100));
         break;
@@ -275,7 +301,7 @@ int step_lane_step_value(int param, int value, int detents, int shift,
             int rem = detents > 0 ? detents : -detents;
             int cur = clamp_int(value, lo, hi);
 
-            seq_scale_init(&sc, (int)p->scale_root % 12, (int)p->scale_type);
+            step_lane_track_scale(s_ctx_track >= 0 ? s_ctx_track : 0, &sc);
             while (rem > 0) {
                 int cand = cur + dir;
 
@@ -449,12 +475,11 @@ static void refine_cell(step_lane_cell_t *c, int f)
         len = m >= 64 ? 255 : clamp_int(198 + m, 201, 254);
     }
     c->v[STEP_PARAM_LEN] = (int16_t)len;
-    /* NUDGE and HUMANIZE are fractions of a step: scale them to keep their
-     * ticks (a nudge past half a new step is clamped there). */
+    /* NUDGE is a fraction of a step: scale it to keep its ticks (a nudge
+     * past half a new step is clamped there).  RATCH RATE is a note value
+     * and stays. */
     c->v[STEP_PARAM_NUDGE] =
         (int16_t)clamp_int(c->v[STEP_PARAM_NUDGE] * f, -50, 50);
-    c->v[STEP_PARAM_HUMAN] =
-        (int16_t)clamp_int(c->v[STEP_PARAM_HUMAN] * f, 0, 100);
 }
 
 /* Refine the storage to `nr` (f times finer).  0 when the pattern would not
@@ -521,12 +546,11 @@ static void lane_write(proj_pattern_t *pat, int lane, int step,
     l->glide = is_sample
         ? (uint8_t)(clamp_int(c->v[STEP_PARAM_GLIDE], 1, 64) - 1)
         : (uint8_t)clamp_int(c->v[STEP_PARAM_GLIDE], 0, 100);
-    l->ratchet = (uint8_t)clamp_int(c->v[STEP_PARAM_RATCH], 1, 8);
+    l->ratchet = seq_lane_ratchet_pack(c->v[STEP_PARAM_RATCH],
+                                       c->v[STEP_PARAM_RRATE]);
     l->rslope = (int8_t)clamp_int(c->v[STEP_PARAM_RSLOPE], -100, 100);
     l->rpitch = (int8_t)clamp_int(c->v[STEP_PARAM_RPITCH], -12, 12);
-    l->vibrato = (uint8_t)clamp_int(c->v[STEP_PARAM_VIB], 0, 100);
     l->nudge = (int8_t)clamp_int(c->v[STEP_PARAM_NUDGE], -50, 50);
-    l->humanize = (uint8_t)clamp_int(c->v[STEP_PARAM_HUMAN], 0, 100);
     l->chance = (uint8_t)clamp_int(c->v[STEP_PARAM_CHANCE], 0, 100);
     l->action = (uint8_t)clamp_int(c->v[STEP_PARAM_ACTION], 0,
                                    SEQ_LANE_ACT_COUNT - 1);
@@ -626,12 +650,11 @@ void step_lane_enter(int track, proj_pattern_t *pat)
                 c->v[STEP_PARAM_GLIDE] = (l->flags & SEQ_LANE_FLAG_SAMPLE)
                     ? (int16_t)clamp_int((int)l->glide + 1, 1, 64)
                     : (int16_t)l->glide;
-                c->v[STEP_PARAM_RATCH] = l->ratchet ? l->ratchet : 1;
+                c->v[STEP_PARAM_RATCH] = (int16_t)seq_lane_ratchet_count(l);
                 c->v[STEP_PARAM_RSLOPE] = l->rslope;
                 c->v[STEP_PARAM_RPITCH] = l->rpitch;
-                c->v[STEP_PARAM_VIB] = l->vibrato;
+                c->v[STEP_PARAM_RRATE] = (int16_t)seq_lane_ratchet_rate(l);
                 c->v[STEP_PARAM_NUDGE] = l->nudge;
-                c->v[STEP_PARAM_HUMAN] = l->humanize;
                 c->v[STEP_PARAM_CHANCE] = l->chance;
                 c->v[STEP_PARAM_ACTION] = l->action;
                 if (seq_lane_link_src(l) >= 0)
@@ -669,6 +692,7 @@ int step_lane_value(int track, int lane, int step, int param)
     if (pi->global) {
         if (param == STEP_PARAM_ZOOM) return t->zoom;
         if (param == STEP_PARAM_STEPS) return step_lane_cols(track);
+        if (param == STEP_PARAM_SCALE) return step_lane_chromatic(track);
         return t->playhead;
     }
     if (t->sel_lane >= 0 && t->sel_lane < STEP_LANES && t->sel_step >= 0 &&
@@ -745,6 +769,17 @@ int step_lane_set(int track, proj_pattern_t *pat, int param, int value,
     }
     if (param == STEP_PARAM_PLAYHEAD) {
         step_lane_set_playhead(track, pat, v);
+        return 1;
+    }
+    if (param == STEP_PARAM_SCALE) {
+        /* The track's notes lock to the project scale or go chromatic
+         * (STEP NOTE, PIANO rows, R-NOTE and the generators). */
+        proj_project_t *p = proj_get();
+        int tr = clamp_track(track);
+
+        if (!p || v == step_lane_chromatic(track)) return 0;
+        p->track[tr].ugen.scale = (uint8_t)(v ? SEQ_UGEN_SCALE_CHROMATIC
+                                              : SEQ_UGEN_SCALE_LOCK);
         return 1;
     }
     if (t->sel_lane >= 0 && t->sel_lane < STEP_LANES && t->sel_step >= 0) {
@@ -1275,12 +1310,9 @@ int step_lane_toggle_view(int track, int is_drum)
     return v;
 }
 
-static void roll_scale(seq_scale_t *sc)
+static void roll_scale(int track, seq_scale_t *sc)
 {
-    const proj_project_t *p = proj_get();
-
-    seq_scale_init(sc, p ? p->scale_root : 0,
-                   p ? p->scale_type : seq_scale_type_find("chromatic"));
+    step_lane_track_scale(track, sc);
 }
 
 static int deg_note(const seq_scale_t *sc, int deg)
@@ -1329,7 +1361,7 @@ int step_roll_row_note(int track, int row)
     int n;
 
     if (row < 0 || row >= STEP_LANES) return -1;
-    roll_scale(&sc);
+    roll_scale(track, &sc);
     n = deg_note(&sc, roll_base(track, &sc) + (STEP_LANES - 1 - row));
     if (n < SEQ_LANE_NOTE_MIN || n > SEQ_LANE_NOTE_MAX) return -1;
     return n;
@@ -1341,7 +1373,7 @@ int step_roll_row_is_root(int track, int row)
     int n = step_roll_row_note(track, row);
 
     if (n < 0) return 0;
-    roll_scale(&sc);
+    roll_scale(track, &sc);
     return ((n - (int)sc.root) % 12 + 12) % 12 == 0;
 }
 
@@ -1349,7 +1381,7 @@ void step_roll_scroll(int track, int rows)
 {
     seq_scale_t sc;
 
-    roll_scale(&sc);
+    roll_scale(track, &sc);
     track = clamp_track(track);
     s_roll_base[track] = (int16_t)deg_note(&sc, roll_base(track, &sc) + rows);
     (void)roll_base(track, &sc);
@@ -1394,7 +1426,7 @@ static void roll_follow(int track, int first, int opened)
     if (opened ? (vis_lo >= 0 && vis_hi >= 0 && lo >= vis_lo && hi <= vis_hi)
                : shown)
         return;
-    roll_scale(&sc);
+    roll_scale(track, &sc);
     deg = note_deg(&sc, lo);
     if (deg_note(&sc, deg) > lo) deg--;    /* off-scale: the row below it */
     s_roll_base[tr] = (int16_t)deg_note(&sc, deg);

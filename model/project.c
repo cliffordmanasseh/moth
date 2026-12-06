@@ -83,17 +83,16 @@ typedef struct {
  * layout; a record from another version is ignored and the track keeps the
  * defaults proj_init() set.  v2 replaces the retired Ratch/Glide probability
  * pair with the OCT RANGE knob; v1 records are not migrated (no shim). */
-#define P2UG_VERSION 2u
+#define P2UG_VERSION 3u
 typedef struct {
     uint8_t version;
     uint8_t track;
     uint8_t source;
     uint8_t armed;
     uint8_t voices;
-    uint8_t root;
     uint8_t scale;
     uint8_t oct_range;
-    uint8_t pad[4];
+    uint8_t pad[5];
     uint32_t seed;
     float algo[SEQ_UGEN_PARAMS];
 } p2_ugen_t;
@@ -129,8 +128,12 @@ typedef struct {
  *
  * v11: the header no longer stores swing and a pattern (P2PT) no longer
  * carries the unplayed note list.  Older files are rejected; no shim is
- * written. */
-#define P2_VERSION 11u
+ * written.
+ *
+ * v12: a lane cell is 14 bytes (step vibrato and humanize are gone), a
+ * ratchet carries its RATCH RATE in the high nibble, and P2UG v3 drops the
+ * per-track root (one project root/scale). */
+#define P2_VERSION 12u
 
 #if defined(__arm__)
 /* Project model in its own SDRAM window (the 4 MB .sdram_bss region is
@@ -953,7 +956,6 @@ int proj_bg_step(size_t max_bytes)
                     tr->ugen.source = rec->source;
                     tr->ugen.armed = rec->armed;
                     tr->ugen.voices = rec->voices;
-                    tr->ugen.root = rec->root;
                     tr->ugen.scale = rec->scale;
                     tr->ugen.oct_range = rec->oct_range;
                     tr->ugen.seed = rec->seed;
@@ -1101,7 +1103,6 @@ int proj_add_chunks(seq_persist_writer_t *w, const proj_project_t *p)
             u.source = tr->ugen.source;
             u.armed = tr->ugen.armed;
             u.voices = tr->ugen.voices;
-            u.root = tr->ugen.root;
             u.scale = tr->ugen.scale;
             u.oct_range = tr->ugen.oct_range;
             u.seed = tr->ugen.seed;
@@ -1465,7 +1466,6 @@ int proj_load(proj_project_t *p, const void *buf, size_t len)
                 tr->ugen.source = rec->source;
                 tr->ugen.armed = rec->armed;
                 tr->ugen.voices = rec->voices;
-                tr->ugen.root = rec->root;
                 tr->ugen.scale = rec->scale;
                 tr->ugen.oct_range = rec->oct_range;
                 tr->ugen.seed = rec->seed;

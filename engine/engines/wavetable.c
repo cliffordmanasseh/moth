@@ -697,7 +697,7 @@ static void wt_note_on(void *state, const void *track_cache,
     for (i = 0; i < WTENV_TARGETS; i++) v->env_rel[i] = 0;
 }
 
-/* Block-rate pitch (glide/vibrato): re-derive the base frequencies and scale
+/* Block-rate pitch (glide): re-derive the base frequencies and scale
  * the running phase increments by the ratio.  The envelopes, the wavetable
  * position and the phases are untouched, so a glide never retriggers. */
 static void wt_retune(void *state, int note, int16_t cents)

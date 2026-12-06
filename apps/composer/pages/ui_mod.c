@@ -298,7 +298,7 @@ static void build_cell(int cell, char *vbuf, size_t cap, cell_info_t *ci)
     if (cell == 4) return;
 
     if (src <= MOD_SRC_L4) {
-        const mod_lfo_cfg_t *lfo = &s.v.vm.lfo[src];
+        const mod_lfo_cfg_t *lfo = &s.v.vm.lfo[s.v.track][src];
 
         if (cell == 5) {
             ci->label = "SHAPE"; ci->field = PF_SHAPE;
@@ -481,7 +481,7 @@ static int send_editor(int field, int raw)
         case PF_SHAPE:
             return send_cmd(MOD_CMD_LFO, lfo, MOD_LFO_P_SHAPE, raw, 0.0f);
         case PF_RATE:
-            if (s.v.vm.lfo[lfo].rate_mode == MOD_RATE_HZ)
+            if (s.v.vm.lfo[s.v.track][lfo].rate_mode == MOD_RATE_HZ)
                 return send_cmd(MOD_CMD_LFO, lfo, MOD_LFO_P_RATE_HZ, 0,
                                 (float)raw * 0.1f);
             return send_cmd(MOD_CMD_LFO, lfo, MOD_LFO_P_SYNC, raw, 0.0f);
@@ -571,7 +571,7 @@ static int field_default(int field, int *raw)
     case PF_PHASE: *raw = 0; break;
     case PF_RETRIG: *raw = MOD_RETRIG_FREE; break;
     case PF_FADE: *raw = 0; break;
-    case PF_SCOPE: *raw = MOD_SCOPE_GLOBAL; break;
+    case PF_SCOPE: *raw = MOD_SCOPE_TRACK; break;
     case PF_ATTACK: *raw = 10; break;
     case PF_DECAY: *raw = 300; break;
     case PF_SUSTAIN: *raw = 70; break;
@@ -596,7 +596,7 @@ static int field_default(int field, int *raw)
  * turn's direction, and a fine turn back across the boot rate stops on it. */
 static int apply_rate(const cell_info_t *ci, int delta, int shift, int reset)
 {
-    const mod_lfo_cfg_t *lfo = &s.v.vm.lfo[s.fsrc];
+    const mod_lfo_cfg_t *lfo = &s.v.vm.lfo[s.v.track][s.fsrc];
     float def = mod_lfo_boot_rate_hz(s.fsrc), cur = lfo->rate_hz, hz;
     int ok;
 

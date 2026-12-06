@@ -197,6 +197,23 @@ static seq_lane_ev_t *ev_alloc(seq_stepseq_t *ss, uint32_t due, int kind,
 /* Drop a lane's pending note-off (the lane is being retargeted/retriggered
  * before its previous note's length ran out) and compact immediately so
  * cancelled slots are freed right away and no tombstones linger. */
+/* Drop a lane's pending ratchet repeats (a new step attacks the lane). */
+static void ev_cancel_burst(seq_stepseq_t *ss, int lane)
+{
+    int i, w = 0;
+    int n = (int)ss->nev;
+
+    for (i = 0; i < n; i++) {
+        if (ss->ev[i].kind == SEQ_LANE_EV_ON &&
+            (ss->ev[i].burst & SEQ_LANE_BURST_CONT) &&
+            ss->ev[i].lane == (uint8_t)lane)
+            continue;
+        if (w != i) ss->ev[w] = ss->ev[i];
+        w++;
+    }
+    ss->nev = (uint8_t)w;
+}
+
 static void ev_cancel_off(seq_stepseq_t *ss, int lane)
 {
     int i, w = 0;
@@ -258,7 +275,6 @@ static void emit_event(seq_stepseq_t *ss, seq_emit_fn emit, void *user,
                    : (uint8_t)SEQ_EVF_OFF;
     if (on) {
         out.lane_glide_ms = (uint16_t)((uint32_t)e->glide * 10u);
-        out.lane_vibrato = e->vibrato;
         out.lane_sample = e->sample;
         out.lane_glide_from = e->glide_from;
     }
@@ -277,6 +293,24 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
         e = ss->ev[0];
         ev_remove(ss, 0);
         lane = e.lane;
+        /* A ratchet repeat ends its burst when the lane's next step attack
+         * lands on the same tick (queued earlier, it yields to it), or when
+         * its own step was cleared or lost its ratchet meanwhile. */
+        if (e.kind == SEQ_LANE_EV_ON && (e.burst & SEQ_LANE_BURST_CONT)) {
+            const seq_lane_step_t *src =
+                seq_lane_cell_const(ss->pat, lane, e.burst_step);
+            int j, step_due = 0;
+
+            for (j = 0; j < (int)ss->nev && ss->ev[j].due <= ss->tick; j++)
+                if (ss->ev[j].kind == SEQ_LANE_EV_ON &&
+                    !(ss->ev[j].burst & SEQ_LANE_BURST_CONT) &&
+                    ss->ev[j].lane == (uint8_t)lane)
+                    step_due = 1;
+            if (step_due || !src || !(src->flags & SEQ_LANE_FLAG_ON) ||
+                (seq_lane_ratchet_count(src) <= 1 &&
+                 src->action != SEQ_LANE_ACT_RATCH))
+                continue;
+        }
         if (e.kind == SEQ_LANE_EV_OFF) {
             int j, keep_legato = 0;
 
@@ -297,6 +331,10 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
                     ss->sound &= (uint8_t)~(1u << lane);
             }
         } else {
+            /* A step's own attack ends any ratchet still repeating on this
+             * lane: a beat-synced burst (up to a bar apart) must not fire
+             * over, or cut, the next note. */
+            if (!(e.burst & SEQ_LANE_BURST_CONT)) ev_cancel_burst(ss, lane);
             /* A lane is monophonic.  A retarget step (glide > 0 or length
              * > 100 %) keeps the sounding voice and just moves it; any
              * other attack releases the old note first. */
@@ -327,14 +365,16 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
                     off->length = 0;
                 }
             }
-            if (e.burst_left > 0) {
+            if ((e.burst & SEQ_LANE_BURST_LEFT) > 0u) {
                 /* The next repeat: same lane, pitch offset accumulated in
                  * cents, velocity moved by the slope, re-attacked. */
                 seq_lane_ev_t *nx = ev_alloc(ss, e.due + e.burst_gap,
                                              SEQ_LANE_EV_ON, lane);
 
                 if (nx) {
-                    int32_t blen = (int32_t)e.burst_gap * 3 / 4;
+                    /* Every hit of a burst is as long as the first one
+                     * (3/4 of the gap in AUTO, LENGTH at a RATCH RATE). */
+                    int32_t blen = (int32_t)e.length;
 
                     if (blen < 1) blen = 1;
                     nx->note = e.note;
@@ -345,9 +385,10 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
                         -SEQ_LANE_CENTS_MAX, SEQ_LANE_CENTS_MAX);
                     nx->length = (uint16_t)blen;
                     nx->glide = 0;
-                    nx->vibrato = e.vibrato;
                     nx->sample = e.sample;
-                    nx->burst_left = (uint8_t)(e.burst_left - 1);
+                    nx->burst = (uint8_t)(SEQ_LANE_BURST_CONT |
+                        ((e.burst & SEQ_LANE_BURST_LEFT) - 1u));
+                    nx->burst_step = e.burst_step;
                     nx->burst_gap = e.burst_gap;
                     nx->burst_pitch = e.burst_pitch;
                     nx->burst_slope = e.burst_slope;
@@ -411,7 +452,7 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
 
         /* RATCHET: the field always sets the repeat count; the RATCH action
          * forces a burst even when the field is 1 (4 repeats). */
-        repeats = clamp_i(c->ratchet, 1, 8);
+        repeats = seq_lane_ratchet_count(c);
         if (c->action == SEQ_LANE_ACT_RATCH && repeats < 4) repeats = 4;
 
         if (c->length <= 200u) {
@@ -422,19 +463,19 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
             total = (int32_t)(d * mult);
         }
         if (total < 1) total = 1;
-        gap = repeats > 1 ? total / repeats : total;
+        if (repeats > 1 && seq_lane_ratch_rate_ticks(seq_lane_ratchet_rate(c))) {
+            /* RATCH RATE: the repeats sit on the beat, `rate` apart; each
+             * hit keeps the step's LENGTH, at most 3/4 of the gap. */
+            gap = (int32_t)seq_lane_ratch_rate_ticks(seq_lane_ratchet_rate(c));
+            if (total > gap * 3 / 4) total = gap * 3 / 4;
+            if (total < 1) total = 1;
+        } else {
+            gap = repeats > 1 ? total / repeats : total;
+        }
         if (gap < 1) gap = 1;
 
-        /* NUDGE shifts the attack by up to half a step either way.
-         * HUMANIZE adds +-10 % of a step of timing jitter (100 % = +-10 %)
-         * and the velocity jitter is applied above. */
+        /* NUDGE shifts the attack by up to half a step either way. */
         delay = ((int32_t)c->nudge * (int32_t)d) / 100;
-        if (c->humanize > 0u) {
-            int32_t j = ((int32_t)d * (int32_t)c->humanize) / 1000;
-
-            if (j < 1) j = 1;
-            delay += (int32_t)(nd(ss, SEQ_R_LANE_TIME) % (uint32_t)(2 * j + 1)) - j;
-        }
         due = (int32_t)start + delay;
         if (due < (int32_t)ss->tick) due = (int32_t)ss->tick;
         if (first && due < (int32_t)start) due = (int32_t)start;
@@ -454,12 +495,12 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
             ss->played[lane] = (uint8_t)note;
             e->velocity = (uint8_t)clamp_i(vel, 1, 127);
             e->cents = c->cents;
-            e->length = (uint16_t)(repeats > 1 ? (uint32_t)(gap * 3 / 4) :
-                                   (uint32_t)total);
+            e->length = (uint16_t)(repeats > 1 &&
+                                   !seq_lane_ratch_rate_ticks(seq_lane_ratchet_rate(c))
+                                   ? (uint32_t)(gap * 3 / 4) : (uint32_t)total);
             if (e->length < 1) e->length = 1;
             e->flags = flags;
             e->glide = is_sample ? 0u : c->glide;
-            e->vibrato = c->vibrato;
             e->sample = is_sample
                 ? (uint8_t)(clamp_i(c->glide, 0, 63) + 1) : 0u;
             /* A glide link slides from another lane's previous note. */
@@ -475,7 +516,8 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
                     else if (sc) e->glide_from = sc->note;
                 }
             }
-            e->burst_left = (uint8_t)(repeats > 1 ? repeats - 1 : 0);
+            e->burst = (uint8_t)(repeats > 1 ? repeats - 1 : 0);
+            e->burst_step = (uint8_t)step;
             e->burst_gap = (uint16_t)gap;
             /* Pitch: rpitch semitones spread over the burst, in cents, added
              * to the note's per-note pitch offset each repeat. */

@@ -9,6 +9,7 @@
 
 #include <string.h>
 
+#include "seq/gen_unified.h"
 #include "seq/lane.h"
 #include "seq/seq.h"
 #include "seq/stepseq.h"
@@ -105,7 +106,11 @@ static void bind_track(step_play_t *sp, seq_la_t *la,
                        int transport)
 {
     const seq_lane_pattern_t *pat = active_lanes(proj, track);
-    uint16_t mask = rotated_scale(la ? &la->seq : NULL);
+    /* R-NOTE picks from the project scale, or any semitone on a CHROM
+     * track. */
+    uint16_t mask = (proj && track >= 0 && track < PROJ_TRACKS &&
+                     proj->track[track].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC)
+        ? 0x0FFFu : rotated_scale(la ? &la->seq : NULL);
 
     if (!sp || !la || !pat) return;
     if (sp->bound[track] && sp->pat[track] == pat) {

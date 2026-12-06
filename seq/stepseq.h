@@ -10,9 +10,8 @@
  * existing lookahead/engine adapter unchanged:
  *
  *   - ev->lane carries the lane index + 1 (1..8).
- *   - ev->cents, lane_glide_ms (0..1000 ms), lane_vibrato (0..100 %) and
- *     lane_sample carry the step's pitch offset, glide, vibrato and sample
- *     slot.
+ *   - ev->cents, lane_glide_ms (0..1000 ms) and lane_sample carry the
+ *     step's pitch offset, glide and sample slot.
  *   - SEQ_EVF_SLIDE / SEQ_EVF_TIE on a note-on ask the adapter to retarget
  *     the lane's active voice instead of allocating a new one; the engine's
  *     per-voice cents ramp slews the pitch over the glide time.
@@ -38,6 +37,10 @@ extern volatile uint32_t g_stepseq_ev_dropped;
 #define SEQ_LANE_EV_ON  0
 #define SEQ_LANE_EV_OFF 1
 
+/* seq_lane_ev_t.burst */
+#define SEQ_LANE_BURST_CONT 0x80u
+#define SEQ_LANE_BURST_LEFT 0x0Fu
+
 typedef struct {
     uint32_t due;           /* absolute 96 PPQN tick                      */
     uint8_t kind;           /* SEQ_LANE_EV_ON / OFF                       */
@@ -48,14 +51,18 @@ typedef struct {
     uint16_t length;        /* note length in ticks                       */
     uint8_t flags;          /* SEQ_EVF_SLIDE / TIE / RATCHET on an on     */
     uint8_t glide;          /* 10 ms units                                */
-    uint8_t vibrato;        /* 0..100 %                                   */
-    uint8_t burst_left;     /* repeats still to fire after this one       */
+    uint8_t burst;          /* bit 7: a ratchet repeat (not a step's own
+                             * attack); bits 0-3: repeats still to fire  */
+    uint8_t burst_step;     /* the step the burst belongs to              */
     uint16_t burst_gap;     /* ticks between repeats                      */
     int16_t burst_pitch;    /* cents added per repeat                     */
     int16_t burst_slope;    /* velocity change per repeat                 */
     uint8_t sample;         /* 1..64 = rack slot 0..63, 0 = track default */
     uint8_t glide_from;     /* glide link source note, 0 = own lane       */
 } seq_lane_ev_t;
+_Static_assert(sizeof(seq_lane_ev_t) == 24, "lane event stays 24 bytes");
+_Static_assert(SEQ_LANE_MAX_STEPS <= 256, "burst_step is a uint8_t");
+_Static_assert(8 - 1 <= SEQ_LANE_BURST_LEFT, "7 repeats left fit the burst byte");
 
 typedef struct {
     float sample_rate;

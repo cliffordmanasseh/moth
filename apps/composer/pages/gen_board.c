@@ -2,7 +2,7 @@
  * SOURCE carousel, the hardware actions and the USER_LOCK pads.
  *
  * The generator side is the unified core (seq/gen_unified.h): the
- * per-track state (source, armed, root, scale, voices, SEED, OCT RANGE,
+ * per-track state (source, armed, scale, voices, SEED, OCT RANGE,
  * the seven Algo values) lives in proj_track_t.ugen and the filled grid in
  * proj_pattern_t.lanes.  This file owns only the page: carousel focus, the
  * board's formatting and turn rules, FOLLOW, and keeping the STEP page's UI
@@ -41,17 +41,6 @@ static int clamp_i(int v, int lo, int hi)
 static int clamp_track(int track)
 {
     return (track < 0 || track >= PROJ_TRACKS) ? 0 : track;
-}
-
-static const char *s_note_names[12] = {
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
-};
-
-static void fmt_note(int note, char *out, size_t cap)
-{
-    int p = clamp_i(note, 0, 127);
-
-    ui_snprintf(out, cap, "%s%d", s_note_names[p % 12], p / 12 - 1);
 }
 
 /* The ALGO knob at a physical knob index, or -1. */
@@ -150,7 +139,7 @@ int gen_board_user_locked(int track, int lane, int step)
     return seq_ugen_get_lock(proj_get(), t, pidx, lane, step) != 0;
 }
 
-/* The common knob values.  Root/scale/voices/seed/oct range come from the
+/* The common knob values.  Scale/voices/seed/oct range come from the
  * project state; zoom, steps and playhead are the page's step settings. */
 int gen_board_value_int(int track, int knob)
 {
@@ -159,8 +148,8 @@ int gen_board_value_int(int track, int knob)
 
     if (!u) return 0;
     switch (knob) {
-    case 0:  return (int)u->root;
-    case 1:  return (int)u->scale;
+    case 0:  return 0;      /* K1 is empty: the root is the project's */
+    case 1:  return u->scale == SEQ_UGEN_SCALE_CHROMATIC ? 1 : 0;
     case 2:  return (int)u->voices;
     case 3:  return (int)u->seed;
     case 4:  return step_lane_zoom(t);
@@ -261,8 +250,9 @@ static void gen_board_format(int track, int knob, char *out, size_t cap)
         return;
     }
     switch (knob) {
-    case 0: fmt_note((int)u->root, out, cap); break;
-    case 1: ui_snprintf(out, cap, "%s", gen_board_scale_name((int)u->scale));
+    case 0: ui_snprintf(out, cap, "-"); break;
+    case 1: ui_snprintf(out, cap, "%s",
+                        u->scale == SEQ_UGEN_SCALE_CHROMATIC ? "CHROM" : "LOCK");
         break;
     case 2: ui_snprintf(out, cap, "%d", (int)u->voices); break;
     case 3: {
@@ -308,7 +298,7 @@ static const char *knob_label(int track, int knob)
         return p->short_label;
     }
     switch (knob) {
-    case 0:  return "ROOT";
+    case 0:  return "-";
     case 1:  return "SCALE";
     case 2:  return "VOICES";
     case 3:  return "SEED";
@@ -347,9 +337,9 @@ int gen_board_knob_map(int track, ui_knob_slot_t out[GEN_PARAM_COUNT])
             }
         } else {
             switch (knob) {
-            case 0:  raw = u->root; lo = 24.0f; hi = 60.0f; break;
-            case 1:  raw = u->scale; lo = 0.0f;
-                hi = (float)(GEN_SCALES - 1); break;
+            case 0:  raw = 0.0f; lo = 0.0f; hi = 1.0f; break;
+            case 1:  raw = u->scale == SEQ_UGEN_SCALE_CHROMATIC ? 1.0f : 0.0f;
+                lo = 0.0f; hi = 1.0f; break;
             case 2:  raw = u->voices; lo = 1.0f; hi = 8.0f; break;
             case 3:  raw = (float)u->seed; lo = 0.0f;
                 hi = (float)SEQ_UGEN_SEED_MAX; break;
@@ -365,6 +355,8 @@ int gen_board_knob_map(int track, ui_knob_slot_t out[GEN_PARAM_COUNT])
         }
         ui_knob_slot_set_range(&out[knob], knob_label(t, knob), val,
                                raw, lo, hi, knob);
+        /* K1 is empty: one project root, set in SETTINGS. */
+        if (knob == 0 && ai < 0) out[knob].mapped = 0;
     }
     return 0;
 }
@@ -429,12 +421,11 @@ static void sync_ui_from_lanes(int track, proj_pattern_t *pat, int is_sample)
             c->v[STEP_PARAM_GLIDE] = (lc->flags & SEQ_LANE_FLAG_SAMPLE)
                 ? clamp_i((int)lc->glide + 1, 1, 64)
                 : lc->glide;
-            c->v[STEP_PARAM_RATCH] = lc->ratchet ? lc->ratchet : 1;
+            c->v[STEP_PARAM_RATCH] = (int16_t)seq_lane_ratchet_count(lc);
             c->v[STEP_PARAM_RSLOPE] = lc->rslope;
             c->v[STEP_PARAM_RPITCH] = lc->rpitch;
-            c->v[STEP_PARAM_VIB] = lc->vibrato;
+            c->v[STEP_PARAM_RRATE] = (int16_t)seq_lane_ratchet_rate(lc);
             c->v[STEP_PARAM_NUDGE] = lc->nudge;
-            c->v[STEP_PARAM_HUMAN] = lc->humanize;
             c->v[STEP_PARAM_CHANCE] = lc->chance;
             c->v[STEP_PARAM_ACTION] = lc->action;
         }
@@ -517,25 +508,20 @@ int gen_board_knob(int track, int knob, int detents, int shift,
         }
     } else {
         switch (knob) {
-        case 0: {
-            int step = shift ? 12 : 1;
-            int nv = clamp_i((int)u->root + detents * step, 24, 60);
-
-            if (nv != (int)u->root) {
-                if (undo) undo(user, pat);
-                (void)seq_ugen_set_param_p(p, t, pidx,
-                                           SEQ_UGEN_P_ROOT + 7, (float)nv);
-                changed = 1;
-            }
+        case 0:
+            /* K1 is empty: the root is the project's (SETTINGS). */
             break;
-        }
         case 1: {
-            int nv = clamp_i((int)u->scale + detents, 0, GEN_SCALES - 1);
+            /* SCALE: lock to the project scale, or play chromatic. */
+            int cur = u->scale == SEQ_UGEN_SCALE_CHROMATIC ? 1 : 0;
+            int nv = clamp_i(cur + detents, 0, 1);
 
-            if (nv != (int)u->scale) {
+            if (nv != cur) {
                 if (undo) undo(user, pat);
-                (void)seq_ugen_set_param_p(p, t, pidx,
-                                           SEQ_UGEN_P_SCALE + 7, (float)nv);
+                (void)seq_ugen_set_param_p(
+                    p, t, pidx, SEQ_UGEN_P_SCALE + 7,
+                    (float)(nv ? SEQ_UGEN_SCALE_CHROMATIC
+                               : SEQ_UGEN_SCALE_LOCK));
                 changed = 1;
             }
             break;
@@ -739,7 +725,7 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
     if (!pat || !u) return 0;
     if (undo) undo(user, pat);
     rng ^= 0x2545F491u;
-    seq_scale_init(&sc, (int)u->root % 12, gen_board_scale_type((int)u->scale));
+    step_lane_track_scale(track, &sc);
     for (lane = 0; lane < GEN_LANES; lane++) {
         for (col = 0; col < STEP_PAGE_STEPS * k; col++) {
             int step = first * k + col;
@@ -759,8 +745,8 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
 
                 c->on = 1;
                 c->v[STEP_PARAM_NOTE] = (int16_t)clamp_i(
-                    (int)(u->root / 12) * 12 + seq_scale_degree(&sc, deg),
-                    24, 84);
+                    (SEQ_UGEN_ROOT_BASE / 12) * 12 +
+                    seq_scale_degree(&sc, deg), 24, 84);
                 c->v[STEP_PARAM_VEL] = 100;
                 c->v[STEP_PARAM_LEN] = 75;
                 c->v[STEP_PARAM_CHANCE] = 100;
@@ -832,7 +818,7 @@ int gen_board_step_mutate(int track, proj_pattern_t *pat, int first,
     if (n < 1) n = 1;
     if (n > total) n = total;
     if (undo) undo(user, pat);
-    seq_scale_init(&sc, (int)u->root % 12, gen_board_scale_type((int)u->scale));
+    step_lane_track_scale(track, &sc);
 
     for (i = 0; i < n; i++) {
         int pick, lane, col, step, dir, jump;

@@ -638,9 +638,10 @@ static void test_default_stop(void)
 static float l1_rate(void)
 {
     modv_view_t v;
+    int t = ui_mod_active_track();
 
-    mod_view_read(ui_mod_active_track(), &v);
-    return v.vm.lfo[0].rate_hz;
+    mod_view_read(t, &v);
+    return v.vm.lfo[t][0].rate_hz;
 }
 
 static void test_rate_boot_default(void)
@@ -681,14 +682,14 @@ static void test_shape_boot_default(void)
     ui_mod_pad(&c, 0, 1, 100, true);
     ui_mod_knob_map(&c, 0, s15);
     mod_view_read(ui_mod_active_track(), &v);
-    CHECK(v.vm.lfo[1].shape == 1, "L2 boots SAW");
+    CHECK(v.vm.lfo[ui_mod_active_track()][1].shape == 1, "L2 boots SAW");
     ui_mod_knob(&c, 5, 1, 0);
     c.hl = 5;
     c.shift = 1;
     ui_mod_button(&c, UI_BTN_ENC, true);
     c.shift = 0;
     mod_view_read(ui_mod_active_track(), &v);
-    CHECK(v.vm.lfo[1].shape == 1, "SHAPE reset returns L2 to SAW");
+    CHECK(v.vm.lfo[ui_mod_active_track()][1].shape == 1, "SHAPE reset returns L2 to SAW");
 }
 
 static void test_lfo_board(void)
@@ -714,7 +715,7 @@ static void test_lfo_board(void)
     CHECK(strcmp(s15[10].label, "FADE-IN") == 0 &&
           strcmp(s15[10].value, "OFF") == 0, "L1 fade OFF");
     CHECK(strcmp(s15[11].label, "SCOPE") == 0 &&
-          strcmp(s15[11].value, "GLOBAL") == 0, "L1 scope GLOBAL");
+          strcmp(s15[11].value, "TRACK") == 0, "L1 scope TRACK");
     CHECK(!s15[12].mapped, "row 3 cols 4-5 are dimmed");
 
     CHECK(ui_mod_knob(&c, 5, 1, 0) == 1, "K5 edits SHAPE");

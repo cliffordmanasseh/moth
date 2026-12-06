@@ -133,7 +133,7 @@ typedef struct engine_vtable {
      * param applies, 0 to leave the mixer pan alone. */
     int (*pan_override)(const float *params, float *pan);
     /* Optional: move a live voice to another note / per-note cents offset
-     * without retriggering it.  The core's glide ramp and vibrato LFO call
+     * without retriggering it.  The core's glide ramp calls
      * this at block rate (engine_voice_retarget / engine_voice_pitch), so a
      * pitched engine only re-derives its frequency, never its envelope or
      * phase.  cents is already rounded and clamped.  A NULL retune means the
@@ -168,8 +168,6 @@ typedef struct {
     int16_t cents;              /* per-note pitch offset, clamped at note-on */
     int16_t pending_cents;      /* the same for a pending (stolen) note     */
     uint16_t uid;               /* generation, for the sequencer's handle    */
-    uint8_t vibrato;            /* 0..100 %, per-note LFO depth              */
-    uint8_t pad_vib;
     uint16_t cents_blocks;      /* blocks left in the glide ramp             */
     float cents_cur;            /* the ramp's current cents offset           */
     float cents_step;           /* cents added per block                     */
@@ -177,7 +175,6 @@ typedef struct {
     int16_t bend;               /* extra cents on top (lane pitch automation) */
     int16_t pending_bend;       /* the same for a pending (stolen) lane note */
     int16_t pad_bend;
-    uint32_t vib_phase;         /* Q32 LFO phase                             */
     uint32_t age;
     float pending_velocity;
     float fade;                 /* 1 -> 0 while a stolen voice fades out     */
@@ -335,8 +332,8 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
  * A handle is (generation << 16) | slot; 0 means "none".  A handle stops
  * being alive when the voice ends or is recycled for another note.
  *
- * engine_note_on_lane_cents: a normal note-on that also arms the per-note
- * vibrato and returns the new voice's handle (0 when the voice only begins
+ * engine_note_on_lane_cents: a normal note-on that returns the new voice's
+ * handle (0 when the voice only begins
  * after a steal fade, or when the note-on failed).
  *
  * engine_voice_retarget: keep the voice and move it to `note` + `cents`,
@@ -348,21 +345,19 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
  */
 #define ENGINE_VOICE_NONE 0u
 uint32_t engine_note_on_lane_cents(engine_t *e, int track, int note,
-                                   float velocity, int16_t cents,
-                                   uint8_t vibrato);
+                                   float velocity, int16_t cents);
 uint32_t engine_note_on_lane_locked_cents(engine_t *e, int track, int note,
                                           float velocity, int16_t cents,
-                                          uint8_t vibrato,
                                           const engine_lock_t *locks, int n,
                                           int16_t bend);
 int engine_voice_alive(const engine_t *e, uint32_t handle);
 int engine_voice_retarget(engine_t *e, uint32_t handle, int note,
-                          int16_t cents, uint16_t glide_ms, uint8_t vibrato);
+                          int16_t cents, uint16_t glide_ms);
 int engine_voice_glide_from(engine_t *e, uint32_t handle,
                             int from_note, int16_t from_cents,
                             uint16_t glide_ms);
 /* engine_voice_set_bend: an extra cents offset added on top of the voice's
- * note, glide ramp and vibrato (LANE PITCH automation).  Takes effect at
+ * note and glide ramp (LANE PITCH automation).  Takes effect at
  * once, keeps any running glide, and is clamped to +-ENGINE_CENTS_MAX. */
 int engine_voice_set_bend(engine_t *e, uint32_t handle, int16_t cents);
 void engine_voice_release(engine_t *e, uint32_t handle);

@@ -1315,7 +1315,7 @@ static void test_voice_retarget(void)
             check(0, "retarget: engine init");
             continue;
         }
-        h = engine_note_on_lane_cents(&e, 0, 60, 0.9f, 0, 0);
+        h = engine_note_on_lane_cents(&e, 0, 60, 0.9f, 0);
         check(h != ENGINE_VOICE_NONE, "retarget: lane note-on returns a handle");
         check(engine_voice_alive(&e, h), "retarget: the handle is alive");
         for (b = 0; b < CENTS_SKIP / ENGINE_BLOCK_FRAMES; b++) {
@@ -1333,7 +1333,7 @@ static void test_voice_retarget(void)
         f0 = cents_hz(out, CENTS_LEN, 261.63f / (261.63f / 261.63f));
 
         /* Glide an octave up over 300 ms (13230 samples). */
-        check(engine_voice_retarget(&e, h, 72, 0, 300, 0) == 0,
+        check(engine_voice_retarget(&e, h, 72, 0, 300) == 0,
               "retarget: glide accepted");
         skip = 2048;
         for (b = 0; b < skip; b += ENGINE_BLOCK_FRAMES) {
@@ -1389,39 +1389,6 @@ static void test_voice_retarget(void)
         }
         check(engine_active_voices(&e) == 0,
               "retarget: voice release ends the voice");
-    }
-
-    /* Vibrato writes the same cents offset, so the applied pitch must swing
-     * by about +-50 cents at 100 %.  No audio measurement is needed: the
-     * voice snapshot is the contract every engine consumes. */
-    {
-        engine_t e;
-        uint32_t h;
-        int b, lo = 0, hi = 0, moved = 0;
-
-        if (cents_engine(&e, "wavetable") == 0) {
-            h = engine_note_on_lane_cents(&e, 0, 60, 0.9f, 0, 100);
-            for (b = 0; b < 700; b++) {
-                float l[ENGINE_BLOCK_FRAMES], r[ENGINE_BLOCK_FRAMES];
-                int vi;
-
-                engine_render(&e, l, r, ENGINE_BLOCK_FRAMES);
-                for (vi = 0; vi < (int)e.max_voices; vi++) {
-                    if (!e.voices[vi].active || e.voices[vi].uid == 0) continue;
-                    if (e.voices[vi].pitch_applied < lo ||
-                        b == 0)
-                        lo = e.voices[vi].pitch_applied;
-                    if (e.voices[vi].pitch_applied > hi || b == 0)
-                        hi = e.voices[vi].pitch_applied;
-                }
-                moved++;
-            }
-            check(moved == 700, "vibrato: ran the voice");
-            check(hi - lo >= 80, "vibrato 100 % swings nearly +-50 cents");
-            check(hi <= ENGINE_CENTS_MAX && lo >= -ENGINE_CENTS_MAX,
-                  "vibrato stays inside the cents clamp");
-            (void)h;
-        }
     }
 }
 

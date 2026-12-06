@@ -35,7 +35,7 @@
 
 #define SEQ_UGEN_COUNT 18           /* 0 STEP + 17 generators             */
 #define SEQ_UGEN_PARAMS 7           /* Algo 1..7                          */
-#define SEQ_UGEN_COMMON 5           /* Root, Scale, Voices, Seed, Oct     */
+#define SEQ_UGEN_COMMON 4           /* Scale, Voices, Seed, Oct           */
 #define SEQ_UGEN_MAX_STEPS SEQ_LANE_MAX_STEPS
 #define SEQ_UGEN_NO_ARM 0xFFu
 
@@ -49,10 +49,6 @@
 #define SEQ_UGEN_OCT_MAX 4
 #define SEQ_UGEN_ROOT_MIN SEQ_LANE_NOTE_MIN
 #define SEQ_UGEN_ROOT_MAX 60
-
-/* The 10 scales the GEN page offers, chosen from the 44 in
- * seq/harmony/scales.c.  seq_ugen_scale_type() maps to the scale table. */
-#define SEQ_UGEN_SCALE_COUNT 10
 
 typedef enum {
     SEQ_UGEN_I8 = 0,        /* integer, min..max                        */
@@ -91,9 +87,8 @@ typedef struct {
     uint8_t source;         /* 0 STEP, 1..17 generator                   */
     uint8_t armed;          /* SEQ_UGEN_NO_ARM or a queued source        */
     uint8_t voices;         /* 1..8 lanes                                */
-    uint8_t root;           /* MIDI 24..60 = C1..C5                      */
-    uint8_t scale;          /* 0..9, index into the 10 chosen scales     */
-    uint8_t oct_range;      /* 1..4 octaves above the root               */
+    uint8_t scale;          /* SEQ_UGEN_SCALE_LOCK / _CHROMATIC          */
+    uint8_t oct_range;      /* 1..4 octaves above the project root       */
     uint8_t pad;            /* bit 0: a source has been chosen           */
     uint8_t len_var;        /* 0..100 % note length randomization        */
     uint32_t seed;          /* 0..SEQ_UGEN_SEED_MAX (the SEED knob)      */
@@ -111,16 +106,10 @@ const char *seq_ugen_source_name(int source);   /* "STEP", "ANTS", ...   */
 const seq_ugen_param_t *seq_ugen_param(int source, int idx);
 const seq_ugen_param_t *seq_ugen_common(int id);
 
-/* Scale index 0..9 -> the seq/harmony/scales.c type id, and back (a type
- * that is not one of the ten maps to major). */
-int seq_ugen_scale_type(int index);
-int seq_ugen_scale_index_for_type(int scale_type);
-const char *seq_ugen_scale_name(int index);
-
 /* ---- state ------------------------------------------------------------- */
 
 void seq_ugen_defaults(seq_ugen_state_t *st);
-/* Clamp source, armed, voices, root, scale, oct range, seed and every algo
+/* Clamp source, armed, voices, scale, oct range, seed and every algo
  * value to range. */
 void seq_ugen_sanitise(seq_ugen_state_t *st);
 /* A default algo set for a generator (the spec's defaults). */
@@ -138,7 +127,18 @@ typedef struct {
     seq_ugen_state_t st;
     seq_lane_pattern_t *pat;
     int track;              /* 0..15, selects the bus group / RNG key     */
+    /* The project scale, resolved by the caller (seq/ never reads the
+     * project): seq_ugen_job_scale() in model/gen_unified.c. */
+    uint8_t scale_root;     /* 0..11                                      */
+    uint8_t scale_type;     /* seq/harmony scale type (chromatic if CHROM) */
 } seq_ugen_job_t;
+
+/* One global scale (SETTINGS ROOT/SCALE); each track only chooses to lock
+ * its notes to it or to play chromatic (seq_ugen_state_t.scale). */
+#define SEQ_UGEN_SCALE_LOCK      0u
+#define SEQ_UGEN_SCALE_CHROMATIC 0xFFu
+/* The register the project root sits in for generator fills (C3). */
+#define SEQ_UGEN_ROOT_BASE       48
 
 /* Fill 0..Steps-1 across 0..Voices-1, skipping USER_LOCK cells.  Grows the
  * pattern's pages as needed.  Returns the number of cells written, or -1. */
@@ -149,22 +149,24 @@ int seq_ugen_fill_job(seq_ugen_job_t *job);
 struct proj_project_s;
 
 /* Common ids for seq_ugen_set_param. */
-#define SEQ_UGEN_P_ROOT   0
-#define SEQ_UGEN_P_SCALE  1
-#define SEQ_UGEN_P_VOICES 2
-#define SEQ_UGEN_P_SEED   3
-#define SEQ_UGEN_P_OCT    4
+#define SEQ_UGEN_P_SCALE  0
+#define SEQ_UGEN_P_VOICES 1
+#define SEQ_UGEN_P_SEED   2
+#define SEQ_UGEN_P_OCT    3
 
-/* The track's persisted state (source, armed, voices, root, scale, seed,
+/* The track's persisted state (source, armed, voices, scale, seed,
  * algo).  Read-only for the UI; NULL on a bad track. */
 const seq_ugen_state_t *seq_ugen_state(const struct proj_project_s *p,
                                        int track);
 /* The active source (0..17) and the armed source (SEQ_UGEN_NO_ARM when
  * none).  -1 on a bad track. */
 int seq_ugen_source(const struct proj_project_s *p, int track);
+/* Resolve the project scale into a fill job (model/gen_unified.c). */
+void seq_ugen_job_scale(const struct proj_project_s *p,
+                        const seq_ugen_state_t *st, seq_ugen_job_t *job);
 int seq_ugen_armed(const struct proj_project_s *p, int track);
 
-/* Set one knob: id 0..6 = Algo 1..7, id 7..11 = common (7 + the constant
+/* Set one knob: id 0..6 = Algo 1..7, id 7..10 = common (7 + the constant
  * above).  Clamps to the declared range and refills the track's active
  * pattern (a GEN knob turn regenerates).  A SEED turn restamps
  * every unlocked cell deterministically from the new seed.  Returns the

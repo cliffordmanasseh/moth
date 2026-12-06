@@ -403,13 +403,13 @@ static void test_gen(void)
 
     drive(0, 0, 0);
     popup_text(0, name, sizeof name, value, sizeof value);
-    CHECK(strcmp(name, "ROOT") == 0 && has_alpha(value) && value[0] == 'C' &&
-          value[1] >= '0' && value[1] <= '9',
-          "GEN: ROOT shows the key name (C3/C4)");
+    /* K1 is empty: the root is the project's (SETTINGS ROOT). */
+    CHECK(!has_alpha(value), "GEN: the empty K1 shows no key");
     drive(1, 0, 1);
     popup_text(1, name, sizeof name, value, sizeof value);
-    CHECK(strcmp(name, "SCALE") == 0 && has_alpha(value),
-          "GEN: SCALE shows its list name");
+    CHECK(strcmp(name, "SCALE") == 0 &&
+              (strcmp(value, "LOCK") == 0 || strcmp(value, "CHROM") == 0),
+          "GEN: SCALE shows LOCK or CHROM");
     expect_turn(2, NULL, "GEN: VOICES is a count");
     drive(2, 0, 1);
     popup_text(2, name, sizeof name, value, sizeof value);

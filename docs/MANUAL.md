@@ -307,12 +307,12 @@ The 3 by 5 knob board holds the settings of **one step**:
 | K4 | **GLIDE** | 0 to 100 (units of 10 ms): a slide into the step. **On a sample track this knob picks the sample slot 1 to 64.** | OFF |
 | K5 | **ZOOM** | the length of one step: 4 bars, 2 bars, 1 bar, 1/2, 1/2T, 1/4, 1/4T, 1/8, 1/8T, **1/16**, 1/16T, 1/32, 1/32T, 1/64, 1/128. This is a track-wide setting. | 1/16 |
 | K6 | **RATCHET** | 1 to 8 repeats inside the step | 1 |
-| K7 | **RATCH SLOPE** | -100 to +100: the repeats get louder or quieter | 0 |
+| K7 | **RATCH SLOPE** | -100 to +100: a velocity ramp across the repeats. +100 ends at twice the step's velocity, -100 fades to silence. | 0 |
 | K8 | **RATCH PITCH** | -12 to +12 semitones across the repeats | 0 |
-| K9 | **VIBRATO** | 0 to 100 % | 0 |
+| K9 | **RATCH RATE** | the spacing of the repeats. **AUTO** splits the step evenly. 1/64, 1/32T, 1/32, 1/16T, 1/16, 1/8T, 1/8, 1/4T, 1/4, 1/2 and **BAR** put the repeats on that beat grid, so a burst can run past its own step (up to one repeat per bar). The lane's next note ends a burst early. | AUTO |
 | K10 | **STEPS** | the pattern length, 1 to 128 steps. Track-wide. Shown like `16S(1B)` = 16 steps, 1 bar. | 16 |
 | K11 | **NUDGE** | -50 % to +50 % of a step: push the step early or late (swing, strums) | 0 |
-| K12 | **HUMANIZE** | 0 to 100 % random timing and velocity | 10 % |
+| K12 | **SCALE** | **LOCK**: the track's notes follow the project scale (SETTINGS ROOT and SCALE). **CHROM**: any note. Track-wide, and shared with the generator board's SCALE. | LOCK |
 | K13 | **CHANCE** | 0 to 100 %: the step plays this often | 100 % |
 | K14 | **ACTION** | PLAY, SKIP, OCT+1, OCT-1, R-NOTE (random note), R-VEL (random velocity), RATCH, JUMP | PLAY |
 | K15 | **PLAYHEAD** | the playing order: FWD, REV, PING, PING+, ODD/EVN, IN-OUT, OUT-IN, 2F-1B, DRUNK, SHUF, RAND. Track-wide. | FWD |
@@ -455,7 +455,7 @@ A generator writes the step grid for you. Choose it on the STEP source carousel 
 All generators share the same layout. The first row and the right-hand column are the same for all, and the seven **ALGO** tiles change with the generator.
 
 ```
-ROOT     SCALE    VOICES   SEED     ZOOM
+-        SCALE    VOICES   SEED     ZOOM
 ALGO 1   ALGO 2   ALGO 3   ALGO 4   STEPS
 ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 ```
@@ -464,12 +464,11 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 
 | Tile | Meaning |
 |---|---|
-| **ROOT** | the lowest note of the generated music |
-| **SCALE** | MAJOR, MINOR, DORIAN, PHRYG, LYDIAN, MIXO, HARM MIN, PENTA MAJ, PENTA MIN, BLUES |
+| **SCALE** | **LOCK** to the project scale (SETTINGS ROOT and SCALE) or **CHROM**. The root is the project's, so K1 is empty. |
 | **VOICES** | how many lanes the generator may use, 1 to 8 |
 | **SEED** | 0 to 999. Every turn refills the unlocked steps with a new variation. The same seed and settings always give the same pattern. |
 | **ZOOM, STEPS, PLAYHEAD** | the same as on the STEP board |
-| **OCT RANGE** | 1 to 4 octaves above the root |
+| **OCT RANGE** | 1 to 4 octaves above the project root (in octave 3) |
 | **ALGO 1 to 7** | the generator's own seven settings (table below) |
 
 ### 8.3 Keep what you like: locks
@@ -1234,8 +1233,8 @@ See [section 18.3](#183-the-rec-set-page).
 
 | Tile | Setting |
 |---|---|
-| K1 **DEF ROOT** | the project's root note (C to B) for the scale keyboard and generators |
-| K2 **DEF SCL** | the project's default scale (chromatic is the default) |
+| K1 **ROOT** | the project's root note (C to B): the one root for the scale keyboard, STEP and the generators |
+| K2 **SCALE** | the project's one scale (chromatic is the default). Each track's SCALE knob only chooses to LOCK to it or play CHROM. |
 | K3 **AUTOSAVE** | ON or OFF: save an `AUTOSAVE.SYN` copy every two minutes while stopped and the project has changed |
 | K4 **RESET** | **factory reset**. Push once to arm (the tile reads `CONFIRM?`), push again to run. |
 

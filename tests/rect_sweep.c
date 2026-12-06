@@ -323,8 +323,7 @@ static void sweep_gen(void)
 
                 if (gp) st->algo[i] = hi ? gp->max : gp->min;
             }
-            st->root = hi ? 60u : 24u;
-            st->scale = hi ? GEN_SCALES - 1 : 0;
+            st->scale = hi ? SEQ_UGEN_SCALE_CHROMATIC : SEQ_UGEN_SCALE_LOCK;
             st->voices = hi ? 8u : 1u;
             st->oct_range = hi ? SEQ_UGEN_OCT_MAX : SEQ_UGEN_OCT_MIN;
             st->seed = hi ? SEQ_UGEN_SEED_MAX : 0u;

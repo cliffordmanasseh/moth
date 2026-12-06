@@ -1989,7 +1989,7 @@ static void test_sample_modes(void)
 /* ------------------------------------------------------------------- main --- */
 
 /* ------------------------------------------------- voice retarget invariants ---
- * The step sequencer's glide and vibrato drive the per-voice cents ramp at
+ * The step sequencer's glide drives the per-voice cents ramp at
  * block rate.  Sweeping a voice across the whole note range must never emit
  * NaN/Inf or a denormal, and a released handle must leave no voice behind. */
 static void test_retarget_invariants(void)
@@ -2010,9 +2010,9 @@ static void test_retarget_invariants(void)
         if (cfg.track_type[0] == (uint8_t)-1) cfg.track_type[0] = 0;
         if (engine_init(&eng, &cfg) != 0) continue;
         engine_flush_params(&eng);
-        h = engine_note_on_lane_cents(&eng, 0, 84, 0.9f, 0, 100);
+        h = engine_note_on_lane_cents(&eng, 0, 84, 0.9f, 0);
         check(h != ENGINE_VOICE_NONE, "retarget invariants: handle");
-        /* Glide all the way down, then back up, with full vibrato. */
+        /* Glide all the way down, then back up. */
         for (int b = 0; b < 600; b++) {
             engine_render(&eng, left, right, BLK);
             for (int i = 0; i < BLK; i++) {
@@ -2023,9 +2023,9 @@ static void test_retarget_invariants(void)
                 if (a > 0.0f && a < 1.0e-20f) denorm = 1;
             }
             if (b == 100)
-                (void)engine_voice_retarget(&eng, h, 24, 0, 400, 100);
+                (void)engine_voice_retarget(&eng, h, 24, 0, 400);
             if (b == 400)
-                (void)engine_voice_retarget(&eng, h, 84, 0, 400, 100);
+                (void)engine_voice_retarget(&eng, h, 84, 0, 400);
         }
         check(!nonfinite, "retarget invariants: finite across the range");
         check(!denorm, "retarget invariants: no denormal");
@@ -2063,7 +2063,8 @@ static void test_mod_matrix(void)
     lc.rate_hz = MOD_LFO_RATE_MAX;
     lc.fade_ms = MOD_LFO_FADE_MAX_MS;
     lc.retrig = (uint8_t)MOD_RETRIG_NOTE;
-    for (i = 0; i < 4; i++) (void)mod_lfo_cfg_set(i, &lc);
+    for (int t = 0; t < MOD_TRACKS; t++)
+        for (i = 0; i < 4; i++) (void)mod_lfo_cfg_set(t, i, &lc);
     memset(&ec, 0, sizeof ec);
     ec.a_ms = MOD_ENV_ATTACK_MIN_MS;
     ec.d_ms = MOD_ENV_DECAY_MAX_MS;

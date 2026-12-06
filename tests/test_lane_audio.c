@@ -2,7 +2,7 @@
  *
  * The lane player (step_play over seq/stepseq) is the only note source: a
  * pattern whose data lives only in proj_pattern_t.lanes must sound, with all
- * eight lanes, glide, ratchet pitch/slope, vibrato and the step actions.
+ * eight lanes, glide, ratchet pitch/slope and the step actions.
  *
  * The harness follows the application's callback order: lookahead pump with
  * the lane tick hook, audio drain through seq_out, engine render, master FX.
@@ -115,7 +115,7 @@ static void render(int blocks, uint32_t *hash, float *peak)
 }
 
 static void lane_cell(proj_pattern_t *pat, int lane, int step, int note,
-                      int vel, int len, int glide, int vibrato, int action)
+                      int vel, int len, int glide, int action)
 {
     seq_lane_step_t *c = seq_lane_cell(&pat->lanes, lane, step);
 
@@ -128,7 +128,6 @@ static void lane_cell(proj_pattern_t *pat, int lane, int step, int note,
     c->chance = 100;
     c->ratchet = 1;
     c->glide = (uint8_t)glide;
-    c->vibrato = (uint8_t)vibrato;
     c->action = (uint8_t)action;
 }
 
@@ -144,9 +143,9 @@ static int test_lane_only(void)
     setup(p);
     pat = &p->track[0].pattern[0];
     /* Data only in the lane model. */
-    lane_cell(pat, 0, 0, 48, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
-    lane_cell(pat, 1, 1, 55, 90, 50, 0, 0, SEQ_LANE_ACT_PLAY);
-    lane_cell(pat, 2, 2, 60, 80, 50, 25, 30, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 0, 0, 48, 100, 50, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 1, 1, 55, 90, 50, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 2, 2, 60, 80, 50, 25, SEQ_LANE_ACT_PLAY);
     pat->lanes.steps = 4;
     pat->lanes.zoom = SEQ_LANE_ZOOM_16;
     pat->used = 1;
@@ -160,9 +159,9 @@ static int test_lane_only(void)
     /* Identical seed and input must give the identical PCM. */
     setup(p);
     pat = &p->track[0].pattern[0];
-    lane_cell(pat, 0, 0, 48, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
-    lane_cell(pat, 1, 1, 55, 90, 50, 0, 0, SEQ_LANE_ACT_PLAY);
-    lane_cell(pat, 2, 2, 60, 80, 50, 25, 30, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 0, 0, 48, 100, 50, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 1, 1, 55, 90, 50, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 2, 2, 60, 80, 50, 25, SEQ_LANE_ACT_PLAY);
     pat->lanes.steps = 4;
     pat->lanes.zoom = SEQ_LANE_ZOOM_16;
     seq_start(&s_la.seq);
@@ -253,7 +252,7 @@ static int test_step_page_store(void)
     step_lane_init();
     step_lane_enter(0, pat);
     /* One GEN cell first: this is what claims the track... */
-    lane_cell(pat, 3, 4, 40, 90, 50, 0, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 3, 4, 40, 90, 50, 0, SEQ_LANE_ACT_PLAY);
     pat->lanes.steps = 16;
     /* ...then a tap on the STEP page.  It must reach the lane block. */
     if (step_lane_tap(0, pat, 0, 0, 0) != 1) {
@@ -319,7 +318,7 @@ static int test_sample_lane_slot(void)
         engine_param(&s_engine, 0, SMP_PARAM_SAMPLE, 0.0f);
         engine_flush_params(&s_engine);
         pat = &p->track[0].pattern[0];
-        lane_cell(pat, 0, 0, 60, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
+        lane_cell(pat, 0, 0, 60, 100, 50, 0, SEQ_LANE_ACT_PLAY);
         lc = seq_lane_cell(&pat->lanes, 0, 0);
         if (run == 1 && lc) {
             lc->flags |= SEQ_LANE_FLAG_SAMPLE;
@@ -358,10 +357,10 @@ static int test_scale_change_keeps_playhead(void)
 
     setup(p);
     pat = &p->track[0].pattern[0];
-    lane_cell(pat, 0, 0, 60, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
-    lane_cell(pat, 0, 1, 62, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
-    lane_cell(pat, 0, 2, 64, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
-    lane_cell(pat, 0, 3, 65, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 0, 0, 60, 100, 50, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 0, 1, 62, 100, 50, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 0, 2, 64, 100, 50, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 0, 3, 65, 100, 50, 0, SEQ_LANE_ACT_PLAY);
     pat->lanes.steps = 16;
     pat->lanes.zoom = SEQ_LANE_ZOOM_16;
     pat->used = 1;
@@ -528,7 +527,7 @@ static int test_restart_fires_step_zero(void)
     pat->lanes.zoom = SEQ_LANE_ZOOM_16;
     pat->used = 1;
     /* Only step 0 is ON. */
-    lane_cell(pat, 0, 0, 60, 100, 50, 0, 0, SEQ_LANE_ACT_PLAY);
+    lane_cell(pat, 0, 0, 60, 100, 50, 0, SEQ_LANE_ACT_PLAY);
 
     /* Simulate stopped idle block binding the track before PLAY. */
     step_play_run(&s_play, &s_la, p, 0, 0);

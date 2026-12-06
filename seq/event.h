@@ -35,7 +35,6 @@ typedef struct {
     uint8_t lane;
     /* Lane pitch shape and sample slot.  A non-lane event leaves them 0. */
     uint16_t lane_glide_ms;     /* 0..1000 ms, 0 = no slide              */
-    uint8_t lane_vibrato;       /* 0..100 %, 0 = off                     */
     uint8_t lane_sample;        /* 1..64 = rack slot 0..63, 0 = track default */
     /* A glide link from another lane: the MIDI note the slide starts from,
      * 0 = slide from this lane's own previous note. */

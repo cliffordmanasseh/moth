@@ -26,12 +26,11 @@
 typedef enum {
     SEQ_R_MOD = 17,
     /* Step-sequencer lanes (seq/stepseq.c): the playhead walk/bag, and the
-     * per-step chance, note, velocity and timing draws. */
+     * per-step chance, note and velocity draws. */
     SEQ_R_PLAYHEAD = 26,
     SEQ_R_LANE_CHANCE = 27,
     SEQ_R_LANE_NOTE = 28,
     SEQ_R_LANE_VEL = 29,
-    SEQ_R_LANE_TIME = 30,
     /* Unified STEP+GEN fills (seq/gen_unified.c): the generator fill, MUTATE
      * and the patch RANDOMIZE. */
     SEQ_R_U_GEN = 31,

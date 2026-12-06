@@ -78,6 +78,7 @@ static int fill_gen(int source, int lanes, int steps, uint32_t seed,
 {
     seq_ugen_job_t job;
 
+    memset(&job, 0, sizeof job);
     seq_lane_pattern_release(pat);
     memset(pat, 0, sizeof *pat);
     pat->seed = seed;
@@ -169,37 +170,32 @@ static void test_ranges(void)
                 CHECK(pi->nnames >= 2 && pi->max == (float)(pi->nnames - 1),
                       "enum max matches its name table");
         }
-        CHECK(seq_ugen_set_param(p, 0, 7, 0.0f) == 24.0f,
-              "root clamps to C1");
-        CHECK(seq_ugen_set_param(p, 0, 7, 127.0f) == 60.0f,
-              "root clamps to C5");
-        CHECK(seq_ugen_set_param(p, 0, 8, 99.0f) == 9.0f,
-              "scale clamps to the ten scales");
-        CHECK(seq_ugen_set_param(p, 0, 9, 0.0f) == 1.0f, "voices floor");
-        CHECK(seq_ugen_set_param(p, 0, 9, 99.0f) == 8.0f, "voices ceiling");
-        CHECK(seq_ugen_set_param(p, 0, 10, -5.0f) == 0.0f, "seed floor");
-        CHECK(seq_ugen_set_param(p, 0, 10, 5000.0f) ==
+        CHECK(seq_ugen_set_param(p, 0, 7, 255.0f) == 1.0f &&
+                  p->track[0].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC,
+              "SCALE knob sets CHROM");
+        CHECK(seq_ugen_set_param(p, 0, 7, 0.0f) == 0.0f &&
+                  p->track[0].ugen.scale == SEQ_UGEN_SCALE_LOCK,
+              "SCALE knob sets LOCK");
+        CHECK(seq_ugen_set_param(p, 0, 8, 0.0f) == 1.0f, "voices floor");
+        CHECK(seq_ugen_set_param(p, 0, 8, 99.0f) == 8.0f, "voices ceiling");
+        CHECK(seq_ugen_set_param(p, 0, 9, -5.0f) == 0.0f, "seed floor");
+        CHECK(seq_ugen_set_param(p, 0, 9, 5000.0f) ==
                   (float)SEQ_UGEN_SEED_MAX, "seed ceiling");
-        CHECK(seq_ugen_set_param(p, 0, 10, 421.0f) == 421.0f,
+        CHECK(seq_ugen_set_param(p, 0, 9, 421.0f) == 421.0f,
               "seed takes a 0..999 value");
-        CHECK(seq_ugen_set_param(p, 0, 11, 0.0f) ==
+        CHECK(seq_ugen_set_param(p, 0, 10, 0.0f) ==
                   (float)SEQ_UGEN_OCT_MIN, "oct range floor");
-        CHECK(seq_ugen_set_param(p, 0, 11, 9.0f) ==
+        CHECK(seq_ugen_set_param(p, 0, 10, 9.0f) ==
                   (float)SEQ_UGEN_OCT_MAX, "oct range ceiling");
         CHECK(seq_ugen_common(SEQ_UGEN_P_SEED) != NULL &&
                   seq_ugen_common(SEQ_UGEN_P_OCT) != NULL,
               "SEED and OCT RANGE are the two new common knobs");
         seq_ugen_sanitise(st);
-        CHECK(st->root >= SEQ_UGEN_ROOT_MIN && st->root <= SEQ_UGEN_ROOT_MAX,
-              "sanitise keeps the root playable");
         CHECK(st->oct_range >= SEQ_UGEN_OCT_MIN &&
                   st->oct_range <= SEQ_UGEN_OCT_MAX,
               "sanitise keeps OCT RANGE in 1..4");
         CHECK(st->seed <= SEQ_UGEN_SEED_MAX, "sanitise keeps the seed 0..999");
     }
-    CHECK(seq_ugen_scale_type(0) == 0, "scale 0 is major");
-    CHECK(seq_ugen_scale_type(9) == 11, "scale 9 is blues minor");
-    CHECK(seq_ugen_scale_index_for_type(0) == 0, "major maps back");
 }
 
 static void test_steps_and_locks(void)
@@ -277,7 +273,7 @@ static void test_mutate_fraction(void)
 
     proj_init(p);
     (void)seq_ugen_set_source(p, 0, 0, 1, 1);
-    (void)seq_ugen_set_param(p, 0, 9, 4.0f);        /* Voices = 4 */
+    (void)seq_ugen_set_param(p, 0, 8, 4.0f);        /* Voices = 4 */
     CHECK(seq_ugen_set_steps(p, 0, 0, 64) == 64, "64 steps for mutate");
     total = 64 * 4;
     /* A byte-exact snapshot of ON, note and velocity. */
@@ -395,8 +391,7 @@ static void test_persistence(void)
     p->track[3].pattern[2].used = 1;
     (void)seq_ugen_set_source(p, 3, 2, 9, 1);       /* LIQUID */
     st->voices = 5;
-    st->root = 55;
-    st->scale = 7;
+    st->scale = SEQ_UGEN_SCALE_CHROMATIC;
     st->oct_range = 3;
     st->seed = 421u;
     (void)seq_ugen_set_steps(p, 3, 2, 40);
@@ -410,12 +405,12 @@ static void test_persistence(void)
     CHECK(n > 0, "project saves");
     proj_init(q);
     CHECK(proj_load(q, g_buf, (size_t)n) == 2, "project loads");
-    CHECK(q->version == 11, "v11 project header");
+    CHECK(q->version == 12, "v12 project header");
     CHECK(q->tempo == 131.0f, "header round-trips");
     CHECK(q->track[3].ugen.source == 9, "source round-trips");
     CHECK(q->track[3].ugen.armed == 12, "armed source round-trips");
-    CHECK(q->track[3].ugen.voices == 5 && q->track[3].ugen.root == 55 &&
-              q->track[3].ugen.scale == 7 &&
+    CHECK(q->track[3].ugen.voices == 5 &&
+              q->track[3].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC &&
               q->track[3].ugen.oct_range == 3, "common knobs round-trip");
     CHECK(q->track[3].ugen.seed == 421u, "SEED knob round-trips");
     CHECK(memcmp(q->track[3].ugen.algo, st->algo,
@@ -501,7 +496,7 @@ static void test_seed_knob(void)
 
 static void test_oct_range(void)
 {
-    static const int roots[3] = { 36, 48, 60 };
+    static const int roots[3] = { 0, 5, 11 };    /* project root pitch classes */
     static const int octs[4] = { 1, 2, 3, 4 };
     static const uint32_t seeds[3] = { 0u, 137u, 421u };
     int src, ri, oi, si;
@@ -521,11 +516,13 @@ static void test_oct_range(void)
                 for (si = 0; si < 3; si++) {
                     seq_ugen_job_t job;
                     seq_lane_pattern_t *pat = &g_pat[0];
-                    int lo = roots[ri];
-                    int hi = roots[ri] + octs[oi] * 12;
+                    /* The fill's root is the project root in octave 3. */
+                    int lo = SEQ_UGEN_ROOT_BASE + roots[ri];
+                    int hi = lo + octs[oi] * 12;
                     int lane, step, bad = 0;
 
                     if (hi > SEQ_LANE_NOTE_MAX) hi = SEQ_LANE_NOTE_MAX;
+                    memset(&job, 0, sizeof job);
                     seq_lane_pattern_release(pat);
                     memset(pat, 0, sizeof *pat);
                     pat->steps = 32;
@@ -535,7 +532,7 @@ static void test_oct_range(void)
                     seq_ugen_defaults(&job.st);
                     job.st.source = (uint8_t)src;
                     job.st.voices = 4;
-                    job.st.root = (uint8_t)roots[ri];
+                    job.scale_root = (uint8_t)roots[ri];
                     job.st.oct_range = (uint8_t)octs[oi];
                     job.st.seed = seeds[si];
                     seq_ugen_default_algo(src, job.st.algo);
