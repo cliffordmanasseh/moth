@@ -1126,27 +1126,19 @@ UI_SIZE void pad_event(const hal_event *ev)
         g_u1_hl_knob = -1;
         g_bt_takeover.active = false;
         if (side_slot.kind == UI_COL_DEST_REC) {
-            /* REC (18/R0) is the only record control; it is exempt from
-             * the disarm below so pressing it while armed toggles
-             * instead of disarming. */
+            /* REC (18/R0) is the only record control. */
             u1_live_rec_action();
             g_ui_sent_sig = 0;
             return;
         }
-        if (g_u1.rec_armed && !g_u1.step_rec_active &&
-            !g_u1.rec_recording && g_u1.rec_count_in_remaining == 0u) {
-            /* The REC ARMED overlay must not trap navigation.  Any
-             * screen pad disarms (the arm was still waiting, nothing
-             * recorded) and lands on its screen.  PLAY still leaves it by
-             * starting the pass; REC re-arms. */
-            g_u1.rec_armed = 0;
-            ui_snprintf(g_status, sizeof g_status, "REC OFF");
-        }
+        /* A page or mode pad is navigation, not a disarm: an armed REC stays
+         * armed so the player can arm first and then walk to the screen they
+         * will record on.  Only the REC pad changes the arm.  Leaving STEP
+         * ends step entry but keeps the live-rec arm. */
         if (!(side_slot.kind == UI_COL_DEST_MODE &&
               side_slot.mode == UI_MODE_STEP) &&
             g_u1.step_rec_active) {
             g_u1.step_rec_active = 0;
-            g_u1.rec_armed = 0;
         }
         if (side_slot.kind == UI_COL_DEST_OV_MOD) {
             /* The MOD pad (19/R3) opens and closes the pin-matrix overlay.

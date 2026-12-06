@@ -821,6 +821,35 @@ static void test_pad_map_join(void)
           "VIEW clears, it never opens an overlay");
 }
 
+/* An armed REC survives page and mode navigation.  Arming first and then
+ * walking to the screen you will play on is the normal workflow; only the
+ * REC pad itself (or a count-in cancel) changes the arm. */
+static void test_rec_stays_armed_across_pages(void)
+{
+    reset();
+
+    pad(0, 18);                 /* REC arms */
+    CHECK(g_u1.rec_armed == 1, "REC arms before navigation");
+    CHECK(strcmp(g_status, "REC ARMED") == 0, "arming reports REC ARMED");
+
+    pad(1, 19);                 /* SOUND page pad */
+    CHECK(g_u1.mode == UI_MODE_SOUND, "the SOUND page pad changes screen");
+    CHECK(g_u1.rec_armed == 1, "a page pad keeps REC armed");
+    CHECK(strcmp(g_status, "REC OFF") != 0,
+          "a page pad does not report REC OFF");
+
+    pad(1, 18);                 /* MIDI mode pad */
+    CHECK(g_u1.mode == UI_MODE_MIDI, "the MIDI mode pad changes screen");
+    CHECK(g_u1.rec_armed == 1, "a mode pad keeps REC armed");
+
+    pad(6, 18);                 /* FX overlay */
+    CHECK(g_u1_master_overlay == 1, "FX opens with REC armed");
+    CHECK(g_u1.rec_armed == 1, "the FX pad keeps REC armed");
+
+    pad(0, 18);                 /* REC is still the one disarm */
+    CHECK(g_u1.rec_armed == 0, "the REC pad still disarms");
+}
+
 /* Shift+PREV goes home (the carousel) and stays there; it never toggles.
  * On SOUND, Shift+PREV returns to the engine carousel only when paused. */
 static void test_shift_prev_goes_home(void)
@@ -1074,6 +1103,7 @@ int main(void)
     test_patterns_randomize_hook();
     test_save_and_retired_combos();
     test_pad_map_join();
+    test_rec_stays_armed_across_pages();
     test_shift_prev_goes_home();
     test_project_confirm_next_prev();
     test_stop_keeps_generator();
