@@ -58,6 +58,7 @@ seq_la_t g_la;
 fx_t g_fx;
 proj_project_t *g_proj_override;
 int g_shift;
+uint8_t g_u1_shift_map_block;
 int g_u1_perform_overlay;
 int g_playing;
 uint8_t g_u1_project_overlay;

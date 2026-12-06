@@ -67,6 +67,7 @@ seq_la_t g_la;
 fx_t g_fx;
 proj_project_t *g_proj_override;
 int g_shift;
+uint8_t g_u1_shift_map_block;
 int g_u1_perform_overlay;
 
 
@@ -556,6 +557,35 @@ static void test_master_fx_boards(void)
                   "FX dispatch: Shift is the fine layer, same board");
         }
     }
+    s_overlay = U4_OV_NONE;
+}
+
+/* Shift+knob on a live board is a Shift combo: it keeps the page and its
+ * value popup, and cancels the full-screen knob map for the rest of the hold.
+ * This is the MASTER FX ducker flicker: the map used to be re-armed by the
+ * value takeover, expire after its 1 s idle timeout, and pop back on the next
+ * detent, alternating the whole screen while the knob was moving. */
+static void test_shift_knob_blocks_map(void)
+{
+    ui_knob_slot_t *out = g_u1_knob_slots;
+
+    s_overlay = U4_OV_MASTER;
+    g_u1.mode = UI_MODE_SOUND;
+    kd_open_board(UI_FX_BOARD_DUCKER);
+
+    g_u1_shift_map_block = 0;
+    g_bt_takeover.active = false;
+    g_u1_hl_knob = -1;
+    u1_apply_knob_turn(0, 1, 1, 1, 0, 0.0f);    /* Shift + THRESH detent */
+    CHECK(g_u1_shift_map_block == 1,
+          "Shift+knob cancels the full-screen map for this hold");
+    CHECK(g_bt_takeover.active && g_u1_hl_knob == 0 &&
+          g_u1_hl_knob_shift == 1,
+          "Shift+knob still arms the page's value popup");
+    u1_knob_mode_slots(1, out);
+    CHECK(out[0].mapped && strcmp(out[0].label, "THRESH") == 0,
+          "the popup reads the ducker's own tile, not a blank map");
+
     s_overlay = U4_OV_NONE;
 }
 
@@ -1141,6 +1171,7 @@ int main(void)
     test_dial_norm();
     test_mod_dispatch();
     test_master_fx_boards();
+    test_shift_knob_blocks_map();
     test_screen_matrix();
     test_autom_board();
     test_sound_carousel_knobs();

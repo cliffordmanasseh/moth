@@ -1153,6 +1153,11 @@ UI_SIZE void u1_apply_knob_turn(int knob, int shift, int delta_steps,
     char ctx[24];
 
     if (knob < 0 || knob >= 15) return;
+    /* A knob turned under Shift is a Shift combo: it cancels the full-screen
+     * knob map for this hold, exactly like Shift+encoder and Shift+button.
+     * The page keeps its value popup, so the map can never alternate with
+     * the page while a knob is moving (the MASTER FX ducker flicker). */
+    if (sh) g_u1_shift_map_block = 1;
     /* A modal SOUND Rule E list owns the turn: the knob moves the list's
      * pick (ui_sound_knob) and no takeover overlay is drawn over the list,
      * so the list's own redraw is the only thing on screen. */

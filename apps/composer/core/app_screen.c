@@ -992,14 +992,13 @@ UI_SIZE static void u1_build_page(void)
     }
 }
 
-/* The full knob map is a Shift function (UX v2): it shows while Shift is held
- * alone for U1_SHIFT_MAP_DELAY_MS, or at once when a knob is turned under
- * Shift, and goes away on release or as soon as Shift is used in a combo. */
+/* The full knob map is a Shift function (UX v2): it shows only while Shift
+ * is held alone for U1_SHIFT_MAP_DELAY_MS.  Any Shift combo (a key, pad,
+ * encoder or knob) cancels it for that hold, so it never hides the page the
+ * combo is acting on. */
 UI_SIZE int u1_shift_map_visible(uint32_t now)
 {
     if (!g_shift || g_u1_shift_map_block) return 0;
-    if (g_bt_takeover.active && g_u1_hl_knob_shift)
-        return u1_knob_board_live();
     if ((uint32_t)(now - g_shift_ms) < U1_SHIFT_MAP_DELAY_MS) return 0;
     /* A board with no live dials has no map to show: never open fifteen
      * empty spaces.  This also covers Shift+knob on the MOD MATRIX page. */
