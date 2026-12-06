@@ -963,11 +963,14 @@ static void test_d2_commands(void)
     /* MIX solo -> un-solo: AUDIBLE mode mirrors the effective audibility to
      * the sequencer only.  Soloing T1 silences T2..T16 in the sequencer
      * without writing their project mutes; un-soloing un-mutes them all. */
-    composer_seq_mute_sync(&seq, 0xFFFEu);
-    check(seq.track[0].cfg.mute == 0 && seq.track[1].cfg.mute == 1 &&
+    check(composer_seq_mute_sync(&seq, 0xFFFEu) == 15 &&
+          seq.track[0].cfg.mute == 0 && seq.track[1].cfg.mute == 1 &&
           seq.track[15].cfg.mute == 1 && p->track[1].muted == 0,
           "solo mutes the sequencer, not the project");
-    composer_seq_mute_sync(&seq, 0x0000u);
+    check(composer_seq_mute_sync(&seq, 0xFFFEu) == 0,
+          "an unchanged mask (a LEVEL detent) changes nothing: no refresh");
+    check(composer_seq_mute_sync(&seq, 0x0000u) == 15,
+          "un-solo reports the 15 tracks it un-mutes");
     {
         int all_open = 1;
 

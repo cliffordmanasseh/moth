@@ -204,8 +204,11 @@ void control_pendsv(void)
             if (c.b == CMD_MUTE_AUDIBLE) {
                 /* MIX audibility (mute/solo/momentary): sequencer only.
                  * Every track is set, so un-soloing always un-mutes. */
-                composer_seq_mute_sync(&g_la.seq, (uint16_t)c.a);
-                need_la_refresh = 1;
+                /* Every LEVEL detent re-sends the mask: rebuild the
+                 * lookahead only when a mute really changed, or each
+                 * fader move restarts the sequencer's window (lag). */
+                if (composer_seq_mute_sync(&g_la.seq, (uint16_t)c.a) > 0)
+                    need_la_refresh = 1;
                 break;
             }
             if (!p) break;

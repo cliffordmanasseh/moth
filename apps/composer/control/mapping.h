@@ -229,8 +229,9 @@ int composer_tap_tempo_step(uint32_t taps_ms[4], uint8_t *count,
 float composer_tempo_nudge(float current_bpm, float delta_bpm);
 uint16_t composer_mute_mask_next(uint16_t current, uint16_t mask, int mode);
 int composer_mute_mask_apply(proj_project_t *proj, seq_t *seq, uint16_t mask);
-/* CMD_MUTE_AUDIBLE: every track's sequencer mute = its bit; no project write. */
-void composer_seq_mute_sync(seq_t *seq, uint16_t inaudible_mask);
+/* CMD_MUTE_AUDIBLE: every track's sequencer mute = its bit; no project write.
+ * Returns how many tracks changed (0: nothing to refresh). */
+int composer_seq_mute_sync(seq_t *seq, uint16_t inaudible_mask);
 
 /* STEP helpers. */
 #define COMPOSER_STEP_HELD_ROWS 4  /* VELOCITY, CHANCE, RATCHET, NUDGE */
