@@ -1736,8 +1736,7 @@ Parameters:
 | 25 | `human` | 0 .. 1 | 0.18 |  |
 | 26 | `drift` | 0 .. 1 | 0.15 |  |
 | 27 | `grit` | 0 .. 1 | 0.1 |  |
-| 28 | `pan` | 0 .. 1 | 0.5 | reserved, no effect (use MIX PAN) |
-| 29 | `rand` | 0 .. 100 | 0 | seed |
+| 28 | `rand` | 0 .. 100 | 0 | seed |
 
 ### B.4 SAMPLE
 
@@ -1768,9 +1767,8 @@ Parameters:
 | 22 | `invert` | 0 .. 1 | 0 |  |
 | 24 | `vel_amp` | 0 .. 1 | 0.72 |  |
 | 25 | `vel_start` | 0 .. 1 | 0.18 |  |
-| 26 | `pan` | 0 .. 1 | 0.5 | reserved, no effect (use MIX PAN) |
-| 27 | `choke` | 0 .. 16 | 0 |  |
-| 28 | `rand` | 0 .. 100 | 0 |  |
+| 26 | `choke` | 0 .. 16 | 0 |  |
+| 27 | `rand` | 0 .. 100 | 0 |  |
 
 ### B.5 FILTER (every track)
 

@@ -325,12 +325,9 @@ static void test_plan(int engine)
         CHECK(ui_sound_cell_param(&c, 3, k) == want,
               "row 3 is the velocity/choke row");
     }
-    /* MIX PAN is the one pan: the sampler's PAN knob is gone (K12 blank)
-     * and its reserved parameter sits on no cell. */
+    /* MIX PAN is the one pan: K12 is blank. */
     CHECK(ui_sound_cell_param(&c, 3, 12) == -1,     /* an empty cell */
           "K12 is blank: no sampler PAN knob");
-    CHECK(ui_sound_cell_of_param(&c, named_id(engine, "pan")) < 0,
-          "the reserved sampler pan is on no SOUND cell");
 
     /* Two targets, named as the design doc. */
     CHECK(ui_sound_env_target_count(&c) == SMP_TARGETS, "two targets");

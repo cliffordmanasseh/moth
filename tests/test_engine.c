@@ -649,10 +649,10 @@ static void test_engine_ui_getters(void)
             "click_tone", "noise_dec", "noise_col", "tight", "atk",
             "body_snap", "noise_snap", "flam", "trig", "vel_lvl",
             "vel_pitch", "vel_click", "vel_dec", "accent", "human",
-            "drift", "grit", "pan", "rand"
+            "drift", "grit", "rand"
         };
 
-        check(dvt && dvt->param_count == 30, "drums2 has 30 parameters");
+        check(dvt && dvt->param_count == 29, "drums2 has 29 parameters");
         for (int k = 0; k < DRUM_PARAM_COUNT && dvt; k++) {
             check(dvt->param_info[k].id == k &&
                   strcmp(dvt->param_info[k].name, names[k]) == 0,
@@ -1877,45 +1877,13 @@ static void test_drum_notes(void)
     }
 }
 
-/* MIX PAN is the one pan: the reserved drum "pan" parameter no longer
- * changes the voice (it used to dip the gain up to -3 dB). */
-static void test_drum_pan_ignored(void)
+/* MIX PAN is the one pan: the drum engine has no pan parameter. */
+static void test_drum_has_no_pan(void)
 {
-    float out[3][2][ENGINE_BLOCK_FRAMES * 16];
-    static const float pans[3] = { 0.5f, 0.0f, 1.0f };
-    int same = 1, p, b, i;
-    int drum = engine_type_find("drums2");
-
-    for (p = 0; p < 3; p++) {
-        engine_config_t cfg;
-        engine_t e;
-        float defs[DRUM_PARAM_COUNT];
-        int k;
-
-        engine_config_defaults(&cfg);
-        cfg.max_voices = 4;
-        cfg.track_type[0] = (uint8_t)drum;
-        cfg.track_polyphony[0] = 4;
-        cfg.track_volume[0] = 0.8f;
-        engine_init(&e, &cfg);
-        drum_model_defaults(DRUM_MODEL_SNARE, defs);
-        for (k = 0; k < DRUM_PARAM_COUNT; k++)
-            engine_param(&e, 0, k, defs[k]);
-        engine_param(&e, 0, DRUM_PARAM_PAN, pans[p]);
-        engine_flush_params(&e);
-        (void)engine_note_on(&e, 0, 38, 1.0f);
-        for (b = 0; b < 16; b++)
-            engine_render(&e, &out[p][0][b * ENGINE_BLOCK_FRAMES],
-                          &out[p][1][b * ENGINE_BLOCK_FRAMES],
-                          ENGINE_BLOCK_FRAMES);
-    }
-    for (p = 1; p < 3; p++)
-        for (i = 0; i < ENGINE_BLOCK_FRAMES * 16; i++)
-            if (out[p][0][i] != out[0][0][i] || out[p][1][i] != out[0][1][i])
-                same = 0;
-    check(same, "drum pan parameter no longer changes the drum's level");
-    check(engine_param_is_internal(engine_param_info(drum, DRUM_PARAM_PAN)),
-          "drum pan is a reserved (internal) parameter");
+    check(engine_ui_param_id(engine_type_find("drums2"), "pan") < 0,
+          "drums have no pan parameter (MIX PAN places them)");
+    check(engine_ui_param_id(engine_type_find("sample"), "pan") < 0,
+          "the sampler has no pan parameter (MIX PAN places it)");
 }
 
 /* The deterministic randomizer: the same model+seed always gives the same
@@ -2293,7 +2261,7 @@ int main(int argc, char **argv)
     test_note_cents();
     test_voice_retarget();
     test_drum_notes();
-    test_drum_pan_ignored();
+    test_drum_has_no_pan();
     test_drum_randomizer();
     test_all_notes_off();
     test_block_sizes();

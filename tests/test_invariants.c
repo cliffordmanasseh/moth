@@ -1934,17 +1934,13 @@ static void test_sample_modes(void)
         smp_env_set(0, SMP_ENV_PITCH, i, 0.0f);
 
     /* MIX PAN is the one pan for a sample track: engine_set_pan moves the
-     * L/R balance, and the reserved sampler "pan" parameter no longer
-     * replaces it (it used to, through a pan_override hook). */
+     * L/R balance. */
     {
         engine_config_t cfg;
-        float lp[3], rp[3];
-        /* { MIX pan, sampler pan param } */
-        static const float set[3][2] = {
-            { 1.0f, 0.5f }, { -1.0f, 0.5f }, { -1.0f, 1.0f }
-        };
+        float lp[2], rp[2];
+        static const float set[2] = { 1.0f, -1.0f };     /* MIX pan */
 
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < 2; k++) {
             engine_config_defaults(&cfg);
             cfg.max_voices = 4;
             cfg.track_type[0] = (uint8_t)smp;
@@ -1952,9 +1948,8 @@ static void test_sample_modes(void)
             cfg.track_volume[0] = 1.0f;
             engine_init(&eng, &cfg);
             engine_param(&eng, 0, SMP_PARAM_SAMPLE, (float)slots[0]);
-            engine_param(&eng, 0, SMP_PARAM_PAN, set[k][1]);
             engine_param(&eng, 0, SMP_PARAM_LEVEL, 1.0f);
-            engine_set_pan(&eng, 0, set[k][0]);
+            engine_set_pan(&eng, 0, set[k]);
             engine_flush_params(&eng);
             engine_note_on(&eng, 0, 60, 1.0f);
             lp[k] = rp[k] = 0.0f;
@@ -1970,9 +1965,6 @@ static void test_sample_modes(void)
                rp[0], lp[0]);
         checkf(lp[1] > rp[1] * 4.0f, "sample: MIX PAN left places the voice left",
                lp[1], rp[1]);
-        checkf(lp[2] == lp[1] && rp[2] == rp[1],
-               "sample: the sampler pan parameter no longer overrides MIX PAN",
-               rp[2], rp[1]);
     }
 
     /* AUTO-SLICE recomputes the current sample's markers from the knob. */

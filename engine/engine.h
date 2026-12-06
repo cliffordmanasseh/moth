@@ -127,11 +127,6 @@ typedef struct engine_vtable {
      * render_block/done.  Returns nonzero when the voice is finished. */
     int (*render_voice)(void *voice, float *restrict out, uint32_t frames,
                         const float *params, uint32_t epoch);
-    /* Optional: the engine's own PAN parameter (0..1 mapped -1..+1).  When
-     * set, the track's equal-power gains follow it instead of the mixer pan,
-     * so the sampler's PAN knob is real stereo placement.  Return 1 when the
-     * param applies, 0 to leave the mixer pan alone. */
-    int (*pan_override)(const float *params, float *pan);
     /* Optional: move a live voice to another note / per-note cents offset
      * without retriggering it.  The core's glide ramp calls
      * this at block rate (engine_voice_retarget / engine_voice_pitch), so a

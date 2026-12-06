@@ -48,10 +48,6 @@ static const engine_param_info_t sample_param_info[SMP_PARAM_COUNT] = {
     { SMP_PARAM_ENV_SLOT,      ENGINE_PARAM_DISCRETE,   0.0f,   1.0f,    0.0f,  "env_slot", "internal" },
     { SMP_PARAM_VEL_AMP,       ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,    0.72f, "vel_amp", "" },
     { SMP_PARAM_VEL_START,     ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,    0.18f, "vel_start", "" },
-    /* Reserved: the track's MIX PAN is the one pan control (it used to
-     * replace it through a pan_override hook).  The id stays so saved
-     * projects keep their layout; unit "internal" hides it. */
-    { SMP_PARAM_PAN,           ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,    0.5f,  "pan", "internal" },
     { SMP_PARAM_CHOKE,         ENGINE_PARAM_DISCRETE,   0.0f,   16.0f,   0.0f,  "choke", "" },
     { SMP_PARAM_RAND,          ENGINE_PARAM_DISCRETE,   0.0f,  100.0f,   0.0f,  "rand", "" },
     { SMP_PARAM_GRAIN_SIZE,    ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,    0.0f,  "grain_size", "" },
@@ -2325,7 +2321,6 @@ const engine_vtable_t engine_sample = {
     NULL,                       /* track_prepare */
     NULL,                       /* prepare_ep */
     NULL,                       /* render_voice */
-    NULL,                       /* pan_override: MIX PAN is the one pan */
     sample_retune,
     NULL,                       /* free_state: voices reference the shared
                                     pool by id, nothing to release */

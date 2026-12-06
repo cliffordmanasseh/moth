@@ -320,7 +320,7 @@ static void test_independence_and_switch(void)
      * destination (grain_shape, id 33) that the FM engine does not have;
      * after the switch the pin must contribute nothing. */
     {
-        int smp_id = 33;
+        int smp_id = 32;      /* a continuous sampler-only id */
         int l;
 
         engine_set_type(&a.e, 0, ENGINE_ID_SAMPLE);

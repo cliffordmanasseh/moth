@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 #define DRUM_MODEL_COUNT 8
-#define DRUM_PARAM_COUNT 30
+#define DRUM_PARAM_COUNT 29
 #define DRUM_PAGE_KNOBS  15
 #define DRUM_PAGE_COUNT  2
 
@@ -63,7 +63,6 @@ enum {
     DRUM_PARAM_HUMAN,
     DRUM_PARAM_DRIFT,
     DRUM_PARAM_GRIT,
-    DRUM_PARAM_PAN,         /* reserved: hidden and ignored (MIX PAN) */
     DRUM_PARAM_RAND
 };
 
@@ -85,7 +84,6 @@ enum {
     DRUM_FMT_MODEL,
     DRUM_FMT_SNAP,
     DRUM_FMT_TIGHT,
-    DRUM_FMT_PAN,
     DRUM_FMT_COLOR,
     DRUM_FMT_CLICKTONE,
     DRUM_FMT_FLAM,
@@ -136,7 +134,7 @@ void drum_model_defaults(int model, float out[DRUM_PARAM_COUNT]);
  * the mockup's integer seed  round(step)*9973 + (model+1)*131 + 17, jittering
  * the model defaults.  Seed 0 is "leave alone" and returns without touching
  * out[].  For step != 0 the result is a pure function of (model, step) given
- * the same untouched DYNAMICS values in out[] (atk..pan are not randomized,
+ * the same untouched DYNAMICS values in out[] (atk..grit are not randomized,
  * exactly as in the mockup).  Pure integer/float32 arithmetic: same seed and
  * model give the same patch on the PC and on the MK66. */
 void drum_randomize(int model, int step, float out[DRUM_PARAM_COUNT]);

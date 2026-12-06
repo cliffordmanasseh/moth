@@ -66,11 +66,6 @@ static const engine_param_info_t drums2_param_info[DRUMS2_PARAM_COUNT] = {
     { DRUM_PARAM_HUMAN,      ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.18f,  "human",      "" },
     { DRUM_PARAM_DRIFT,      ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.15f,  "drift",      "" },
     { DRUM_PARAM_GRIT,       ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.10f,  "grit",       "" },
-    /* Reserved: the track's MIX PAN is the one pan control.  The id stays
-     * so saved projects keep their layout; unit "internal" keeps it off
-     * the SOUND boards, AUTOM, presets and SOUND INIT, and the voice
-     * ignores it. */
-    { DRUM_PARAM_PAN,        ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.50f,  "pan",        "internal" },
     { DRUM_PARAM_RAND,       ENGINE_PARAM_CONTINUOUS, 0.0f,   100.0f, 0.0f,   "rand",       "seed" }
 };
 
@@ -1534,7 +1529,6 @@ static uint16_t drums2_voice_weight(const float *params)
     NULL,                       /* track_prepare */                     \
     NULL,                       /* prepare_ep */                        \
     NULL,                       /* render_voice */                      \
-    NULL,                       /* pan_override */                       \
     NULL,                       /* retune: one-shot drums ignore glide */ \
     NULL,                       /* free_state: all state inline */        \
 }

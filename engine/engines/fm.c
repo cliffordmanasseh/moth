@@ -1221,7 +1221,6 @@ const engine_vtable_t engine_fm = {
     fm_track_prepare,
     fm_prepare_ep,
     fm_render_voice,
-    NULL,                       /* pan_override */
     fm_retune,
     NULL,                       /* free_state: all state inline */
 };

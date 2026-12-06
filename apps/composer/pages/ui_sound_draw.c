@@ -443,14 +443,6 @@ static int drum_value_text(const ui_ctx_t *c, int pid, float v, char *out,
     case DRUM_FMT_TIGHT:
         ui_snprintf(out, cap, "%.2Dx", ui_fix(dsp_lut_exp2(4.0f * (v - 0.5f)), 2));
         break;
-    case DRUM_FMT_PAN: {
-        int p = (int)((v - 0.5f) * 100.0f + (v >= 0.5f ? 0.5f : -0.5f));
-
-        if (p > -3 && p < 3) ui_snprintf(out, cap, "CENTER");
-        else if (p < 0) ui_snprintf(out, cap, "L%d", -p);
-        else ui_snprintf(out, cap, "R%d", p);
-        break;
-    }
     case DRUM_FMT_COLOR:
         ui_snprintf(out, cap, "%s",
                     v < 0.35f ? "DARK" : v > 0.65f ? "AIR" : "WHITE");

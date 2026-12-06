@@ -1349,16 +1349,8 @@ ENGINE_RAMCODE static void track_target_gain(engine_track_t *tr, float *left,
     /* Pan and volume rarely move: the two square roots run only when they
      * do (same result as computing them every block). */
     {
-        float p = tr->pan + tr->mod_pan;
         float vol = dsp_clampf(tr->volume + tr->mod_volume, 0.0f, 1.0f);
-        float key;
-
-        if (tr->vt && tr->vt->pan_override &&
-            tr->vt->pan_override(tr->mod_on ? tr->params_eff : tr->params,
-                                 &p))
-            key = dsp_clampf(p + tr->mod_pan, -1.0f, 1.0f);
-        else
-            key = dsp_clampf(p, -1.0f, 1.0f);
+        float key = dsp_clampf(tr->pan + tr->mod_pan, -1.0f, 1.0f);
         if (key != tr->gain_pan_ep || vol != tr->gain_vol_ep) {
             tr->gain_l_c = fast_sqrtf(0.5f * (1.0f - key)) * vol;
             tr->gain_r_c = fast_sqrtf(0.5f * (1.0f + key)) * vol;
@@ -1479,8 +1471,7 @@ ENGINE_RAMCODE static void render_block(engine_t *e, float *left, float *right, 
 
             used_mask |= (1u << (unsigned)t);
             if (__builtin_expect(
-                    e->gain_dirty[t] || tr->mod_on ||
-                    (tr->vt && tr->vt->pan_override), 0)) {
+                    e->gain_dirty[t] || tr->mod_on, 0)) {
                 track_target_gain(tr, &target_l[t], &target_r[t]);
                 e->gain_dirty[t] = 0;
             } else {
