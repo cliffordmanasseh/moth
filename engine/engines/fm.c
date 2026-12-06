@@ -166,9 +166,9 @@ typedef struct {
     uint16_t inv;                    /* bit per target (10 targets)       */
     uint8_t  vel[4];                 /* per-op velocity 0..100 %          */
     uint16_t a_ms[6];                /* 0..4000                           */
-    uint16_t d_ms[6];                /* 1..8000                           */
+    uint16_t d_ms[6];                /* 0 = never set, 1..8000           */
     uint8_t  sus[6];                 /* 0..255                            */
-    uint16_t r_ms[6];                /* 1..8000                           */
+    uint16_t r_ms[6];                /* 0 = never set, 1..8000           */
 } fm_env_pack_t;
 
 _Static_assert(sizeof(fm_env_pack_t) + 1 <= FM_ENV_BLOB_BYTES,
@@ -216,9 +216,9 @@ static void fm_env_sanitise(fm_env_pack_t *x)
         if (x->vel[i] > 100u) x->vel[i] = 100u;
     for (i = 0; i < 6; i++) {
         if (x->a_ms[i] > 4000u) x->a_ms[i] = 4000u;
-        if (x->d_ms[i] < 1u) x->d_ms[i] = 1u;
+        /* 0 = never set (a cleared table); kept so a loaded table behaves
+         * like the one that was saved. */
         if (x->d_ms[i] > 8000u) x->d_ms[i] = 8000u;
-        if (x->r_ms[i] < 1u) x->r_ms[i] = 1u;
         if (x->r_ms[i] > 8000u) x->r_ms[i] = 8000u;
     }
 }
@@ -237,16 +237,16 @@ void fm_env_set(int track, int target, int field, float value)
     fm_envx_rev[track]++;
     x = &fm_envx[track];
     i = fm_env_adr_index(target);
-    /* GLOBAL AMP is off while its attack and sustain are both 0 (a cleared
-     * table).  The first ADSR edit engages it as a held envelope - sustain
-     * 100 %, decay/release at the operator defaults - so touching A, D or
-     * R alone never turns the note into a blip.  Loaded tables are never
-     * seeded (fm_env_import does not come here). */
+    /* GLOBAL AMP is off while its attack and sustain are both 0.  An ADSR
+     * edit engages it as a held envelope (sustain 100 %), so touching A, D
+     * or R alone never turns the note into a blip.  Decay and release keep
+     * whatever was set before; only a never-set one (0, a cleared table)
+     * starts at the operator default. */
     if (target == FMENV_GLOBAL_AMP && i >= 0 && field <= FMENV_R &&
         x->a_ms[i] == 0u && x->sus[i] == 0u) {
         x->sus[i] = 255u;
-        x->d_ms[i] = FMENV_GLOBAL_SEED_D_MS;
-        x->r_ms[i] = FMENV_GLOBAL_SEED_R_MS;
+        if (x->d_ms[i] == 0u) x->d_ms[i] = FMENV_GLOBAL_SEED_D_MS;
+        if (x->r_ms[i] == 0u) x->r_ms[i] = FMENV_GLOBAL_SEED_R_MS;
     }
     switch (field) {
     case FMENV_A:
