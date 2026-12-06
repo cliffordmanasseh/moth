@@ -608,7 +608,7 @@ Four operators in one of **16 algorithms** (the routing of who modulates whom; s
 
 Same idea as the wavetable ENV page. TARGET lists OP1 to OP4 AMP, OP1 to OP4 PITCH, GLOBAL AMP and GLOBAL PITCH. The first four tiles are the ADSR of the chosen target, and O1 VEL to O4 VEL set velocity per operator. Every change on this page is heard on the next note; you do not need to touch another knob first.
 
-**GLOBAL AMP** is off until you edit it: the note is shaped only by the operator envelopes. The first time you turn its ATK, DEC, SUS or REL it switches on as a held envelope (SUS 100 %, DEC 400 ms, REL 300 ms, like the operator defaults) with your change applied, so a longer ATK fades the note in and a longer REL lets it ring out, without cutting the sustain. A note keeps sounding until both the operators and GLOBAL AMP have finished their release. GLOBAL AMP scales all four operators, modulators included, so a slow GLOBAL AMP attack also softens the FM brightness at the start of the note.
+**GLOBAL AMP** is off until you edit it: the note is shaped only by the operator envelopes. The first time you turn its ATK, DEC, SUS or REL it switches on as a held envelope (SUS 100 %, DEC 400 ms, REL 300 ms, like the operator defaults) with your change applied, so a longer ATK fades the note in without cutting the sustain. GLOBAL AMP multiplies the operator envelopes, so it can shorten or shape the end of a note but not lengthen it: a GLOBAL AMP REL longer than the operators' REL adds no tail (lengthen the operator REL for that). GLOBAL AMP scales all four operators, modulators included, so a slow GLOBAL AMP attack also softens the FM brightness at the start of the note.
 
 ### 9.5 DRUMS
 
