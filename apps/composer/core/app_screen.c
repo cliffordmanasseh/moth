@@ -998,8 +998,12 @@ UI_SIZE static void u1_build_page(void)
 UI_SIZE int u1_shift_map_visible(uint32_t now)
 {
     if (!g_shift || g_u1_shift_map_block) return 0;
-    if (g_bt_takeover.active && g_u1_hl_knob_shift) return 1;
-    return (uint32_t)(now - g_shift_ms) >= U1_SHIFT_MAP_DELAY_MS;
+    if (g_bt_takeover.active && g_u1_hl_knob_shift)
+        return u1_knob_board_live();
+    if ((uint32_t)(now - g_shift_ms) < U1_SHIFT_MAP_DELAY_MS) return 0;
+    /* A board with no live dials has no map to show: never open fifteen
+     * empty spaces.  This also covers Shift+knob on the MOD MATRIX page. */
+    return u1_knob_board_live();
 }
 
 /* Shift held, no knob moving: the 15-knob map of the Shift layer, no hero. */
