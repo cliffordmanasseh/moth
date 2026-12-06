@@ -197,7 +197,7 @@ A **choice list** appears when a value has many named options (an automation des
 
 **MOD**, **FX**, **PROJECT** and the text entry are *overlays* that sit on top of the page you came from. MOD and FX **toggle**: tap the same pad again to return to what was underneath.
 
-Pressing any page or mode pad first lets go of any held pads, closes an open choice list and disarms a recording that has been armed but not started. You can always leave a screen.
+Pressing any page or mode pad first lets go of any held pads and closes an open choice list. An armed recording stays armed when you change page or mode, so you can arm first and then walk to the screen you want to record on. You can always leave a screen.
 
 ### 4.5 Messages
 
@@ -1167,7 +1167,7 @@ Recording **overdubs**: what is already in the pattern stays, and your new notes
 
 If the pattern is empty, the first pass behaves like a **looper** and sets the pattern's length.
 
-Tap REC again to disarm. Pressing any page or mode pad also disarms an armed recording that has not started yet, so an armed REC never traps you.
+Tap REC again to disarm. Changing page or mode keeps the arm on, so you can arm once and move freely: the red `REC` marker follows you to the screen you play on.
 
 ### 18.2 Step record
 
