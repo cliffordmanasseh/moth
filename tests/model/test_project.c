@@ -53,7 +53,7 @@ static void test_model(void)
     proj_lane_t *lane;
 
     proj_init(p);
-    CHECK(p->version == 12, "version 12");
+    CHECK(p->version == 13, "version 13");
     CHECK(p->tempo == 120.0f, "default tempo");
     CHECK(p->track[0].pattern[0].length == 16u * PROJ_STEP_TICKS,
           "default pattern is one bar");
