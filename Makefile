@@ -445,6 +445,14 @@ $(B)/test_preset_lib: tests/test_preset_lib.c model/preset_lib.c $(SEQ_LIB) $(EN
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -lm -o $@
 
+$(B)/gen_factory_presets: tools/gen_factory_presets.c model/preset_lib.c model/param.c \
+                          apps/composer/control/mod_audio.c $(FX_SRC) $(SEQ_LIB) $(ENGINE_SRC) $(HDRS) $(FX_HDRS)
+	@mkdir -p $(B)
+	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -lm -o $@
+
+factory-presets: $(B)/gen_factory_presets
+	./$(B)/gen_factory_presets --out-dir presets/banks --verify
+
 $(B)/test_block_prep: tests/rt/test_block_prep.c rt/block_prep.c $(ENGINE_SRC) $(HDRS)
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -lm -o $@

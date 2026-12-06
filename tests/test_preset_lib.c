@@ -112,7 +112,12 @@ static void test_user_slots_and_roundtrip(void)
     rec.ins_bypass = 0;
     rec.ins_p[0] = 0.75f;
 
-    /* Factory slots 0..63 are read-only via user store/clear. */
+    /* Factory slots 0..63 are writable via preset_lib_store_factory()
+     * and read-only via user store/clear. */
+    CHECK(preset_lib_store_factory(PRESET_BANK_FM, 0, &rec) == 0,
+          "factory slot 0 writable via store_factory");
+    CHECK(preset_lib_store_factory(PRESET_BANK_FM, PRESET_LIB_FACTORY, &rec) < 0,
+          "user slot 64 rejected by store_factory");
     CHECK(preset_lib_store_user(PRESET_BANK_FM, 0, &rec) < 0,
           "factory slot 0 protected from store");
     CHECK(preset_lib_clear_user(PRESET_BANK_FM, 63) < 0,
