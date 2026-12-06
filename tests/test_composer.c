@@ -2032,19 +2032,32 @@ int main(int argc, char **argv)
             step_lane_invalidate();
         }
 
-        /* AUTOM mode: unmapped slots are 0/do nothing; mapped slots work. */
+        /* AUTOM mode: LANE, DEST, RES and LENGTH only.  The frame's VOL/TEMPO
+         * pair and the retired LOCK/DEFAULT knobs stay blank, so twisting
+         * them cannot raise those labels on this page. */
         k2st.mode = UI_MODE_AUTOM;
         ui_autom_knob_map(&uc, 0, k2slots);
-        check(k2slots[12].mapped == 0 && k2slots[13].mapped == 0 &&
-              k2slots[14].mapped == 0 &&
+        check(!k2slots[0].mapped && !k2slots[5].mapped &&
+              !k2slots[6].mapped && !k2slots[7].mapped &&
+              !k2slots[8].mapped && !k2slots[12].mapped &&
+              !k2slots[14].mapped &&
               strcmp(k2slots[1].label, "LANE") == 0 &&
               strcmp(k2slots[2].label, "DEST") == 0,
-              "K2 AUTOM map marks 12..14 unmapped and 1..2 as LANE/DEST");
-        check(ui_autom_knob(&uc, 12, 3, 0) == 0 &&
+              "K2 AUTOM keeps LANE/DEST; VOL/TEMPO/LOCK stay blank");
+        check(ui_autom_knob(&uc, 0, 3, 0) == 0 &&
+              ui_autom_knob(&uc, 5, 3, 0) == 0 &&
+              ui_autom_knob(&uc, 6, 3, 0) == 0 &&
+              ui_autom_knob(&uc, 7, 3, 0) == 0 &&
+              ui_autom_knob(&uc, 12, 3, 0) == 0 &&
               ui_autom_knob(&uc, 8, 1, 0) == 0,
-              "K2 AUTOM unmapped knob 12 and the retired generator knob 8 are no-ops");
-        check(strcmp(k2slots[3].label, "RES") == 0 && !k2slots[8].mapped,
-              "K2 AUTOM shows RES on knob 3 and no SHAPE knob");
+              "K2 AUTOM removed knobs are no-ops");
+        check(strcmp(k2slots[3].label, "RES") == 0 &&
+              strcmp(k2slots[4].label, "LENGTH") == 0 && !k2slots[8].mapped,
+              "K2 AUTOM shows RES/LENGTH on knobs 3/4 and no SHAPE knob");
+        ui_autom_knob_map(&uc, 1, k2slots);
+        check(!k2slots[0].mapped && strcmp(k2slots[1].label, "LANE") == 0 &&
+              strcmp(k2slots[4].label, "LENGTH") == 0,
+              "K2 AUTOM Shift board is the same four cells");
 
         /* MIX mode: four live cells, Row 1 Col 1..4:
          * K0 VOL, K1 PAN, K2 SEND A, K3 SEND B.  Every other cell is
@@ -2147,7 +2160,6 @@ int main(int argc, char **argv)
         /* Highlight follow: every mapped slot has either a valid row field or
          * is explicitly marked "no row" (field == -1). */
         {
-            const uint16_t k_no_row = (1u << 0) | (1u << 5);
             int max_row;
 
             /* 1. STEP lock & STEP brush: every cell is its own field, so
@@ -2184,72 +2196,42 @@ int main(int argc, char **argv)
                       "K2 STEP brush maps ZOOM/STEPS/PLAYHEAD in place");
             }
 
-            /* 4. AUTOM normal / menu / gen */
+            /* 4. AUTOM: four live cells, field = the page's encoder row. */
             k2st.mode = UI_MODE_AUTOM;
             k2st.autom_menu_open = 0;
             max_row = composer_nav_row_count(&k2st, 0);
             ui_autom_knob_map(&uc, 0, k2slots);
-            int autom_ok = 1;
-            const uint16_t autom_no_row =
-                k_no_row | (1u << 4) | (1u << 6) | (1u << 7);
-            for (int k = 0; k < 15; k++) {
-                if (!k2slots[k].mapped) continue;
-                if ((autom_no_row >> k) & 1u) {
-                    if (k2slots[k].field != -1) autom_ok = 0;
-                } else {
-                    if (k2slots[k].field < 0 || k2slots[k].field >= max_row) {
-                        autom_ok = 0;
-                    }
-                }
-            }
-            check(autom_ok && k2slots[1].field == 0 &&
-                  k2slots[2].field == 1 && k2slots[3].field == 2 &&
-                  strcmp(k2slots[4].label, "BYPASS") == 0,
-                  "K2 AUTOM main slots map valid field or no-row (-1)");
-
-            /* An empty lane has nothing to bypass: the cell follows the
-             * screen's em dash instead of pretending a lane exists. */
-            check(k2slots[4].field == -1 &&
-                  strcmp(k2slots[4].value, "\xe2\x80\x94") == 0,
-                  "K2 AUTOM empty lane: BYPASS is no-row");
-
-            /* A used lane: BYPASS takes field 3, right/left turns the
-             * destination over without touching MUTE. */
             {
-                int li = proj_lane_add(pat, PROJ_DEST_PAN, 0);
+                int autom_ok = (max_row == 5);
+                int live = 0;
 
-                proj_lane_event_add(proj_lane_get(pat, li), 0, 0.5f);
-                k2st.autom_lane = (uint8_t)li;
-                ui_autom_knob_map(&uc, 0, k2slots);
-                check(k2slots[4].field == 3 &&
-                      strcmp(k2slots[4].label, "BYPASS") == 0 &&
-                      strcmp(k2slots[4].value, "OFF") == 0,
-                      "K2 AUTOM BYPASS cell maps field 3");
-                check(ui_autom_knob(&uc, 4, 1, 0) == 1 &&
-                      autom_bypassed(0, PROJ_DEST_PAN, 0) &&
-                      proj_lane_get(pat, li)->mute == 0,
-                      "K2 AUTOM BYPASS right turn takes the lane over");
-                ui_autom_knob_map(&uc, 0, k2slots);
-                check(strcmp(k2slots[4].value, "ON") == 0,
-                      "K2 AUTOM BYPASS reads ON after the twist");
-                check(ui_autom_knob(&uc, 4, -1, 0) == 1 &&
-                      !autom_bypassed(0, PROJ_DEST_PAN, 0),
-                      "K2 AUTOM BYPASS left turn re-engages");
-                (void)proj_lane_clear(proj_lane_get(pat, li));
-                proj_lane_get(pat, li)->used = 0;
-                k2st.autom_lane = 0;
+                for (int k = 0; k < 15; k++) {
+                    if (!k2slots[k].mapped) continue;
+                    live++;
+                    if (k2slots[k].field < 0 || k2slots[k].field >= max_row)
+                        autom_ok = 0;
+                }
+                check(autom_ok && live == 4 &&
+                      k2slots[1].field == 0 && k2slots[2].field == 1 &&
+                      k2slots[3].field == 2 && k2slots[4].field == 4,
+                      "K2 AUTOM maps LANE/DEST/RES/LENGTH to their rows");
             }
+            check(!k2slots[0].mapped && !k2slots[5].mapped &&
+                  !k2slots[6].mapped && !k2slots[7].mapped &&
+                  strcmp(k2slots[4].label, "LENGTH") == 0,
+                  "K2 AUTOM has no VOL/TEMPO/LOCK/DEFAULT knobs");
 
-            k2st.autom_menu_open = 1;
-            ui_autom_knob_map(&uc, 0, k2slots);
-            check(k2slots[4].field == AUTOM_MENU_MUTE &&
-                  k2slots[3].field == -1 &&
-                  k2slots[6].field == AUTOM_MENU_LOCK &&
-                  k2slots[7].field == AUTOM_MENU_DEFAULT &&
-                  k2slots[1].field == -1,
-                  "K2 AUTOM lane menu maps MUTE/LOCK/DEFAULT fields");
+            /* LENGTH is pattern-global: a turn adds/removes a bar. */
+            {
+                uint32_t before = pat->length;
 
-            k2st.autom_menu_open = 0;
+                check(ui_autom_knob(&uc, 4, 1, 0) == 1 &&
+                      pat->length == before + PROJ_BAR_TICKS,
+                      "K2 AUTOM LENGTH right turn adds a bar");
+                check(ui_autom_knob(&uc, 4, -1, 0) == 1 &&
+                      pat->length == before,
+                      "K2 AUTOM LENGTH left turn removes it");
+            }
 
             /* 5. MIX: four numeric rows, VOL / PAN / SEND A / SEND B, field =
              * row; the Shift board is the same picture (10% step). */

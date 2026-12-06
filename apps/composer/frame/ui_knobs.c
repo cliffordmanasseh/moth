@@ -98,30 +98,6 @@ static void fmt_fixed1(char *out, size_t cap, float v)
     ui_snprintf(out, cap, "%s%d.%d", neg ? "-" : "", t / 10, t % 10);
 }
 
-static void fmt_db(char *out, size_t cap, float linear)
-{
-    float db = linear > 0.001f ? 20.0f * fast_log10f(linear) : -60.0f;
-    int t;
-    if (db < -59.9f) {
-        ui_snprintf(out, cap, "-INF");
-        return;
-    }
-    t = (int)(db * 10.0f + (db >= 0.0f ? 0.5f : -0.5f));
-    ui_snprintf(out, cap, "%s%d.%ddB", t < 0 ? "-" : "",
-             (t < 0 ? -t : t) / 10, (t < 0 ? -t : t) % 10);
-}
-
-static void fmt_pan(char *out, size_t cap, float pan)
-{
-    if (fast_fabsf(pan) < 0.03f) {
-        ui_snprintf(out, cap, "C");
-    } else if (pan < 0.0f) {
-        ui_snprintf(out, cap, "L%d", (int)(-pan * 50.0f + 0.5f));
-    } else {
-        ui_snprintf(out, cap, "R%d", (int)(pan * 50.0f + 0.5f));
-    }
-}
-
 /* A discrete parameter whose unit string lists alternatives
  * ("BYPASS/LP/BP/HP/COMB") prints the selected name, never its index. */
 static int eng_legend(const char *unit, int idx, char *out, size_t cap)
@@ -268,57 +244,6 @@ static int track_engine_of(const ui_ctx_t *c, int tr)
         return (int)c->p->track[tr].engine;
     }
     return 0;
-}
-
-static float get_eng_val(const ui_ctx_t *c, int tr, int id)
-{
-    if (s_env && s_env->get_eng_param) {
-        return s_env->get_eng_param(tr, id);
-    }
-    if (c && c->p && tr >= 0 && tr < PROJ_TRACKS && id >= 0 && id < PROJ_PARAMS) {
-        return c->p->track[tr].param[id];
-    }
-    return 0.0f;
-}
-
-static float get_eng_norm(const ui_ctx_t *c, int tr, int tt, int id)
-{
-    const engine_param_info_t *pi = engine_param_info(tt, id);
-    if (!pi) return 0.5f;
-    return ui_knob_norm_range(get_eng_val(c, tr, id), pi->min, pi->max);
-}
-
-static void step_eng_param(ui_ctx_t *c, int tr, int tt, int id, int delta_steps)
-{
-    const engine_param_info_t *pi = engine_param_info(tt, id);
-    float cur, v, next_norm;
-
-    if (!pi || delta_steps == 0) return;
-    cur = get_eng_val(c, tr, id);
-    if (pi->kind == ENGINE_PARAM_DISCRETE) {
-        v = (float)((int)(cur + (cur >= 0.0f ? 0.5f : -0.5f)) + delta_steps);
-        if (v < pi->min) v = pi->min;
-        if (v > pi->max) v = pi->max;
-    } else if (pi->max > pi->min) {
-        float n = clamp01((cur - pi->min) / (pi->max - pi->min));
-        n = clamp01(n + (float)delta_steps * (1.0f / 64.0f));
-        v = pi->min + n * (pi->max - pi->min);
-        if (pi->kind == ENGINE_PARAM_DISCRETE) {
-            v = (float)((int)(v + (v >= 0.0f ? 0.5f : -0.5f)));
-        }
-    } else {
-        return;
-    }
-    if (c && c->p && tr >= 0 && tr < PROJ_TRACKS && id >= 0 && id < PROJ_PARAMS) {
-        c->p->track[tr].param[id] = v;
-    }
-    if (s_env && s_env->set_eng_param) {
-        s_env->set_eng_param(tr, id, v);
-    }
-    if (s_env && s_env->record_autom && pi->max > pi->min) {
-        next_norm = clamp01((v - pi->min) / (pi->max - pi->min));
-        s_env->record_autom(tr, PROJ_DEST_ENGINE, (uint16_t)id, next_norm);
-    }
 }
 
 static void push_seq_cmd_safe(uint8_t type, uint8_t scope, uint8_t domain,
@@ -483,29 +408,6 @@ int ui_frame_knob_turn(ui_ctx_t *c, int knob, int delta_steps, int shift)
     return 0;
 }
 
-/* ------------------------------------------- Fallback: SOUND page 1 map --- */
-
-/* Helper shared across modes to fill an engine param slot cleanly. */
-static void fill_eng_slot_field(const ui_ctx_t *c, ui_knob_slot_t *dst,
-                                const char *label, int tr, int tt, int id,
-                                int field)
-{
-    const engine_param_info_t *pi = id >= 0 ? engine_param_info(tt, id) : NULL;
-    char vbuf[16];
-    if (!pi) {
-        slot_clear(dst);
-        return;
-    }
-    ui_knob_fmt_eng_val(vbuf, sizeof vbuf, pi, get_eng_val(c, tr, id));
-    slot_set_field(dst, label, vbuf, get_eng_norm(c, tr, tt, id), field);
-}
-
-static void fill_eng_slot(const ui_ctx_t *c, ui_knob_slot_t *dst,
-                          const char *label, int tr, int tt, int id)
-{
-    fill_eng_slot_field(c, dst, label, tr, tt, id, -1);
-}
-
 /* ----------------------------------------------------------- STEP mode ---- */
 
 /* The STEP board is exactly the spec's fifteen cells: NOTE, VELOCITY, LENGTH,
@@ -628,6 +530,10 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
 
 /* ----------------------------------------------------------- AUTOM mode --- */
 
+/* The AUTOM board has four cells: LANE, DEST, RES and LENGTH.  K0 (VOL) and
+ * K5 (TEMPO) are the frame's on screens that leave them free, so this page
+ * owns all fifteen and leaves those cells blank.  LOCK and DEFAULT are gone
+ * from the board; BYPASS is still an encoder row on the page. */
 int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 {
     composer_ui_state_t *st = s_env ? s_env->st : NULL;
@@ -638,34 +544,13 @@ int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
     proj_lane_t *lane = pat ? proj_lane_get(pat, li) : NULL;
     char vbuf[16], lbuf[24];
 
+    (void)shift;   /* Shift is a bigger step, never a second layer. */
     if (!out) return -1;
     for (int i = 0; i < 15; i++) slot_clear(&out[i]);
-    ui_frame_knob_fill(c, shift, out);
-
-    if (shift) {
-        float vol = get_mix_level(c, tr);
-        float pan = get_mix_pan(c, tr);
-        float sa = get_mix_send(c, tr, 0);
-        float sb = get_mix_send(c, tr, 1);
-
-        fmt_db(vbuf, sizeof vbuf, vol);
-        slot_set(&out[1], "LEVEL", vbuf, vol / MIX_LEVEL_FULL);
-        fmt_pan(vbuf, sizeof vbuf, pan);
-        slot_set(&out[2], "PAN", vbuf, (pan + 1.0f) * 0.5f);
-        ui_snprintf(vbuf, sizeof vbuf, "%d%%", (int)(sa * 100.0f + 0.5f));
-        slot_set(&out[3], "SEND A", vbuf, sa);
-        ui_snprintf(vbuf, sizeof vbuf, "%d%%", (int)(sb * 100.0f + 0.5f));
-        slot_set(&out[4], "SEND B", vbuf, sb);
-        fill_eng_slot(c, &out[6], "FILTER", tr, tt, ui_knob_find_filter_param(tt));
-        fill_eng_slot(c, &out[7], "RESO",   tr, tt, ui_knob_find_reso_param(tt));
-        return 0;
-    }
-
-    int menu_open = st ? (int)st->autom_menu_open : 0;
 
     ui_snprintf(vbuf, sizeof vbuf, "L%02d", li + 1);
     slot_set_field(&out[1], "LANE", vbuf, (float)li / (float)(PROJ_LANES - 1),
-                   menu_open == 0 ? 0 : -1);
+                   0);
 
     {
         int kd = 0;
@@ -683,7 +568,7 @@ int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
         (void)composer_autom_dest_label(tt, kd, ad, lbuf, sizeof lbuf);
         slot_set_field(&out[2], "DEST", lbuf,
                        dcnt > 1 ? (float)didx / (float)(dcnt - 1) : 0.0f,
-                       menu_open == 0 ? 1 : -1);
+                       1);
     }
 
     {
@@ -693,43 +578,17 @@ int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 
         slot_set_field(&out[3], "RES", composer_autom_res_name(res),
                        (float)(rv - 1) / (float)(PROJ_LANE_RES_COUNT - 1),
-                       menu_open == 0 ? 2 : -1);
-    }
-    {
-        int mute = lane ? (lane->mute != 0) : 0;
-        if (menu_open == 1) {
-            slot_set_field(&out[4], "MUTE", mute ? "ON" : "OFF",
-                           mute ? 1.0f : 0.0f, AUTOM_MENU_MUTE);
-        } else if (lane && lane->used) {
-            int byp = autom_bypassed(tr, lane->kind, lane->addr);
-
-            slot_set_field(&out[4], "BYPASS", byp ? "ON" : "OFF",
-                           byp ? 1.0f : 0.0f, 3);
-        } else {
-            /* Empty lane: nothing to bypass yet (DEST/RES create it). */
-            slot_set_field(&out[4], "BYPASS", "\xe2\x80\x94", 0.0f, -1);
-        }
-    }
-    {
-        int lock = lane ? (lane->lock != 0) : 0;
-        slot_set_field(&out[6], "LOCK", lock ? "ON" : "OFF",
-                       lock ? 1.0f : 0.0f,
-                       menu_open == 1 ? AUTOM_MENU_LOCK : -1);
+                       2);
     }
 
-    if (st && st->autom_held_col >= 0 && st->autom_held_col < 16) {
-        float cur = clamp01(st->autom_col_val[st->autom_held_col]);
-        ui_snprintf(vbuf, sizeof vbuf, "%d%%", (int)(cur * 100.0f + 0.5f));
-        slot_set(&out[7], "STEP VAL", vbuf, cur);
-    } else if (lane) {
-        int df = (menu_open == 1) ? AUTOM_MENU_DEFAULT : -1;
-        if (!lane->has_default) {
-            slot_set_field(&out[7], "DEFAULT", "OFF", 0.0f, df);
-        } else {
-            float dv = clamp01(lane->def);
-            ui_snprintf(vbuf, sizeof vbuf, "%d%%", (int)(dv * 100.0f + 0.5f));
-            slot_set_field(&out[7], "DEFAULT", vbuf, dv, df);
-        }
+    if (pat) {
+        int bars = (int)((pat->length + PROJ_BAR_TICKS - 1u) / PROJ_BAR_TICKS);
+
+        if (bars < 1) bars = 1;
+        ui_snprintf(vbuf, sizeof vbuf, "%d %s", bars,
+                    bars == 1 ? "BAR" : "BARS");
+        slot_set_field(&out[4], "LENGTH", vbuf,
+                       (float)(bars - 1) / 15.0f, 4);
     }
 
     return 0;
@@ -743,36 +602,9 @@ int ui_autom_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
     proj_pattern_t *pat = active_pat_of(c);
     int li = st ? clamp_int((int)st->autom_lane, 0, PROJ_LANES - 1) : 0;
     proj_lane_t *lane = pat ? proj_lane_get(pat, li) : NULL;
-    int dest_kind = PROJ_DEST_ENGINE;
-    float step;
 
+    (void)shift;   /* Shift is a bigger step, never a second layer. */
     if (delta_steps == 0 || ui_knob_is_fixed(knob)) return 0;
-    if (lane && lane->used) dest_kind = (int)lane->kind;
-    else if (st) (void)composer_autom_dest_at(tt, (int)st->autom_dest_idx,
-                                              &dest_kind, NULL, NULL);
-
-    if (shift) {
-        switch (knob) {
-        case 1: step_mix_param(c, tr, 0, delta_steps, 0); return 1;
-        case 2: step_mix_param(c, tr, 1, delta_steps, 0); return 1;
-        case 3: step_mix_param(c, tr, 2, delta_steps, 0); return 1;
-        case 4: step_mix_param(c, tr, 3, delta_steps, 0); return 1;
-        case 6: {
-            int fid = ui_knob_find_filter_param(tt);
-            if (fid < 0) return 0;
-            step_eng_param(c, tr, tt, fid, delta_steps);
-            return 1;
-        }
-        case 7: {
-            int rid = ui_knob_find_reso_param(tt);
-            if (rid < 0) return 0;
-            step_eng_param(c, tr, tt, rid, delta_steps);
-            return 1;
-        }
-        default:
-            return 0;
-        }
-    }
 
     switch (knob) {
     case 1:
@@ -818,54 +650,21 @@ int ui_autom_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
             composer_autom_sync_view(st, pat, 0u);
         }
         return 1;
-    case 4:
-        if (!lane || !lane->used) return 0;
-        if (st && st->autom_menu_open == 1) {
-            if (s_env && s_env->push_undo_pat) s_env->push_undo_pat(tr, pat, 0u, "AUTOM MUTE");
-            lane->mute = (uint8_t)(delta_steps > 0 ? 1 : 0);
-            proj_autom_rev++;
-        } else {
-            /* BYPASS: right bypasses, left re-engages the automation. */
-            int rc = autom_bypass_set(tr, lane->kind, lane->addr,
-                                      delta_steps > 0 ? 1 : 0);
+    case 4: {
+        /* LENGTH: the pattern length, in bars (the encoder's length row). */
+        int nl;
 
-            if (rc < 0) {
-                /* 16 destinations are already taken; leave the cell OFF
-                 * instead of pretending the turn was applied. */
-                if (st) composer_autom_sync_view(st, pat, 0u);
-                return 0;
-            }
+        if (!pat) return 0;
+        nl = composer_autom_length_move((int)pat->length, delta_steps);
+        if ((uint32_t)nl != pat->length) {
+            if (s_env && s_env->push_undo_pat)
+                s_env->push_undo_pat(tr, pat, 0u, "PAT LENGTH");
+            (void)proj_pattern_set_length(pat, (uint32_t)nl);
+            if (st) composer_autom_sync_view(st, pat, 0u);
+            if (s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
         }
-        if (st) composer_autom_sync_view(st, pat, 0u);
         return 1;
-    case 6:
-        if (!lane) return 0;
-        if (s_env && s_env->push_undo_pat) s_env->push_undo_pat(tr, pat, 0u, "AUTOM LOCK");
-        lane->lock = (uint8_t)(delta_steps > 0 ? 1 : 0);
-        proj_autom_rev++;
-        if (st) composer_autom_sync_view(st, pat, 0u);
-        return 1;
-    case 7:
-        /* LANE PITCH moves one semitone per detent; the rest 2 %. */
-        step = dest_kind == PROJ_DEST_LANE_PITCH
-             ? 1.0f / (2.0f * (float)PROJ_LANE_PITCH_ST) : 0.02f;
-        if (st && pat && st->autom_held_col >= 0 && st->autom_held_col < 16) {
-            float cur = clamp01(st->autom_col_val[st->autom_held_col]);
-            float nxt = clamp01(cur + (float)delta_steps * step);
-            if (s_env && s_env->push_undo_pat) s_env->push_undo_pat(tr, pat, 0u, "AUTOM STEP");
-            (void)composer_autom_fine_adjust(st, pat, (int)st->autom_held_col, nxt);
-            return 1;
-        }
-        if (lane) {
-            float cur = lane->has_default ? clamp01(lane->def) : 0.5f;
-            float nxt = clamp01(cur + (float)delta_steps * step);
-            if (s_env && s_env->push_undo_pat) s_env->push_undo_pat(tr, pat, 0u, "AUTOM DEF");
-            lane->has_default = 1u;
-            lane->def = nxt;
-            proj_autom_rev++;
-            return 1;
-        }
-        return 0;
+    }
     default:
         return 0;
     }

@@ -146,7 +146,7 @@ Each tile shows the parameter name, an arc and the value. Turn a knob to edit it
 
 Three knob facts to remember:
 
-1. **K1 is master VOL and K6 is TEMPO** on pages that leave those two tiles free (AUTOM and PROJECT among them, and the FX carousels). **Shift + K1** shows **CUE** (the cue level). On pages that use K1 and K6 for their own values, the page's tile wins. On SONG, TEMPO and VOL sit on K11 and K12.
+1. **K1 is master VOL and K6 is TEMPO** on pages that leave those two tiles free (PROJECT and the FX carousels, for example). **Shift + K1** shows **CUE** (the cue level). On pages that use K1 and K6 for their own values, the page's tile wins. On SONG, TEMPO and VOL sit on K11 and K12.
 2. **Turning a knob shows a value popup** at the top of the screen with the value in real units (dB, percent, notes ...). Picture: [the popup in section 7.4](#74-editing-one-step-step-lock).
 3. **A knob that has been still for a moment needs a few quick turns to wake up.** About three clicks within a third of a second wake it. This is an anti-jitter filter, not a fault. If the first click after a pause seems to be ignored, turn a little faster.
 
@@ -792,6 +792,7 @@ Automation records or draws how a parameter changes over a pattern. Tap the **AU
 - The big **L01** is the current **lane** (there are 16 lanes per pattern).
 - The graph shows the lane's curve for the page you are on.
 - Under the graph: **DEST** (the parameter this lane controls), **RES** (how fine the steps are), **BYPASS** and **LENGTH** (the pattern length, in bars).
+- The knobs are **K2 LANE**, **K3 DEST**, **K4 RES** and **K5 LENGTH**; the other knobs are blank on this page.
 - The pad grid is the drawing surface: **16 columns are 16 steps, and the rows are the value** (the bottom row is the lowest).
 
 ### 13.2 Drawing
