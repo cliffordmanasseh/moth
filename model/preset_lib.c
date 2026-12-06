@@ -186,20 +186,35 @@ int preset_lib_slot_used(int bank, int slot)
     return r && r->used != 0;
 }
 
-int preset_lib_store_user(int bank, int slot, const preset_record_t *rec)
+static int store_slot(int bank, int slot, const preset_record_t *rec,
+                      int is_factory)
 {
     int engine_id;
 
     ensure_init();
     if (!rec || bank < 0 || bank >= PRESET_LIB_ENGINES) return -1;
-    if (slot < PRESET_LIB_FACTORY || slot >= PRESET_LIB_SLOTS) return -1;
+    if (is_factory) {
+        if (slot < 0 || slot >= PRESET_LIB_FACTORY) return -1;
+    } else {
+        if (slot < PRESET_LIB_FACTORY || slot >= PRESET_LIB_SLOTS) return -1;
+    }
     engine_id = preset_lib_engine_for_bank(bank);
     if (engine_id < 0) return -1;
 
     g_banks[bank][slot] = *rec;
     g_banks[bank][slot].used = 1;
-    sanitise_record(&g_banks[bank][slot], engine_id, 0);
+    sanitise_record(&g_banks[bank][slot], engine_id, is_factory);
     return 0;
+}
+
+int preset_lib_store_factory(int bank, int slot, const preset_record_t *rec)
+{
+    return store_slot(bank, slot, rec, 1);
+}
+
+int preset_lib_store_user(int bank, int slot, const preset_record_t *rec)
+{
+    return store_slot(bank, slot, rec, 0);
 }
 
 int preset_lib_clear_user(int bank, int slot)

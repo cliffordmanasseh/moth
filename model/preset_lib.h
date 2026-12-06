@@ -79,6 +79,7 @@ int preset_lib_save_bank(int bank);
 
 const preset_record_t *preset_lib_get(int bank, int slot);
 int preset_lib_slot_used(int bank, int slot);
+int preset_lib_store_factory(int bank, int slot, const preset_record_t *rec);
 int preset_lib_store_user(int bank, int slot, const preset_record_t *rec);
 int preset_lib_clear_user(int bank, int slot);
 int preset_lib_first_free_user(int bank);
