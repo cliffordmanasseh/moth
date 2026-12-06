@@ -350,8 +350,19 @@ static void test_mod_dispatch(void)
     g_ui_ctx.track = 0;
     g_ui_ctx.theme = ui_theme_bigtype();
     ui_mod_enter(&g_ui_ctx);
+
+    /* MATRIX owns no dials.  A turn, Shift or not, must not arm the
+     * takeover: under Shift that would draw the empty 3x5 knob map. */
+    CHECK(!u1_knob_board_live(), "MOD dispatch: MATRIX has no live board");
+    g_bt_takeover.active = false;
+    g_u1_hl_knob = -1;
+    u1_apply_knob_turn(5, 1, 1, 1, 0, 0.0f);
+    CHECK(!g_bt_takeover.active && g_u1_hl_knob < 0,
+          "MOD dispatch: Shift+knob on MATRIX arms no overlay");
+
     ui_mod_button(&g_ui_ctx, UI_BTN_PAGE_DOWN, true);   /* NEXT: KNOBS */
     CHECK(ui_mod_page() == UI_MOD_PAGE_KNOBS, "MOD dispatch: NEXT opens KNOBS");
+    CHECK(u1_knob_board_live(), "MOD dispatch: KNOBS has a live board");
 
     /* Unpatched focus: Row 1 is dim, Rows 2-3 expose L1. */
     u1_knob_mode_slots(0, out);

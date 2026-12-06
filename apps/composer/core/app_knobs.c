@@ -978,6 +978,13 @@ UI_SIZE static void u1_knob_blank_slots(int sh, ui_knob_slot_t out[15])
     ui_frame_knob_fill(&g_ui_ctx, sh, out);
 }
 
+UI_SIZE static int u1_knob_slots_live(const ui_knob_slot_t out[15])
+{
+    for (int k = 0; k < 15; k++)
+        if (out[k].mapped) return 1;
+    return 0;
+}
+
 UI_SIZE int u1_core_knobs(void)
 {
     /* The FM and WT core pages, the FM envelope page, the FILTER page, the
@@ -1042,6 +1049,17 @@ UI_SIZE void u1_knob_mode_slots(int shift, ui_knob_slot_t out[15])
             out[k].ghost_norm = u1_clamp01(g_u1_knob_pos[sh][k]);
         }
     }
+}
+
+/* A screen may have a map function and still own no dials at all (the MOD
+ * MATRIX page, the SOUND carousel, SONG page 1).  Those boards are blank:
+ * a turn must stay silent and Shift must not open an empty knob map. */
+UI_SIZE int u1_knob_board_live(void)
+{
+    ui_knob_slot_t slots[15];
+
+    u1_knob_mode_slots(0, slots);
+    return u1_knob_slots_live(slots);
 }
 
 /* UX v2: turning a knob edits in place and the page highlight jumps to that
@@ -1144,6 +1162,9 @@ UI_SIZE void u1_apply_knob_turn(int knob, int shift, int delta_steps,
         if (did) g_ui_sent_sig = 0;
     }
     u1_knob_mode_slots(sh, g_u1_knob_slots);
+    /* No live dials on this screen: the turn edits nothing and arms no
+     * takeover (an all-blank Shift map is worse than no feedback). */
+    if (!u1_knob_slots_live(g_u1_knob_slots)) return;
     sl = &g_u1_knob_slots[knob];
 
     if (!sl->mapped) {

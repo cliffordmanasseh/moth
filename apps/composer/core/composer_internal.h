@@ -501,6 +501,7 @@ extern void boot_screen(const char *stage);
 extern float u1_clamp01(float x);
 extern float u1_knob_current_norm(int knob, int shift);
 extern void u1_knob_mode_slots(int shift, ui_knob_slot_t out[15]);
+extern int u1_knob_board_live(void);
 
 /* app_knobs.c */
 extern volatile uint8_t g_metro_trigger;
