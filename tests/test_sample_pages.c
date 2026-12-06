@@ -117,6 +117,7 @@ static void fresh(ui_ctx_t *c, proj_project_t *p, play_t *pl, int engine)
     p->track[0].engine = (uint8_t)engine;
     p->track[0].type = (uint8_t)engine;
     p->track[0].param_count = 0;
+    ui_sound_set_engine_chosen(0, 1);
     ui_sound_enter(c);
 }
 

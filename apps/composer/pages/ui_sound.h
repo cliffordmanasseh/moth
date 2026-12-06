@@ -104,6 +104,8 @@ typedef struct {
 } ui_sound_channel_sinks_t;
 
 void ui_sound_set_channel_sinks(const ui_sound_channel_sinks_t *sinks);
+int ui_sound_engine_chosen(int track);
+void ui_sound_set_engine_chosen(int track, int chosen);
 int ui_sound_preset_chosen(int track);
 void ui_sound_set_preset_chosen(int track, int chosen);
 int ui_sound_is_preset_page(const ui_ctx_t *c);

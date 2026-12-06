@@ -207,6 +207,7 @@ void ui_fxpage_follow_track(ui_ctx_t *c, int track)
 void ui_fxpage_back(ui_ctx_t *c) { (void)c; }
 int ui_fxpage_clear(ui_ctx_t *c) { (void)c; return 0; }
 int ui_sound_page_count(const ui_ctx_t *c) { (void)c; return 3; }
+int ui_sound_engine_chosen(int track) { (void)track; return 1; }
 int ui_sound_preset_chosen(int track) { (void)track; return 1; }
 int ui_sound_is_preset_page(const ui_ctx_t *c) { (void)c; return 0; }
 void ui_sound_leave_choice(ui_ctx_t *c) { (void)c; }

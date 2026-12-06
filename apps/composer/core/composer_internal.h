@@ -67,7 +67,6 @@
 #include <hal_display_upload_check.h>
 
 #include "mapping.h"
-#include "presets.h"
 #define COMPOSER_FRAME_WEAK_MODES 1
 #include "ui_mode.h"
 #include "ui_cmd.h"

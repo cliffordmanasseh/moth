@@ -807,10 +807,16 @@ UI_SIZE void select_track(int track)
         u4_sync_ui_ctx(0);
         ui_fxpage_follow_track(&g_ui_ctx, track);
     }
+    if (u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_SOUND) {
+        u4_sync_ui_ctx(1);
+        ui_sound_enter(&g_ui_ctx);
+        g_u1.page = g_ui_ctx.page;
+    }
     u1_refresh_knob_catch();
     g_ui_sent_sig = 0;
     ui_snprintf(g_status, sizeof g_status, "TRACK %d %s", track + 1,
-             engine_type_name(track_type()));
+             ui_sound_engine_chosen(track) ? engine_type_name(track_type())
+                                           : "EMPTY");
 }
 
 UI_SIZE void u4_settings_tempo_sink(void *user, float bpm)

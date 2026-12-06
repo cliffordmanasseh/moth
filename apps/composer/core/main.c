@@ -1162,11 +1162,10 @@ UI_SIZE void load_demo(void)
     ec.voice_budget = P1_VOICE_BUDGET;
     ec.max_voices = P1_MAX_VOICES;
     if (engine_init(&g_engine, &ec) != 0) return;
-    for (i = 0; i < 16; i++) {
-        (void)engine_patch_load(&g_engine, i, composer_presets[i].data,
-                                composer_presets[i].len);
-        g_track_armed[i] = 1u;
-        ui_sound_set_preset_chosen(i, 1);
+    ui_sound_reset();
+    for (i = 0; i < PROJ_TRACKS; i++) {
+        g_track_armed[i] = 0u;
+        ui_sound_set_engine_chosen(i, 0);
     }
     for (i = 0; i < 16; i++)
         engine_set_volume(&g_engine, i, g_engine.tracks[i].volume * 0.6f);
@@ -1423,6 +1422,7 @@ int main(void)
     composer_scale_apply(proj_get(), 0, composer_scale_type_chromatic());
     ui_knobs_attach(&s_k2_env);
     u1_sync_project_state();
+    u1_apply_track_audibility();
     ui_sound_set_sinks(u8_sound_param_sink, u8_sound_engine_sink,
                        u8_sound_note_sink, NULL);
     ui_sound_set_voice_sink(u8_sound_voice_sink, NULL);

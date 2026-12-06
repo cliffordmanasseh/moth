@@ -47,6 +47,8 @@ def script() -> m.Script:
     s.page("MIX")
     s.grid(8, 3)                     # level change: the project is unsaved
     s.page("SOUND")
+    s.push(100)
+    s.push(100)
     s.knob(1, 12)                    # a sound change on track 3
     s.raw("overlay fx")              # MASTER FX
     s.wait(800)

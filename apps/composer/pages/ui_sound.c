@@ -58,6 +58,24 @@ void ui_sound_set_channel_sinks(const ui_sound_channel_sinks_t *sinks)
     else memset(&ui_sound_s.ch_sinks, 0, sizeof ui_sound_s.ch_sinks);
 }
 
+int ui_sound_engine_chosen(int track)
+{
+    if (track < 0 || track >= PROJ_TRACKS) return 1;
+    return ui_sound_s.engine_chosen[track] != 0;
+}
+
+void ui_sound_set_engine_chosen(int track, int chosen)
+{
+    if (track < 0 || track >= PROJ_TRACKS) return;
+    if (!ui_sound_s.ready) ui_sound_reset();
+    ui_sound_s.engine_chosen[track] = chosen ? 1u : 0u;
+    if (!chosen) {
+        ui_sound_s.preset_chosen[track] = 0u;
+        if (ui_sound_s.ch_sinks.gate)
+            ui_sound_s.ch_sinks.gate(ui_sound_s.ch_sinks.user, track, 0);
+    }
+}
+
 int ui_sound_preset_chosen(int track)
 {
     if (track < 0 || track >= PROJ_TRACKS) return 1;
@@ -68,6 +86,7 @@ void ui_sound_set_preset_chosen(int track, int chosen)
 {
     if (track < 0 || track >= PROJ_TRACKS) return;
     if (!ui_sound_s.ready) ui_sound_reset();
+    if (chosen) ui_sound_s.engine_chosen[track] = 1u;
     ui_sound_s.preset_chosen[track] = chosen ? 1u : 0u;
     if (ui_sound_s.ch_sinks.gate)
         ui_sound_s.ch_sinks.gate(ui_sound_s.ch_sinks.user, track, chosen ? 1 : 0);
@@ -84,6 +103,7 @@ static int track_is_gated(const ui_ctx_t *c)
     int type;
 
     if (!c || c->track < 0 || c->track >= PROJ_TRACKS) return 0;
+    if (!ui_sound_s.engine_chosen[c->track]) return 1;
     type = ui_sound_engine_type_of(c);
     if (preset_lib_bank_for_engine(type) < 0) return 0;
     return ui_sound_s.preset_chosen[c->track] == 0;
@@ -835,6 +855,9 @@ void ui_sound_board_build(const ui_ctx_t *c)
  * getters below stay bank-indexed: callers pass page - 1. */
 int ui_sound_page_count(const ui_ctx_t *c)
 {
+    if (c && c->track >= 0 && c->track < PROJ_TRACKS &&
+        !ui_sound_s.engine_chosen[c->track])
+        return 1;
     ui_sound_board_build(c);
     if (ui_sound_engine_type_of(c) == ui_sound_smp_id()) {
         /* START + RACK + PLAY & CHOP + LOOP & GRAIN + SHAPE & ENV. */
@@ -1042,13 +1065,16 @@ static void set_engine(ui_ctx_t *c, int type)
     proj_track_t *tr = ui_sound_track_of(c);
     const engine_vtable_t *vt = engine_type(type);
 
-    if (!tr || !vt || tr->engine == type) return;
+    if (!tr || !vt ||
+        (ui_sound_s.engine_chosen[c->track] && tr->engine == type))
+        return;
     if (c->playing || (c->play && c->play->running)) {
         /* An engine switch costs about four audio blocks (measured on the
          * board, W-09): not while the sequencer plays (owner). */
         ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "STOP TO CHANGE ENGINE");
         return;
     }
+    ui_sound_s.engine_chosen[c->track] = 1u;
     tr->engine = (uint8_t)type;
     tr->type = (uint8_t)type;
     tr->param_count = 0;
@@ -1522,12 +1548,17 @@ void ui_sound_enter(ui_ctx_t *c)
     ui_sound_s.name_track = -1;
     ui_sound_s.name_slot = -1;
     if (!c) return;
-    init_track_sound(c);
     if (c->track < 0 || c->track >= PROJ_TRACKS) {
         c->page = 0;
         c->hl = 1;
         return;
     }
+    if (!ui_sound_s.engine_chosen[c->track]) {
+        c->page = 0;
+        c->hl = 1;
+        return;
+    }
+    init_track_sound(c);
     bank = preset_lib_bank_for_engine(ui_sound_engine_type_of(c));
     if (bank < 0) {
         ui_sound_set_preset_chosen(c->track, 1);
@@ -1939,7 +1970,7 @@ void ui_sound_button(ui_ctx_t *c, int btn, bool down)
     case UI_BTN_COPY: {
         proj_track_t *tr = ui_sound_track_of(c);
 
-        if (down && tr) {
+        if (down && tr && ui_sound_engine_chosen(c->track)) {
             capture_sound(c, &ui_sound_s.clip_sound);
             ui_sound_s.clip_valid = 1;
             ui_sound_s.clip_track = c->track;
@@ -1950,7 +1981,8 @@ void ui_sound_button(ui_ctx_t *c, int btn, bool down)
     case UI_BTN_PASTE: {
         proj_track_t *tr = ui_sound_track_of(c);
 
-        if (down && tr && ui_sound_s.clip_valid) {
+        if (down && tr && ui_sound_s.clip_valid &&
+            ui_sound_engine_chosen(c->track)) {
             apply_sound(c, &ui_sound_s.clip_sound, -1);
             ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "SOUND PASTED");
         }
@@ -1960,7 +1992,7 @@ void ui_sound_button(ui_ctx_t *c, int btn, bool down)
         if (down) {
             if (ui_sound_s.choice_open) {
                 ui_sound_s.choice_open = 0;      /* Fill cancels a choice list */
-            } else {
+            } else if (ui_sound_engine_chosen(c->track)) {
                 ui_sound_s.preset_open = 1;      /* Fill opens the preset browser */
                 ui_sound_s.preset_sel = (ui_sound_s.slot[c->track] >= 0) ? ui_sound_s.slot[c->track] : 0;
             }
@@ -1980,6 +2012,7 @@ void ui_sound_button(ui_ctx_t *c, int btn, bool down)
         }
         id = ui_sound_cell_param_raw(c, c->hl);
         if (c->shift) {
+            if (!ui_sound_engine_chosen(c->track)) break;
             if (id == SND_ENGINE || id == SND_EMPTY || id == SND_BLANK) {
                 /* Shift+push on the engine selector (START page) or an
                  * empty/blank cell: initialise the whole sound. */
@@ -2014,7 +2047,17 @@ void ui_sound_button(ui_ctx_t *c, int btn, bool down)
             break;
         }
         if (c->page == 0) {
-            if (ui_sound_page_count(c) > 1) {
+            if (c->track >= 0 && c->track < PROJ_TRACKS &&
+                !ui_sound_s.engine_chosen[c->track]) {
+                int type = composer_picker_engine_at(ui_sound_s.engine_sel_idx[c->track]);
+
+                set_engine(c, type);
+                if (ui_sound_s.engine_chosen[c->track]) {
+                    c->page = 1;
+                    c->hl = (preset_lib_bank_for_engine(type) >= 0)
+                                ? 1 : ui_sound_first_cell(c, 0);
+                }
+            } else if (ui_sound_page_count(c) > 1) {
                 c->page = 1;
                 c->hl = ui_sound_first_cell(c, 0);
             }
@@ -2083,15 +2126,21 @@ void ui_sound_encoder(ui_ctx_t *c, int delta)
         return;
     }
     if (c->page == 0) {
-        /* START page: the turn only slides the engine list.  It goes
-         * straight through the existing engine-change logic (set_engine
-         * and its command sink), wrapping like the board's ENGINE cell;
-         * no Rule-E window opens, and the page never moves. */
+        /* START page: the turn only slides the engine list.  When the track
+         * has no engine yet, browse engine_sel_idx without assigning until PUSH;
+         * once assigned, turning switches via set_engine like before. */
         proj_track_t *tr = ui_sound_track_of(c);
         int n = composer_picker_engine_count();
         int p;
 
         if (!tr || n < 1) return;
+        if (c->track >= 0 && c->track < PROJ_TRACKS &&
+            !ui_sound_s.engine_chosen[c->track]) {
+            p = ((int)ui_sound_s.engine_sel_idx[c->track] + delta) % n;
+            if (p < 0) p += n;
+            ui_sound_s.engine_sel_idx[c->track] = (int8_t)p;
+            return;
+        }
         p = composer_picker_engine_index(tr->engine);
         p = (p + delta) % n;
         if (p < 0) p += n;

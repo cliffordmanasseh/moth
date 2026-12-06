@@ -166,9 +166,9 @@ UI_SIZE void screen_draw(void)
         return;
     }
 
-    ui_snprintf(l0, sizeof l0, "T%02d %s %s", g_track + 1,
-             engine_type_name(track_type()),
-             composer_presets[g_track].name);
+    ui_snprintf(l0, sizeof l0, "T%02d %s", g_track + 1,
+             ui_sound_engine_chosen(g_track) ? engine_type_name(track_type())
+                                             : "empty");
     ui_snprintf(l1, sizeof l1, "%s %u.%u  %u.%u", g_playing ? "PLAY" : "STOP",
              (unsigned)(bpm_milli / 1000u),
              (unsigned)((bpm_milli / 100u) % 10u),
@@ -465,7 +465,8 @@ UI_SIZE static const char *bt_track_num(void)
 
 UI_SIZE static const char *bt_name(void)
 {
-    return bt_up(composer_presets[g_track].name);
+    return ui_sound_engine_chosen(g_track)
+        ? bt_up(engine_type_name(track_type())) : "---";
 }
 
 UI_SIZE static const char *bt_dbstr(float v)

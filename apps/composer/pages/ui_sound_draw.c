@@ -1104,7 +1104,10 @@ static void sg_start(ui_dl_t *dl, const ui_theme_t *t, const ui_ctx_t *c)
     proj_track_t *tr = ui_sound_track_of(c);
     char ctx[40];
     char hero[24];
-    int cur = tr ? composer_picker_engine_index(tr->engine) : 0;
+    int unassigned = (c->track >= 0 && c->track < PROJ_TRACKS &&
+                      !ui_sound_s.engine_chosen[c->track]);
+    int cur = unassigned ? (int)ui_sound_s.engine_sel_idx[c->track]
+                         : (tr ? composer_picker_engine_index(tr->engine) : 0);
     int n = composer_picker_engine_count();
     /* One engine per distance from the selection: font, y, colour, role.
      * Distance 0 is the front item, its ink box centred in the content
@@ -1124,7 +1127,12 @@ static void sg_start(ui_dl_t *dl, const ui_theme_t *t, const ui_ctx_t *c)
     int i;
 
     if (n < 1) n = 1;
-    ui_snprintf(ctx, sizeof ctx, "T%02d", c->track + 1);
+    if (cur < 0) cur = 0;
+    if (cur >= n) cur = n - 1;
+    if (unassigned)
+        ui_snprintf(ctx, sizeof ctx, "T%02d \xc2\xb7 PUSH TO SELECT", c->track + 1);
+    else
+        ui_snprintf(ctx, sizeof ctx, "T%02d", c->track + 1);
     bt_header(dl, t, "SOUND", ctx, c->playing != 0, false);
 
     for (i = 0; i < 5; i++) {

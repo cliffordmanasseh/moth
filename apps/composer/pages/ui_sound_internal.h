@@ -64,6 +64,8 @@ typedef struct {
     ui_sound_voice_fn voice_sink;
     void *voice_user;
     ui_sound_channel_sinks_t ch_sinks;
+    uint8_t engine_chosen[PROJ_TRACKS];
+    int8_t engine_sel_idx[PROJ_TRACKS];
     uint8_t preset_chosen[PROJ_TRACKS];
     int16_t preset_sel_idx[PROJ_TRACKS];
     int16_t preset_active_idx[PROJ_TRACKS];

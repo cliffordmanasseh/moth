@@ -2571,15 +2571,38 @@ static void test_preset_carousel_and_gating(proj_project_t *p, play_t *pl)
     p->track[0].type = (uint8_t)fm;
     p->track[0].param_count = 0;
 
-    /* Entering a fresh synth track opens on Page 2 (PRESETS) and is gated. */
+    /* Entering a fresh track opens on Page 1 (START engine picker) and is gated. */
     ui_sound_enter(&c);
+    CHECK(ui_sound_engine_chosen(0) == 0, "fresh track starts with no engine");
     CHECK(ui_sound_preset_chosen(0) == 0, "fresh synth track starts gated");
+    CHECK(c.page == 0 && ui_sound_page_count(&c) == 1,
+          "unassigned track opens on Page 1 (START) with 1 page");
+    draw_sound(&c, &dl);
+    CHECK(dl_has_contains(&dl, "PUSH TO SELECT"),
+          "START page prompts PUSH TO SELECT while unassigned");
+
+    /* Keyboard pads and knobs are gated while no engine is chosen. */
+    s_log.notes = 0;
+    ui_sound_pad(&c, 7, 0, 100, true);
+    CHECK(s_log.notes == 0, "keyboard pads silent while unassigned");
+    ui_sound_leds(&c, led);
+    CHECK(!ui_led_is_lit(led[7][0]), "keyboard LEDs dark while unassigned");
+    CHECK(ui_sound_knob(&c, 1, 1, 0) == 0, "knobs inert while unassigned");
+
+    /* Turning encoder on Page 1 browses without assigning; PUSH selects FM and opens PRESETS. */
+    s_log.engines = 0;
+    ui_sound_encoder(&c, 1);
+    CHECK(ui_sound_engine_chosen(0) == 0 && s_log.engines == 0,
+          "turning encoder on Page 1 browses without assigning");
+    ui_sound_button(&c, UI_BTN_ENC, true);
+    CHECK(ui_sound_engine_chosen(0) == 1 && p->track[0].engine == (uint8_t)fm,
+          "pushing encoder on Page 1 assigns selected engine (FM)");
     CHECK(c.page == 1 && ui_sound_is_preset_page(&c),
-          "gated synth opens on Page 2 (PRESETS)");
+          "assigned synth advances to Page 2 (PRESETS)");
     draw_sound(&c, &dl);
     CHECK(dl_has_contains(&dl, "INIT"), "PRESETS carousel starts at INIT");
 
-    /* Keyboard pads and knobs are gated while no preset is chosen. */
+    /* Keyboard pads and knobs remain gated until a preset is chosen. */
     s_log.notes = 0;
     ui_sound_pad(&c, 7, 0, 100, true);
     CHECK(s_log.notes == 0, "keyboard pads silent while gated");

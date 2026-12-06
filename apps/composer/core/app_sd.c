@@ -1239,12 +1239,6 @@ UI_SIZE static void composer_fresh_state(void)
     step_lane_init();
     gen_board_init();
     load_demo();
-    for (int t = 0; t < PROJ_TRACKS; t++) {
-        int is_synth = (preset_lib_bank_for_engine(g_engine.tracks[t].type) >= 0);
-
-        g_track_armed[t] = is_synth ? 0u : 1u;
-        ui_sound_set_preset_chosen(t, is_synth ? 0 : 1);
-    }
     autom_bypass_clear_all();
     autom_win_reset(&g_autom_win);
     composer_lane_bends_clear();        /* no LANE PITCH lane is left */
