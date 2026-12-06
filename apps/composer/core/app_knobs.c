@@ -981,8 +981,10 @@ UI_SIZE static void u1_knob_blank_slots(int sh, ui_knob_slot_t out[15])
 UI_SIZE int u1_core_knobs(void)
 {
     /* The FM and WT core pages, the FM envelope page, the FILTER page, the
-     * STEP lane board, the MIX strip and the FX section free K0 (VOL) and
-     * K5 (TEMPO) for the screen -- all fifteen knobs are part of the board.
+     * STEP lane board, the AUTOM page, the MIX strip and the FX section free
+     * K0 (VOL) and K5 (TEMPO) for the screen -- all fifteen knobs are part
+     * of the board.  AUTOM has only four live cells (LANE, DEST, RES,
+     * LENGTH); the rest stay blank instead of falling back to VOL/TEMPO.
      * MIX needs K0/K1/K2 for SEND A/SEND B/PAN (Row 1 Col 1..3) and its
      * other twelve cells must stay blank, so the frame's fixed pair cannot
      * be drawn there.  Every other screen, overlay and SOUND bank keeps the
@@ -994,6 +996,7 @@ UI_SIZE int u1_core_knobs(void)
              (ui_sound_core_page(&g_ui_ctx) ||
               ui_sound_env_page(&g_ui_ctx))) ||
             g_u1.mode == UI_MODE_FILTER ||
+            g_u1.mode == UI_MODE_AUTOM ||
             g_u1.mode == UI_MODE_SESSION ||
             g_u1.mode == UI_MODE_MIDI ||
             g_u1.mode == UI_MODE_SYNC ||

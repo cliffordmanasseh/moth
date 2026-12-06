@@ -972,6 +972,39 @@ static void test_step_board(void)
  * recorded steps can be. */
 static proj_pattern_t *s_rec_pat;
 static proj_pattern_t s_rec_store;
+
+/* AUTOM owns its whole board: no fallback to the frame's master VOL/TEMPO,
+ * and the retired LOCK/DEFAULT cells no longer answer a twist. */
+static void test_autom_board(void)
+{
+    ui_knob_slot_t *out = g_u1_knob_slots;
+
+    memset(&g_u1, 0, sizeof g_u1);
+    proj_init(proj_get());
+    s_rec_pat = proj_pattern(proj_get(), 0, 0);
+    g_u1.track = 0;
+    g_u1.mode = UI_MODE_AUTOM;
+    s_overlay = U4_OV_NONE;
+    g_master = 1.0f;
+
+    u1_knob_mode_slots(0, out);
+    CHECK(!out[0].mapped && !out[5].mapped && !out[6].mapped &&
+          !out[7].mapped,
+          "AUTOM board: no VOL/TEMPO/LOCK/DEFAULT cells");
+    CHECK(out[1].mapped && strcmp(out[1].label, "LANE") == 0 &&
+          out[2].mapped && strcmp(out[2].label, "DEST") == 0 &&
+          out[3].mapped && strcmp(out[3].label, "RES") == 0 &&
+          out[4].mapped && strcmp(out[4].label, "LENGTH") == 0,
+          "AUTOM board: LANE/DEST/RES/LENGTH are the four cells");
+
+    CHECK(u1_knob_mode_turn(0, 1, 0) == 0 && g_master == 1.0f,
+          "AUTOM board: K0 no longer edits master VOL");
+    CHECK(u1_knob_mode_turn(5, 1, 0) == 0 &&
+          fabsf(proj_get()->tempo - 120.0f) < 1.0e-4f,
+          "AUTOM board: K5 no longer edits TEMPO");
+    s_rec_pat = NULL;
+}
+
 static void test_record_snaps_to_res(void)
 {
     proj_lane_t *lane;
@@ -1098,6 +1131,7 @@ int main(void)
     test_mod_dispatch();
     test_master_fx_boards();
     test_screen_matrix();
+    test_autom_board();
     test_sound_carousel_knobs();
     test_song_tempo_master_knobs();
     test_filter_dispatch();

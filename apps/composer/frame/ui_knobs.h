@@ -3,8 +3,10 @@
 
 /* K2 contextual knob framework (15 physical knobs in 3x5 layout).
  *
- * Knobs 0 (VOL / Shift: CUE) and 5 (TEMPO; Shift: unassigned) stay fixed
- * everywhere via ui_frame_knob_fill() / ui_frame_knob_turn().
+ * Knobs 0 (VOL / Shift: CUE) and 5 (TEMPO; Shift: unassigned) stay fixed on
+ * screens that leave them free, via ui_frame_knob_fill() /
+ * ui_frame_knob_turn().  Pages whose board owns all fifteen (SOUND core,
+ * FILTER, STEP, AUTOM, MIX, ...) keep the page's map instead.
  * Knobs 1..4 and 6..14 delegate to the active mode's map/handler:
  *   ui_step_knob_map   / ui_step_knob
  *   ui_autom_knob_map  / ui_autom_knob
