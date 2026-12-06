@@ -393,7 +393,7 @@ static void test_matrix_l1_sweep(void)
     lc.rate_mode = MOD_RATE_HZ;
     lc.rate_hz = 2.0f;
     lc.scope = MOD_SCOPE_GLOBAL;
-    CHECK(mod_lfo_cfg_set(0, &lc) == MOD_OK, "LFO config accepted");
+    CHECK(mod_lfo_cfg_set(0, 0, &lc) == MOD_OK, "LFO config accepted");
     engine_param(&r.e, 0, id, 0.5f);
     run_blocks(&r, 2);
     CHECK(mod_pin_set(0, 0, MOD_SRC_L1, MOD_DEST_ENGINE(id), 60) == MOD_OK,
@@ -570,7 +570,7 @@ static void l1_patch(rig_t *r, int id)
     lc.rate_mode = MOD_RATE_HZ;
     lc.rate_hz = 3.0f;
     lc.scope = MOD_SCOPE_GLOBAL;
-    (void)mod_lfo_cfg_set(0, &lc);
+    (void)mod_lfo_cfg_set(0, 0, &lc);
     engine_param(&r->e, 0, id, 0.5f);
     (void)mod_pin_set(0, 0, MOD_SRC_L1, MOD_DEST_ENGINE(id), 60);
     (void)mod_pin_set(0, 1, MOD_SRC_L1, MOD_DEST_PAN, 40);

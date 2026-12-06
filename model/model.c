@@ -207,7 +207,11 @@ int engine_patch_load(engine_t *e, int track, const void *buf, size_t len)
 
 static int mods_add_chunk(seq_persist_writer_t *w)
 {
-    uint8_t modbuf[2048];
+#if defined(__arm__)
+    static uint8_t modbuf[3200] __attribute__((section(".sdram_bss"), aligned(8)));
+#else
+    uint8_t modbuf[3200];
+#endif
 
     if (mod_saved_size() > sizeof modbuf) return -1;
     if (mod_save(modbuf, sizeof modbuf) == 0) return -1;

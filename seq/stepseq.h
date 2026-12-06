@@ -60,6 +60,9 @@ typedef struct {
     uint8_t sample;         /* 1..64 = rack slot 0..63, 0 = track default */
     uint8_t glide_from;     /* glide link source note, 0 = own lane       */
 } seq_lane_ev_t;
+_Static_assert(sizeof(seq_lane_ev_t) == 24, "lane event stays 24 bytes");
+_Static_assert(SEQ_LANE_MAX_STEPS <= 256, "burst_step is a uint8_t");
+_Static_assert(8 - 1 <= SEQ_LANE_BURST_LEFT, "7 repeats left fit the burst byte");
 
 typedef struct {
     float sample_rate;

@@ -161,7 +161,7 @@ typedef struct {
     mod_pin_t pin[MOD_TRACKS][MOD_PINS_PER_TRACK];
     uint8_t npins[MOD_TRACKS];
     uint8_t pad[2];
-    mod_lfo_cfg_t lfo[MOD_LFO_MAX];
+    mod_lfo_cfg_t lfo[MOD_TRACKS][MOD_LFO_MAX];
     mod_env_cfg_t env[MOD_TRACKS][2];
     mod_step_cfg_t step[MOD_TRACKS];
     mod_rand_cfg_t rnd[MOD_TRACKS];
@@ -624,18 +624,18 @@ void mod_defaults(void)
         g_cfg.rnd[t].trig = 0u;                     /* STEP                 */
         g_cfg.rnd[t].seed_mode = (uint8_t)MOD_RAND_LOCKED;
         g_cfg.rnd[t].slew_ms = 0.0f;
-    }
-    for (i = 0; i < MOD_LFO_MAX; i++) {
-        mod_lfo_cfg_t *c = &g_cfg.lfo[i];
+        for (i = 0; i < MOD_LFO_MAX; i++) {
+            mod_lfo_cfg_t *c = &g_cfg.lfo[t][i];
 
-        c->shape = (uint8_t)(i % MOD_LFO_SHAPE_COUNT);
-        c->rate_mode = (uint8_t)MOD_RATE_HZ;
-        c->sync_div = (uint8_t)MOD_LFO_BOOT_SYNC_DIV;   /* 1/4              */
-        c->retrig = (uint8_t)MOD_RETRIG_FREE;
-        c->scope = (uint8_t)MOD_SCOPE_GLOBAL;
-        c->fade_ms = 0u;
-        c->rate_hz = mod_lfo_boot_rate_hz(i);
-        c->phase_off = 0.0f;
+            c->shape = (uint8_t)(i % MOD_LFO_SHAPE_COUNT);
+            c->rate_mode = (uint8_t)MOD_RATE_HZ;
+            c->sync_div = (uint8_t)MOD_LFO_BOOT_SYNC_DIV;   /* 1/4          */
+            c->retrig = (uint8_t)MOD_RETRIG_FREE;
+            c->scope = (uint8_t)MOD_SCOPE_TRACK;
+            c->fade_ms = 0u;
+            c->rate_hz = mod_lfo_boot_rate_hz(i);
+            c->phase_off = 0.0f;
+        }
     }
 }
 
@@ -731,7 +731,7 @@ static void note_on_apply(int track)
     int i;
 
     for (i = 0; i < MOD_LFO_MAX; i++) {
-        const mod_lfo_cfg_t *c = &g_cfg.lfo[i];
+        const mod_lfo_cfg_t *c = &g_cfg.lfo[track][i];
 
         if (c->fade_ms > 0u) g_run.fade[track][i] = 0.0f;
         if (c->retrig == MOD_RETRIG_NOTE) {
@@ -793,16 +793,18 @@ static void mod_bar_apply(void)
     int t, i;
 
     for (i = 0; i < MOD_LFO_MAX; i++) {
-        const mod_lfo_cfg_t *c = &g_cfg.lfo[i];
+        const mod_lfo_cfg_t *c = &g_cfg.lfo[0][i];
 
-        if (c->retrig != MOD_RETRIG_BAR) continue;
-        if (c->scope == MOD_SCOPE_GLOBAL) {
+        if (c->scope == MOD_SCOPE_GLOBAL && c->retrig == MOD_RETRIG_BAR)
             g_run.lfo[i].phase = 0.0f;
-        } else {
-            for (t = 0; t < MOD_TRACKS; t++) g_run.tlfo[t][i].phase = 0.0f;
-        }
     }
     for (t = 0; t < MOD_TRACKS; t++) {
+        for (i = 0; i < MOD_LFO_MAX; i++) {
+            const mod_lfo_cfg_t *c = &g_cfg.lfo[t][i];
+
+            if (c->scope == MOD_SCOPE_TRACK && c->retrig == MOD_RETRIG_BAR)
+                g_run.tlfo[t][i].phase = 0.0f;
+        }
         for (i = 0; i < 2; i++)
             if (g_cfg.env[t][i].trig == MOD_TRIG_BAR)
                 env_trigger(&g_run.env[t][i]);
@@ -876,7 +878,7 @@ void mod_block(void)
 
     mod_drain_pending();
     for (i = 0; i < MOD_LFO_MAX; i++)
-        lfo_advance(&g_run.lfo[i], &g_cfg.lfo[i]);
+        lfo_advance(&g_run.lfo[i], &g_cfg.lfo[0][i]);
 }
 
 /* -------------------------------------------------------------- evaluation -- */
@@ -906,7 +908,7 @@ void mod_eval_track(int track, float out[MOD_DEST_COUNT])
 
     /* Per-track sources advance once per block. */
     for (i = 0; i < MOD_LFO_MAX; i++) {
-        const mod_lfo_cfg_t *c = &g_cfg.lfo[i];
+        const mod_lfo_cfg_t *c = &g_cfg.lfo[track][i];
         float fade = g_run.fade[track][i];
 
         if (c->fade_ms > 0u && fade < 1.0f) {
@@ -921,7 +923,7 @@ void mod_eval_track(int track, float out[MOD_DEST_COUNT])
             lfo_advance(&g_run.tlfo[track][i], c);
     }
     for (i = 0; i < MOD_LFO_MAX; i++) {
-        const mod_lfo_cfg_t *c = &g_cfg.lfo[i];
+        const mod_lfo_cfg_t *c = &g_cfg.lfo[track][i];
         const mod_lfo_run_t *r = c->scope == MOD_SCOPE_TRACK
                                      ? &g_run.tlfo[track][i]
                                      : &g_run.lfo[i];
@@ -1259,12 +1261,13 @@ int mod_pin_clear(int track, int slot)
 
 /* ---------------------------------------------------------- config setters -- */
 
-int mod_lfo_cfg_set(int lfo, const mod_lfo_cfg_t *cfg)
+int mod_lfo_cfg_set(int track, int lfo, const mod_lfo_cfg_t *cfg)
 {
-    if (!cfg || lfo < 0 || lfo >= MOD_LFO_MAX) return MOD_ERR;
+    if (!cfg || !track_ok(track) || lfo < 0 || lfo >= MOD_LFO_MAX)
+        return MOD_ERR;
     cfg_wr_begin();
-    g_cfg.lfo[lfo] = *cfg;
-    lfo_cfg_sanitize(&g_cfg.lfo[lfo]);
+    g_cfg.lfo[track][lfo] = *cfg;
+    lfo_cfg_sanitize(&g_cfg.lfo[track][lfo]);
     cfg_wr_end();
     return MOD_OK;
 }
@@ -1368,12 +1371,12 @@ static int mod_cmd_pin(int track, int kind, int index, int a, int b,
     return MOD_OK;
 }
 
-static int mod_cmd_lfo(int index, int param, int b, float value)
+static int mod_cmd_lfo(int track, int index, int param, int b, float value)
 {
     mod_lfo_cfg_t c;
 
-    if (index < 0 || index >= MOD_LFO_MAX) return MOD_ERR;
-    c = g_cfg.lfo[index];
+    if (!track_ok(track) || index < 0 || index >= MOD_LFO_MAX) return MOD_ERR;
+    c = g_cfg.lfo[track][index];
     switch (param) {
     case MOD_LFO_P_SHAPE:
         c.shape = (uint8_t)(b < 0 ? 0 : b);
@@ -1402,7 +1405,7 @@ static int mod_cmd_lfo(int index, int param, int b, float value)
     default:
         return MOD_ERR;
     }
-    return mod_lfo_cfg_set(index, &c);
+    return mod_lfo_cfg_set(track, index, &c);
 }
 
 static int mod_cmd_env(int track, int env, int param, int b, float value)
@@ -1494,7 +1497,7 @@ int mod_cmd_apply(int track, int kind, int index, int a, int b, float value)
     case MOD_CMD_PIN_POLARITY:
         return mod_cmd_pin(track, kind, index, a, b, value);
     case MOD_CMD_LFO:
-        return mod_cmd_lfo(index, a, b, value);
+        return mod_cmd_lfo(track, index, a, b, value);
     case MOD_CMD_ENV:
         return mod_cmd_env(track, index, a, b, value);
     case MOD_CMD_STEP:
@@ -1540,7 +1543,104 @@ void mod_view_get(mod_view_t *out)
     out->pad[1] = 0;
 }
 
+/* ------------------------------------------------------------ track preset -- */
+
+void mod_track_preset_defaults(mod_track_preset_t *out)
+{
+    int i;
+
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    for (i = 0; i < MOD_PINS_PER_TRACK; i++) {
+        out->pin[i].src = (uint8_t)MOD_SRC_NONE;
+        out->pin[i].dest = (uint8_t)MOD_DEST_NONE;
+    }
+    for (i = 0; i < MOD_LFO_MAX; i++) {
+        mod_lfo_cfg_t *c = &out->lfo[i];
+
+        c->shape = (uint8_t)(i % MOD_LFO_SHAPE_COUNT);
+        c->rate_mode = (uint8_t)MOD_RATE_HZ;
+        c->sync_div = (uint8_t)MOD_LFO_BOOT_SYNC_DIV;
+        c->retrig = (uint8_t)MOD_RETRIG_FREE;
+        c->scope = (uint8_t)MOD_SCOPE_TRACK;
+        c->fade_ms = 0u;
+        c->rate_hz = mod_lfo_boot_rate_hz(i);
+        c->phase_off = 0.0f;
+    }
+    for (i = 0; i < 2; i++) {
+        mod_env_cfg_t *e = &out->env[i];
+
+        e->a_ms = 10.0f;
+        e->d_ms = 300.0f;
+        e->s = 0.7f;
+        e->r_ms = 400.0f;
+        e->shape = (uint8_t)MOD_ENV_LIN;
+        e->trig = (uint8_t)MOD_TRIG_RETRIG;
+        e->loop = MOD_ENV_LOOP_OFF;
+    }
+    out->step.dir = (uint8_t)MOD_STEP_FWD;
+    out->step.divider = 1u;
+    out->step.smooth_ms = 0.0f;
+    out->rnd.trig = 0u;
+    out->rnd.seed_mode = (uint8_t)MOD_RAND_LOCKED;
+    out->rnd.slew_ms = 0.0f;
+}
+
+int mod_track_export(int track, mod_track_preset_t *out)
+{
+    int i;
+
+    if (!track_ok(track) || !out) return MOD_ERR;
+    memset(out, 0, sizeof *out);
+    for (i = 0; i < MOD_PINS_PER_TRACK; i++) {
+        out->pin[i] = g_cfg.pin[track][i];
+        if (!mod_pin_used(&out->pin[i])) {
+            out->pin[i].src = (uint8_t)MOD_SRC_NONE;
+            out->pin[i].dest = (uint8_t)MOD_DEST_NONE;
+        }
+    }
+    memcpy(out->lfo, g_cfg.lfo[track], sizeof out->lfo);
+    memcpy(out->env, g_cfg.env[track], sizeof out->env);
+    out->step = g_cfg.step[track];
+    out->rnd = g_cfg.rnd[track];
+    return MOD_OK;
+}
+
+int mod_track_import(int track, const mod_track_preset_t *in)
+{
+    mod_track_preset_t tmp;
+    int i;
+
+    if (!track_ok(track) || !in) return MOD_ERR;
+    memcpy(&tmp, in, sizeof tmp);
+    for (i = 0; i < MOD_PINS_PER_TRACK; i++) pin_sanitize(&tmp.pin[i]);
+    for (i = 0; i < MOD_LFO_MAX; i++) lfo_cfg_sanitize(&tmp.lfo[i]);
+    for (i = 0; i < 2; i++) env_cfg_sanitize(&tmp.env[i]);
+    step_cfg_sanitize(&tmp.step);
+    rand_cfg_sanitize(&tmp.rnd);
+
+    cfg_wr_begin();
+    memcpy(g_cfg.pin[track], tmp.pin, sizeof g_cfg.pin[track]);
+    memcpy(g_cfg.lfo[track], tmp.lfo, sizeof g_cfg.lfo[track]);
+    memcpy(g_cfg.env[track], tmp.env, sizeof g_cfg.env[track]);
+    g_cfg.step[track] = tmp.step;
+    g_cfg.rnd[track] = tmp.rnd;
+    g_cfg.npins[track] = pins_count(g_cfg.pin[track]);
+    cfg_wr_end();
+    return MOD_OK;
+}
+
 /* ------------------------------------------------------------- persistence -- */
+
+typedef struct {
+    uint16_t version;
+    uint16_t size;
+    mod_pin_t pin[MOD_TRACKS][MOD_PINS_PER_TRACK];
+    mod_lfo_cfg_t lfo[4];
+    mod_env_cfg_t env[MOD_TRACKS][2];
+    mod_step_cfg_t step[MOD_TRACKS];
+    mod_rand_cfg_t rnd[MOD_TRACKS];
+} mod_saved_v1_t;
 
 size_t mod_saved_size(void)
 {
@@ -1578,10 +1678,24 @@ int mod_load(const void *buf, size_t size)
     mod_saved_t tmp;
     int t, i;
 
-    if (!buf || size != sizeof(mod_saved_t)) return MOD_ERR;
-    if (b->version != MOD_SAVED_VERSION) return MOD_ERR;
-    if (b->size != (uint16_t)sizeof(mod_saved_t)) return MOD_ERR;
-    memcpy(&tmp, b, sizeof tmp);
+    if (!buf || size < 4u) return MOD_ERR;
+    if (b->version == 1u && size == sizeof(mod_saved_v1_t)) {
+        const mod_saved_v1_t *v1 = buf;
+
+        if (v1->size != (uint16_t)sizeof(mod_saved_v1_t)) return MOD_ERR;
+        memset(&tmp, 0, sizeof tmp);
+        memcpy(tmp.pin, v1->pin, sizeof tmp.pin);
+        for (t = 0; t < MOD_TRACKS; t++)
+            memcpy(tmp.lfo[t], v1->lfo, sizeof tmp.lfo[t]);
+        memcpy(tmp.env, v1->env, sizeof tmp.env);
+        memcpy(tmp.step, v1->step, sizeof tmp.step);
+        memcpy(tmp.rnd, v1->rnd, sizeof tmp.rnd);
+    } else {
+        if (size != sizeof(mod_saved_t)) return MOD_ERR;
+        if (b->version != MOD_SAVED_VERSION) return MOD_ERR;
+        if (b->size != (uint16_t)sizeof(mod_saved_t)) return MOD_ERR;
+        memcpy(&tmp, b, sizeof tmp);
+    }
     tmp.version = MOD_SAVED_VERSION;
     tmp.size = (uint16_t)sizeof tmp;
     for (t = 0; t < MOD_TRACKS; t++) {
@@ -1601,8 +1715,8 @@ int mod_load(const void *buf, size_t size)
             pin_sanitize(pp);
         }
     }
-    for (i = 0; i < MOD_LFO_MAX; i++) lfo_cfg_sanitize(&tmp.lfo[i]);
     for (t = 0; t < MOD_TRACKS; t++) {
+        for (i = 0; i < MOD_LFO_MAX; i++) lfo_cfg_sanitize(&tmp.lfo[t][i]);
         env_cfg_sanitize(&tmp.env[t][0]);
         env_cfg_sanitize(&tmp.env[t][1]);
         step_cfg_sanitize(&tmp.step[t]);
@@ -1627,8 +1741,8 @@ void mod_sanitize(void)
     int t, i;
 
     cfg_wr_begin();
-    for (i = 0; i < MOD_LFO_MAX; i++) lfo_cfg_sanitize(&g_cfg.lfo[i]);
     for (t = 0; t < MOD_TRACKS; t++) {
+        for (i = 0; i < MOD_LFO_MAX; i++) lfo_cfg_sanitize(&g_cfg.lfo[t][i]);
         for (i = 0; i < MOD_PINS_PER_TRACK; i++)
             pin_sanitize(&g_cfg.pin[t][i]);
         env_cfg_sanitize(&g_cfg.env[t][0]);

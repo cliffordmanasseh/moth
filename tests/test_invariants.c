@@ -2063,7 +2063,8 @@ static void test_mod_matrix(void)
     lc.rate_hz = MOD_LFO_RATE_MAX;
     lc.fade_ms = MOD_LFO_FADE_MAX_MS;
     lc.retrig = (uint8_t)MOD_RETRIG_NOTE;
-    for (i = 0; i < 4; i++) (void)mod_lfo_cfg_set(i, &lc);
+    for (int t = 0; t < MOD_TRACKS; t++)
+        for (i = 0; i < 4; i++) (void)mod_lfo_cfg_set(t, i, &lc);
     memset(&ec, 0, sizeof ec);
     ec.a_ms = MOD_ENV_ATTACK_MIN_MS;
     ec.d_ms = MOD_ENV_DECAY_MAX_MS;

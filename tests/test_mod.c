@@ -87,54 +87,54 @@ static void test_lfo_shapes(void)
     reset(1);
     c = lfo_cfg(MOD_LFO_TRI, 0.1f);
     c.phase_off = 0.0f;
-    OK(mod_lfo_cfg_set(0, &c) == MOD_OK, "TRI config");
+    OK(mod_lfo_cfg_set(0, 0, &c) == MOD_OK, "TRI config");
     OK(near(source(0, MOD_SRC_L1), -1.0f, 1e-5f), "TRI at 0 is -1");
     c.phase_off = 0.25f;
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
     OK(near(source(0, MOD_SRC_L1), 0.0f, 1e-5f), "TRI at 1/4 is 0");
     c.phase_off = 0.5f;
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
     OK(near(source(0, MOD_SRC_L1), 1.0f, 1e-5f), "TRI at 1/2 is +1");
 
     /* SAW: 2t-1. */
     c = lfo_cfg(MOD_LFO_SAW, 0.1f);
     c.phase_off = 0.25f;
-    (void)mod_lfo_cfg_set(1, &c);
+    (void)mod_lfo_cfg_set(0, 1, &c);
     OK(near(source(0, MOD_SRC_L2), -0.5f, 1e-5f), "SAW at 1/4 is -0.5");
     c.phase_off = 0.0f;
-    (void)mod_lfo_cfg_set(1, &c);
+    (void)mod_lfo_cfg_set(0, 1, &c);
     OK(near(source(0, MOD_SRC_L2), -1.0f, 1e-5f), "SAW at 0 is -1");
 
     /* SQR: +1 first half, -1 second. */
     c = lfo_cfg(MOD_LFO_SQR, 0.1f);
     c.phase_off = 0.25f;
-    (void)mod_lfo_cfg_set(2, &c);
+    (void)mod_lfo_cfg_set(0, 2, &c);
     OK(near(source(0, MOD_SRC_L3), 1.0f, 1e-6f), "SQR first half is +1");
     c.phase_off = 0.75f;
-    (void)mod_lfo_cfg_set(2, &c);
+    (void)mod_lfo_cfg_set(0, 2, &c);
     OK(near(source(0, MOD_SRC_L3), -1.0f, 1e-6f), "SQR second half is -1");
 
     /* SINE: TRI's phase, rounded: -1 at 0, 0 at 1/4, +1 at 1/2, and
      * sin(pi/4)-shaped between (TRI would be -0.5 at 1/8). */
     c = lfo_cfg(MOD_LFO_SINE, 0.1f);
     c.phase_off = 0.0f;
-    OK(mod_lfo_cfg_set(3, &c) == MOD_OK, "SINE config");
+    OK(mod_lfo_cfg_set(0, 3, &c) == MOD_OK, "SINE config");
     OK(near(source(0, MOD_SRC_L4), -1.0f, 1e-4f), "SINE at 0 is -1");
     c.phase_off = 0.25f;
-    (void)mod_lfo_cfg_set(3, &c);
+    (void)mod_lfo_cfg_set(0, 3, &c);
     OK(near(source(0, MOD_SRC_L4), 0.0f, 1e-4f), "SINE at 1/4 is 0");
     c.phase_off = 0.5f;
-    (void)mod_lfo_cfg_set(3, &c);
+    (void)mod_lfo_cfg_set(0, 3, &c);
     OK(near(source(0, MOD_SRC_L4), 1.0f, 1e-4f), "SINE at 1/2 is +1");
     c.phase_off = 0.125f;
-    (void)mod_lfo_cfg_set(3, &c);
+    (void)mod_lfo_cfg_set(0, 3, &c);
     OK(near(source(0, MOD_SRC_L4), -0.70710678f, 1e-3f),
        "SINE at 1/8 is -cos(pi/4), not TRI's -0.5");
 
     /* S&H latches on the wrap.  20 Hz wraps every ~69 blocks at 44.1 kHz. */
     reset(0xABCDEF01u);
     c = lfo_cfg(MOD_LFO_SH, 20.0f);
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
     v0 = source(0, MOD_SRC_L1);
     v = v0;
     for (int i = 0; i < 60; i++) {
@@ -153,7 +153,7 @@ static void test_lfo_shapes(void)
      * value of the previous one because rnd_a <- rnd_b on every wrap. */
     reset(0x13572468u);
     c = lfo_cfg(MOD_LFO_RND, 20.0f);
-    (void)mod_lfo_cfg_set(3, &c);
+    (void)mod_lfo_cfg_set(0, 3, &c);
     {
         float prev = source(0, MOD_SRC_L4);
         float maxjump = 0.0f;
@@ -188,7 +188,7 @@ static void test_lfo_sync_and_retrigger(void)
     c = lfo_cfg(MOD_LFO_SAW, 1.0f);
     c.rate_mode = (uint8_t)MOD_RATE_SYNC;
     c.sync_div = 3u;                       /* 1 BAR */
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
     d = 120.0f / (60.0f * 4.0f * mod_block_rate());
     for (int i = 0; i < n; i++) (void)mod_block();
     OK(near(source(0, MOD_SRC_L1), 2.0f * (d * n) - 1.0f, 2e-4f),
@@ -196,7 +196,7 @@ static void test_lfo_sync_and_retrigger(void)
 
     /* SYNC 1/32 = 0.125 beats: 16x faster than 1/2, 32x faster than 1/4. */
     c.sync_div = 8u;
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
     {
         float before = mod_source(0, MOD_SRC_L1);
         float d32 = 120.0f / (60.0f * 0.125f * mod_block_rate());
@@ -214,7 +214,7 @@ static void test_lfo_sync_and_retrigger(void)
     reset(9);
     c = lfo_cfg(MOD_LFO_SAW, 20.0f);
     c.retrig = (uint8_t)MOD_RETRIG_NOTE;
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
     for (int i = 0; i < 20; i++) (void)mod_block();
     OK(mod_source(0, MOD_SRC_L1) > -1.0f, "LFO advanced before retrigger");
     mod_note_on(0);
@@ -222,14 +222,14 @@ static void test_lfo_sync_and_retrigger(void)
     mod_note_off(0);
 
     c.retrig = (uint8_t)MOD_RETRIG_BAR;
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
     for (int i = 0; i < 20; i++) (void)mod_block();
     (void)source(0, MOD_SRC_L1);
     mod_bar();
     OK(near(source(0, MOD_SRC_L1), -1.0f, 1e-6f), "BAR retrigger resets phase");
 
     c.retrig = (uint8_t)MOD_RETRIG_FREE;
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
     for (int i = 0; i < 20; i++) (void)mod_block();
     {
         float a = source(0, MOD_SRC_L1);
@@ -250,7 +250,7 @@ static void test_lfo_fade(void)
     c = lfo_cfg(MOD_LFO_SQR, 0.1f);
     c.fade_ms = 1000u;
     c.phase_off = 0.25f;                   /* +1 during the fade */
-    (void)mod_lfo_cfg_set(0, &c);
+    (void)mod_lfo_cfg_set(0, 0, &c);
 
     mod_note_on(0);
     v = source(0, MOD_SRC_L1);
@@ -601,7 +601,7 @@ static void test_pin_eval(void)
         mod_step_cfg_t sc;
 
         lc.phase_off = 0.5f;
-        (void)mod_lfo_cfg_set(0, &lc);
+        (void)mod_lfo_cfg_set(0, 0, &lc);
         memset(&sc, 0, sizeof sc);
         sc.dir = (uint8_t)MOD_STEP_FWD;
         sc.divider = 1u;
@@ -828,8 +828,9 @@ static void test_persistence(void)
        "pin fields (source, dest, depth, curve, mute) restored");
     OK(view.pin[4][0].src == MOD_SRC_E2 && view.pin[4][0].depth == -77,
        "second track pin restored");
-    OK(view.lfo[2].fade_ms == 1500u && view.lfo[2].scope == MOD_SCOPE_TRACK,
+    OK(view.lfo[1][2].fade_ms == 1500u && view.lfo[1][2].scope == MOD_SCOPE_TRACK,
        "LFO params restored");
+    OK(view.lfo[0][2].fade_ms == 0u, "other track LFO unaffected");
     OK(view.env[4][1].a_ms == 4000.0f && view.env[4][1].loop == MOD_ENV_LOOP_AD,
        "ENV params restored");
     OK(view.step[4].divider == 6u, "STEP params restored");
@@ -859,10 +860,10 @@ static void test_persistence(void)
         hdr->pin[0][1].dest = 3u;
         hdr->pin[0][1].depth = -120;
         hdr->pin[0][1].flags = 0xFFu;
-        hdr->lfo[0].shape = 200u;
-        hdr->lfo[0].rate_hz = 1.0f / 0.0f;
-        hdr->lfo[0].fade_ms = 65535u;
-        hdr->lfo[0].sync_div = 200u;
+        hdr->lfo[0][0].shape = 200u;
+        hdr->lfo[0][0].rate_hz = 1.0f / 0.0f;
+        hdr->lfo[0][0].fade_ms = 65535u;
+        hdr->lfo[0][0].sync_div = 200u;
         hdr->env[2][0].a_ms = -5.0f;
         hdr->env[2][0].d_ms = 0.0f;
         hdr->env[2][0].s = 3.0f;
@@ -877,11 +878,11 @@ static void test_persistence(void)
         OK(!mod_pin_used(&view.pin[0][0]), "an invalid pin is dropped");
         OK(view.pin[0][1].depth == -100 && view.pin[0][1].src == MOD_SRC_L1,
            "depth and flags are clamped and masked");
-        OK(view.lfo[0].shape < MOD_LFO_SHAPE_COUNT &&
-           isfinite(view.lfo[0].rate_hz) &&
-           view.lfo[0].rate_hz <= MOD_LFO_RATE_MAX &&
-           view.lfo[0].fade_ms <= 4000u &&
-           view.lfo[0].sync_div < MOD_LFO_SYNC_COUNT,
+        OK(view.lfo[0][0].shape < MOD_LFO_SHAPE_COUNT &&
+           isfinite(view.lfo[0][0].rate_hz) &&
+           view.lfo[0][0].rate_hz <= MOD_LFO_RATE_MAX &&
+           view.lfo[0][0].fade_ms <= 4000u &&
+           view.lfo[0][0].sync_div < MOD_LFO_SYNC_COUNT,
            "LFO fields are sanitised");
         OK(view.env[2][0].a_ms >= 1.0f && view.env[2][0].d_ms >= 5.0f &&
            view.env[2][0].s <= 1.0f && isfinite(view.env[2][0].r_ms) &&
@@ -957,11 +958,11 @@ static void test_command_sink(void)
     OK(mod_cmd_apply(0, MOD_CMD_LFO, 0, MOD_LFO_P_SCOPE, 1, 0.0f) == MOD_OK,
        "LFO scope edit");
     mod_view_get(&view);
-    OK(view.lfo[0].shape == MOD_LFO_RND &&
-       view.lfo[0].rate_mode == MOD_RATE_HZ &&
-       near(view.lfo[0].rate_hz, 3.5f, 1e-6f) &&
-       near(view.lfo[0].phase_off, 0.25f, 1e-6f) && view.lfo[0].retrig == 2u &&
-       view.lfo[0].fade_ms == 250u && view.lfo[0].scope == MOD_SCOPE_TRACK,
+    OK(view.lfo[0][0].shape == MOD_LFO_RND &&
+       view.lfo[0][0].rate_mode == MOD_RATE_HZ &&
+       near(view.lfo[0][0].rate_hz, 3.5f, 1e-6f) &&
+       near(view.lfo[0][0].phase_off, 0.25f, 1e-6f) && view.lfo[0][0].retrig == 2u &&
+       view.lfo[0][0].fade_ms == 250u && view.lfo[0][0].scope == MOD_SCOPE_TRACK,
        "LFO edits land in the view");
 
     OK(mod_cmd_apply(3, MOD_CMD_ENV, 1, MOD_ENV_P_ATTACK, 0, 1000.0f) == MOD_OK,
@@ -1024,7 +1025,7 @@ static void test_determinism(void)
         mod_step_cfg_t sc;
         mod_rand_cfg_t rc;
 
-        (void)mod_lfo_cfg_set(0, &lc);
+        (void)mod_lfo_cfg_set(0, 0, &lc);
         memset(&sc, 0, sizeof sc);
         sc.dir = (uint8_t)MOD_STEP_TRI;
         sc.divider = 2u;
@@ -1053,7 +1054,7 @@ static void test_determinism(void)
         mod_step_cfg_t sc;
         mod_rand_cfg_t rc;
 
-        (void)mod_lfo_cfg_set(0, &lc);
+        (void)mod_lfo_cfg_set(0, 0, &lc);
         memset(&sc, 0, sizeof sc);
         sc.dir = (uint8_t)MOD_STEP_TRI;
         sc.divider = 2u;
@@ -1093,7 +1094,8 @@ static void test_invariants(void)
     lc.fade_ms = 4000u;
     lc.phase_off = 0.999f;
     lc.retrig = (uint8_t)MOD_RETRIG_NOTE;
-    for (i = 0; i < 4; i++) (void)mod_lfo_cfg_set(i, &lc);
+    for (t = 0; t < MOD_TRACKS; t++)
+        for (i = 0; i < 4; i++) (void)mod_lfo_cfg_set(t, i, &lc);
     ec.loop = MOD_ENV_LOOP_AD;
     ec.trig = (uint8_t)MOD_TRIG_LEGATO;
     for (t = 0; t < MOD_TRACKS; t++)
@@ -1175,11 +1177,13 @@ static void test_init_defaults(void)
         OK(view.env[t][0].a_ms >= 1.0f && view.env[t][0].a_ms <= 4000.0f,
            "ENV defaults are in range");
     }
-    for (i = 0; i < 4; i++) {
-        OK(view.lfo[i].shape < MOD_LFO_SHAPE_COUNT, "LFO default shape");
-        OK(view.lfo[i].rate_mode == MOD_RATE_HZ, "LFO default rate mode");
-        OK(view.lfo[i].scope == MOD_SCOPE_GLOBAL, "LFO default scope");
-        OK(view.lfo[i].fade_ms == 0u, "LFO default fade is off");
+    for (t = 0; t < MOD_TRACKS; t++) {
+        for (i = 0; i < 4; i++) {
+            OK(view.lfo[t][i].shape < MOD_LFO_SHAPE_COUNT, "LFO default shape");
+            OK(view.lfo[t][i].rate_mode == MOD_RATE_HZ, "LFO default rate mode");
+            OK(view.lfo[t][i].scope == MOD_SCOPE_TRACK, "LFO default scope");
+            OK(view.lfo[t][i].fade_ms == 0u, "LFO default fade is off");
+        }
     }
     OK(strcmp(mod_src_name(MOD_SRC_L1), "L1") == 0 &&
        strcmp(mod_src_name(MOD_SRC_RAND), "RAND") == 0 &&
@@ -1266,6 +1270,34 @@ static void test_dest_index_table(void)
         }
 }
 
+static void test_per_track_lfo_and_preset(void)
+{
+    mod_lfo_cfg_t c0 = lfo_cfg(MOD_LFO_SQR, 5.0f);
+    mod_lfo_cfg_t c1 = lfo_cfg(MOD_LFO_SAW, 1.0f);
+    mod_track_preset_t tp;
+    mod_view_t view;
+
+    reset(0x3344u);
+    c0.scope = (uint8_t)MOD_SCOPE_TRACK;
+    c1.scope = (uint8_t)MOD_SCOPE_TRACK;
+    OK(mod_lfo_cfg_set(0, 0, &c0) == MOD_OK, "track 0 LFO set");
+    OK(mod_lfo_cfg_set(1, 0, &c1) == MOD_OK, "track 1 LFO set");
+    mod_view_get(&view);
+    OK(view.lfo[0][0].shape == MOD_LFO_SQR && near(view.lfo[0][0].rate_hz, 5.0f, 1e-6f),
+       "track 0 LFO keeps its own config");
+    OK(view.lfo[1][0].shape == MOD_LFO_SAW && near(view.lfo[1][0].rate_hz, 1.0f, 1e-6f),
+       "track 1 LFO keeps its own config");
+
+    OK(mod_pin_set(0, 0, MOD_SRC_L1, (int)MOD_DEST_PAN, 45) == MOD_OK, "track 0 pin");
+    OK(mod_track_export(0, &tp) == MOD_OK, "mod_track_export");
+    OK(mod_track_import(2, &tp) == MOD_OK, "mod_track_import to track 2");
+    mod_view_get(&view);
+    OK(view.pin[2][0].src == MOD_SRC_L1 && view.pin[2][0].depth == 45 &&
+       view.lfo[2][0].shape == MOD_LFO_SQR &&
+       near(view.lfo[2][0].rate_hz, 5.0f, 1e-6f),
+       "track preset round-trips pin + LFO to another track");
+}
+
 int main(void)
 {
     test_init_defaults();
@@ -1286,6 +1318,7 @@ int main(void)
     test_command_sink();
     test_determinism();
     test_invariants();
+    test_per_track_lfo_and_preset();
     printf("mod: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }
