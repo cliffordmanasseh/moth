@@ -1003,6 +1003,18 @@ static void test_fm_env_global_seed(void)
     check(fabsf(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_S) - 0.5f) < 0.01f,
           "an engaged global amp keeps its sustain");
 
+    /* Turned off (A 0, S 0) and engaged again by an ATK edit: the decay
+     * and release set earlier survive. */
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_D, 0.7f);
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_R, 1.2f);
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_A, 0.0f);
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_S, 0.0f);
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_A, 0.05f);
+    check(fabsf(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_R) - 1.2f) < 1.0e-3f &&
+          fabsf(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_D) - 0.7f) < 1.0e-3f &&
+          fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_S) == 1.0f,
+          "re-engaging global amp keeps the earlier D/R");
+
     /* Sound: attack-only edit sustains like the neutral envelope. */
     for (int pass = 0; pass < 2; pass++) {
         fm_env_reset_all();
