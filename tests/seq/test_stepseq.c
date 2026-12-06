@@ -459,6 +459,30 @@ static void test_ratchet_rate(void)
         if (on[i]->note == 60) CHECK(on[i]->tick < 48u,
                                      "ratch rate: no repeat after the next note");
 
+    /* Clearing the step mid-burst stops it: a long burst never outlives
+     * its own step.  4 x 1/16 on 12-tick steps; the step is cleared after
+     * the first repeat (tick 30). */
+    pat.step[0][4].flags = 0;
+    {
+        seq_stepseq_cfg_t cfg;
+        int ons = 0;
+        uint32_t t;
+
+        cap_clear(&cap);
+        seq_stepseq_cfg_defaults(&cfg);
+        seq_stepseq_bind(&ss, &pat, &cfg);
+        seq_stepseq_start(&ss, 0, cap_emit, &cap);
+        for (t = 0; t < 120u; t++) {
+            if (t == 30u) pat.step[0][0].flags = 0;
+            cap.tick = ss.tick;
+            seq_stepseq_advance(&ss, 1, cap_emit, &cap);
+        }
+        for (i = 0; i < cap.n; i++)
+            if (cap.ev[i].lane == 0 && (cap.ev[i].flags & SEQ_EVF_ON)) ons++;
+        CHECK(ons == 2, "ratch rate: clearing the step ends its burst");
+        pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
+    }
+
     /* An old step (rate nibble 0) is AUTO: spread inside the LENGTH. */
     pat.step[0][4].flags = 0;
     pat.step[0][0].ratchet = 4;

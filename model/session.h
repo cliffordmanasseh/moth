@@ -8,7 +8,7 @@
  *   Clip    128 per track, 2048 per song (C001..C128 per T01..T16).  A clip
  *           owns 8 lanes of 16-step pages from its song's sparse SDRAM page
  *           pool, so it reaches the same 256-step / 16-page cap as the STEP
- *           sequencer (seq/lane.h) with the same 16-byte cell format.
+ *           sequencer (seq/lane.h) with the same 14-byte cell format.
  *           `end_mode` is LOOP or STOP.
  *   Pattern 128 per song (P001..P128).  It only holds `clip_ptrs[16]`
  *           (int16, -1 = empty), `len_mode` LONGEST/ANCHOR and `anchor_trk`.
@@ -25,10 +25,9 @@
  * `standby_ready` when the chunk stream is complete.
  *
  * Memory:
- *   page                2,048 B  = 8 lanes x 16 steps x 16 B (seq_lane_page_t;
- *                                  the spec's 2,056 B counts an 8-byte page
- *                                  header that we keep in the descriptor)
- *   SES_POOL_PAGES      1,408 per song = 2,883,584 B
+ *   page                1,792 B  = 8 lanes x 16 steps x 14 B (seq_lane_page_t;
+ *                                  the page header is kept in the descriptor)
+ *   SES_POOL_PAGES      1,408 per song = 2,523,136 B
  *   clip descriptor        16 B x 2048 = 32,768 B
  *   pattern                40 B x 128  =  5,120 B
  *   timeline slot           4 B x 128  =    512 B

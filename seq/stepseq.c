@@ -204,7 +204,8 @@ static void ev_cancel_burst(seq_stepseq_t *ss, int lane)
     int n = (int)ss->nev;
 
     for (i = 0; i < n; i++) {
-        if (ss->ev[i].kind == SEQ_LANE_EV_ON && ss->ev[i].burst_cont &&
+        if (ss->ev[i].kind == SEQ_LANE_EV_ON &&
+            (ss->ev[i].burst & SEQ_LANE_BURST_CONT) &&
             ss->ev[i].lane == (uint8_t)lane)
             continue;
         if (w != i) ss->ev[w] = ss->ev[i];
@@ -292,16 +293,23 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
         e = ss->ev[0];
         ev_remove(ss, 0);
         lane = e.lane;
-        /* A ratchet repeat that lands on the lane's next step attack (same
-         * tick, queued earlier) yields to it: the burst ends there. */
-        if (e.kind == SEQ_LANE_EV_ON && e.burst_cont) {
+        /* A ratchet repeat ends its burst when the lane's next step attack
+         * lands on the same tick (queued earlier, it yields to it), or when
+         * its own step was cleared or lost its ratchet meanwhile. */
+        if (e.kind == SEQ_LANE_EV_ON && (e.burst & SEQ_LANE_BURST_CONT)) {
+            const seq_lane_step_t *src =
+                seq_lane_cell_const(ss->pat, lane, e.burst_step);
             int j, step_due = 0;
 
             for (j = 0; j < (int)ss->nev && ss->ev[j].due <= ss->tick; j++)
-                if (ss->ev[j].kind == SEQ_LANE_EV_ON && !ss->ev[j].burst_cont &&
+                if (ss->ev[j].kind == SEQ_LANE_EV_ON &&
+                    !(ss->ev[j].burst & SEQ_LANE_BURST_CONT) &&
                     ss->ev[j].lane == (uint8_t)lane)
                     step_due = 1;
-            if (step_due) continue;
+            if (step_due || !src || !(src->flags & SEQ_LANE_FLAG_ON) ||
+                (seq_lane_ratchet_count(src) <= 1 &&
+                 src->action != SEQ_LANE_ACT_RATCH))
+                continue;
         }
         if (e.kind == SEQ_LANE_EV_OFF) {
             int j, keep_legato = 0;
@@ -326,7 +334,7 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
             /* A step's own attack ends any ratchet still repeating on this
              * lane: a beat-synced burst (up to a bar apart) must not fire
              * over, or cut, the next note. */
-            if (!e.burst_cont) ev_cancel_burst(ss, lane);
+            if (!(e.burst & SEQ_LANE_BURST_CONT)) ev_cancel_burst(ss, lane);
             /* A lane is monophonic.  A retarget step (glide > 0 or length
              * > 100 %) keeps the sounding voice and just moves it; any
              * other attack releases the old note first. */
@@ -357,7 +365,7 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
                     off->length = 0;
                 }
             }
-            if (e.burst_left > 0) {
+            if ((e.burst & SEQ_LANE_BURST_LEFT) > 0u) {
                 /* The next repeat: same lane, pitch offset accumulated in
                  * cents, velocity moved by the slope, re-attacked. */
                 seq_lane_ev_t *nx = ev_alloc(ss, e.due + e.burst_gap,
@@ -377,9 +385,10 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
                         -SEQ_LANE_CENTS_MAX, SEQ_LANE_CENTS_MAX);
                     nx->length = (uint16_t)blen;
                     nx->glide = 0;
-                    nx->burst_cont = 1;
                     nx->sample = e.sample;
-                    nx->burst_left = (uint8_t)(e.burst_left - 1);
+                    nx->burst = (uint8_t)(SEQ_LANE_BURST_CONT |
+                        ((e.burst & SEQ_LANE_BURST_LEFT) - 1u));
+                    nx->burst_step = e.burst_step;
                     nx->burst_gap = e.burst_gap;
                     nx->burst_pitch = e.burst_pitch;
                     nx->burst_slope = e.burst_slope;
@@ -507,7 +516,8 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
                     else if (sc) e->glide_from = sc->note;
                 }
             }
-            e->burst_left = (uint8_t)(repeats > 1 ? repeats - 1 : 0);
+            e->burst = (uint8_t)(repeats > 1 ? repeats - 1 : 0);
+            e->burst_step = (uint8_t)step;
             e->burst_gap = (uint16_t)gap;
             /* Pitch: rpitch semitones spread over the burst, in cents, added
              * to the note's per-note pitch offset each repeat. */

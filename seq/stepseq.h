@@ -37,6 +37,10 @@ extern volatile uint32_t g_stepseq_ev_dropped;
 #define SEQ_LANE_EV_ON  0
 #define SEQ_LANE_EV_OFF 1
 
+/* seq_lane_ev_t.burst */
+#define SEQ_LANE_BURST_CONT 0x80u
+#define SEQ_LANE_BURST_LEFT 0x0Fu
+
 typedef struct {
     uint32_t due;           /* absolute 96 PPQN tick                      */
     uint8_t kind;           /* SEQ_LANE_EV_ON / OFF                       */
@@ -47,8 +51,9 @@ typedef struct {
     uint16_t length;        /* note length in ticks                       */
     uint8_t flags;          /* SEQ_EVF_SLIDE / TIE / RATCHET on an on     */
     uint8_t glide;          /* 10 ms units                                */
-    uint8_t burst_cont;     /* 1: a ratchet repeat (not a step's attack)  */
-    uint8_t burst_left;     /* repeats still to fire after this one       */
+    uint8_t burst;          /* bit 7: a ratchet repeat (not a step's own
+                             * attack); bits 0-3: repeats still to fire  */
+    uint8_t burst_step;     /* the step the burst belongs to              */
     uint16_t burst_gap;     /* ticks between repeats                      */
     int16_t burst_pitch;    /* cents added per repeat                     */
     int16_t burst_slope;    /* velocity change per repeat                 */

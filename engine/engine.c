@@ -735,16 +735,12 @@ static void voice_set_pitch(engine_t *e, engine_voice_t *v, int note,
 /* Once per voice per block, so it lives out of line in the high SRAM window
  * (the low .ramfunc window is full) rather than being inlined into
  * render_block.  The fast path returns immediately when no glide is running. */
-static ENGINE_RAMFUNC_HI void voice_pitch_block(engine_t *e,
-                                                engine_voice_t *v,
-                                                uint32_t frames)
+static ENGINE_RAMFUNC_HI void voice_pitch_block(engine_voice_t *v)
 {
     float cur;
     int32_t want;
     int32_t applied;
 
-    (void)e;
-    (void)frames;
     if (!v->cents_blocks) return;
     cur = v->cents_cur;
     if (v->cents_blocks) {
@@ -1514,7 +1510,7 @@ ENGINE_RAMCODE static void render_block(engine_t *e, float *left, float *right, 
             vt = v->vt;
             vp = voice_params(e, v);
             if (__builtin_expect(v->cents_blocks != 0u, 0))
-                voice_pitch_block(e, v, n);
+                voice_pitch_block(v);
             track_bus = bus[t];
             epoch = v->use_snapshot ? 0xFFFFFFFFu
                                     : e->tracks[t].param_epoch;

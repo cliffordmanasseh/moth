@@ -8,7 +8,7 @@
 #define SEQ_LANE_POOL_SDRAM
 #endif
 
-/* The shared page pool: 128 pages x 8 lanes x 16 cells x 16 bytes = 256 KiB
+/* The shared page pool: 128 pages x 8 lanes x 16 cells x 14 bytes = 224 KiB
  * in SDRAM.  A bitmap of granted pages; grants are contiguous so a pattern
  * indexes its run with page_base + page. */
 static seq_lane_page_t s_pool[SEQ_LANE_POOL_PAGES] SEQ_LANE_POOL_SDRAM;

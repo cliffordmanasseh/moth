@@ -1989,7 +1989,7 @@ static void test_sample_modes(void)
 /* ------------------------------------------------------------------- main --- */
 
 /* ------------------------------------------------- voice retarget invariants ---
- * The step sequencer's glide and vibrato drive the per-voice cents ramp at
+ * The step sequencer's glide drives the per-voice cents ramp at
  * block rate.  Sweeping a voice across the whole note range must never emit
  * NaN/Inf or a denormal, and a released handle must leave no voice behind. */
 static void test_retarget_invariants(void)

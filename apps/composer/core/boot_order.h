@@ -23,7 +23,7 @@ enum {
     BOOT_DISPLAY,
     BOOT_INPUT,
     BOOT_ENGINE,        /* engine_init: sine table rebuilt */
-    BOOT_LANE_POOL,     /* the 256 KiB lane page pool */
+    BOOT_LANE_POOL,     /* the 224 KiB lane page pool */
     BOOT_PROJECT,       /* proj_init: lane blocks defaulted */
     BOOT_LANE_STORE,    /* step_lane_init */
     BOOT_SESSION,       /* ses_init: SONG A/B descriptors */
