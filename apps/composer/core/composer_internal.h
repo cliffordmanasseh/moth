@@ -532,6 +532,7 @@ extern uint8_t g_u4_rec_last_valid[PROJ_TRACKS][PROJ_LANES] UI_SDRAM;
 extern const ui_knob_env_t s_k2_env;
 
 extern void u1_apply_track_audibility(void);
+extern void u1_apply_track_audibility_one(int track);
 extern void u1_release_all_held_pads(void);
 extern void u1_sync_project_state(void);
 extern void u1_commit_staged_mutes(void);

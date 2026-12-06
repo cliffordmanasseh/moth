@@ -28,32 +28,44 @@ UI_SIZE float u1_clamp01(float x)
 UI_SIZE float u1_knob_current_norm(int knob, int shift);
 UI_SIZE void u1_refresh_knob_catch(void);
 
-UI_SIZE void u1_apply_track_audibility(void)
+/* Push one track's volume (and an all-notes-off when it is silent). */
+UI_SIZE static void u1_push_track_audible(int t, int audible)
+{
+    cmd_t c;
+
+    memset(&c, 0, sizeof c);
+    c.type = CMD_PARAM_SET;
+    c.scope = (uint8_t)t;
+    c.domain = 1;
+    c.value = audible ? g_u1_trk_base_vol[t] : 0.0f;
+    if (cmd_push(&g_cmd, &c) != 0) g_drops++;
+    if (!audible) {
+        memset(&c, 0, sizeof c);
+        c.type = CMD_PARAM_SET;
+        c.scope = (uint8_t)t;
+        c.domain = CMD_DOMAIN_ALL_OFF;
+        if (cmd_push(&g_cmd, &c) != 0) g_drops++;
+    }
+}
+
+UI_SIZE static int u1_track_audible(int t)
+{
+    if (!g_track_armed[t]) return 0;
+    return composer_mix_track_audible(g_u1.mix_mute_mask, g_u1.mix_solo_mask,
+                                      g_u1.mix_mom_mute_mask, t);
+}
+
+/* Push the volumes of the tracks in `tracks` (bit per track), then the
+ * sequencer mutes and the project's mute/solo flags for all 16. */
+UI_SIZE static void u1_apply_audibility_mask(uint16_t tracks)
 {
     uint16_t mute_mask = 0;
 
     for (int t = 0; t < 16; t++) {
-        int audible = composer_mix_track_audible(g_u1.mix_mute_mask,
-                                                 g_u1.mix_solo_mask,
-                                                 g_u1.mix_mom_mute_mask, t);
-        if (!g_track_armed[t]) audible = 0;
-        float vol = audible ? g_u1_trk_base_vol[t] : 0.0f;
-        cmd_t c;
+        int audible = u1_track_audible(t);
 
         if (!audible) mute_mask |= (uint16_t)(1u << t);
-        memset(&c, 0, sizeof c);
-        c.type = CMD_PARAM_SET;
-        c.scope = (uint8_t)t;
-        c.domain = 1;
-        c.value = vol;
-        if (cmd_push(&g_cmd, &c) != 0) g_drops++;
-        if (!audible) {
-            memset(&c, 0, sizeof c);
-            c.type = CMD_PARAM_SET;
-            c.scope = (uint8_t)t;
-            c.domain = CMD_DOMAIN_ALL_OFF;
-            if (cmd_push(&g_cmd, &c) != 0) g_drops++;
-        }
+        if (tracks & (1u << t)) u1_push_track_audible(t, audible);
     }
     /* Sequencer mutes follow the effective audibility.  AUDIBLE mode, not
      * SET: SET would write solo-silenced tracks into the project's muted
@@ -78,6 +90,21 @@ UI_SIZE void u1_apply_track_audibility(void)
             }
         }
     }
+}
+
+UI_SIZE void u1_apply_track_audibility(void)
+{
+    u1_apply_audibility_mask(0xFFFFu);
+}
+
+/* One track's audibility changed (its preset gate): push only its volume.
+ * NEW and LOAD gate all 16 tracks while the audio is held; a full push per
+ * track filled the 256-entry command ring and dropped the last, correct
+ * volumes, so the previous project's mix levels stayed. */
+UI_SIZE void u1_apply_track_audibility_one(int track)
+{
+    if (track < 0 || track >= 16) return;
+    u1_apply_audibility_mask((uint16_t)(1u << track));
 }
 
 UI_SIZE void u1_release_all_held_pads(void)
@@ -118,7 +145,9 @@ UI_SIZE void u1_sync_project_state(void)
             ? p->rec_quantise : 0u;
     }
     for (int t = 0; t < 16; t++) {
-        float v = g_engine.tracks[t].volume;
+        /* The level just set, not the one still ramping towards it: a
+         * NEW or load sets the targets right before this runs. */
+        float v = g_engine.tracks[t].volume_target;
         int tv = (int)(v / MIX_LEVEL_FULL * 127.0f + 0.5f);
         proj_track_t *pt = proj_track(p, t);
 

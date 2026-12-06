@@ -579,6 +579,19 @@ UI_SIZE static uint32_t bt_ui_sig(void)
         h = bt_sig_mix(h, hal_millis() / 16u);
     h = bt_sig_mix(h, (uint32_t)g_u1_master_overlay);
     h = bt_sig_mix(h, (uint32_t)g_u1_project_overlay);
+    if (ov == U4_OV_PROJECT) {
+        /* The PROJECT page redraws on its own changes too: a question
+         * opening or closing, a result line, the file list. */
+        const char *st = ui_project_status();
+
+        h = bt_sig_mix(h, (uint32_t)ui_project_phase());
+        h = bt_sig_mix(h, (uint32_t)ui_project_action());
+        h = bt_sig_mix(h, (uint32_t)ui_project_selected());
+        h = bt_sig_mix(h, (uint32_t)ui_project_count());
+        h = bt_sig_mix(h, (uint32_t)ui_project_unsaved());
+        for (i = 0; st && st[i]; i++) h = bt_sig_mix(h, (uint8_t)st[i]);
+        for (i = 0; g_status[i]; i++) h = bt_sig_mix(h, (uint8_t)g_status[i]);
+    }
     h = bt_sig_mix(h, (uint32_t)g_u1_hl_knob);
     h = bt_sig_mix(h, (uint32_t)u1_shift_map_visible(hal_millis()));
     /* redraw the strip when the turned parameter's applied value lands */

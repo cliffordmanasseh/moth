@@ -73,6 +73,16 @@ def script() -> m.Script:
     s.lines += ["shift 1", "wait 120", "pad 1 1", "wait 3000",
                 "shift 0", "wait 400"]   # Shift+pad 1 = load DEMO.PS2
     probe("load")
+    # NEW on an unsaved project asks first; NEXT answers yes.
+    s.page("MIX")
+    s.grid(8, 3)                     # a level change: unsaved
+    s.shift("SAVE", 700)             # PROJECT page
+    for _ in range(8):
+        s.enc(-1)                    # NEW PROJECT
+    s.push(700)                      # the question opens
+    probe("ask")
+    s.tap("NEXT", 1500)              # yes
+    probe("new_yes")
     s.lines += ["muxdown 1", "wait 150", "pad 1 1", "wait 300",
                 "muxup 1", "wait 300"]   # Fill+pad 1 = delete DEMO.PS2
     s.tap("NEXT", 1500)              # yes
@@ -85,7 +95,7 @@ def script() -> m.Script:
 
 POLLS = 60          # 90 s of sim time for the save to finish
 SAME = ("tempo", "clips", "pats", "slots", "on", "pool", "eng0", "eng2",
-        "lvl2", "vol2", "snd2", "fx")
+        "lvl2", "snd2", "fx")
 
 
 def parse(log: str) -> dict:
@@ -107,6 +117,7 @@ def parse(log: str) -> dict:
         elif tag and line.startswith("projui "):
             d = dict(re.findall(r"(\w+)=(\S+)", line.split(" status=")[0]))
             out[tag]["nfiles"] = int(d["files"])
+            out[tag]["ui"] = d
             out[tag]["status"] = line.split(" status=", 1)[1]
             if tag == "saved" and out[tag]["status"].startswith("SAVING"):
                 del out[tag]
@@ -151,12 +162,23 @@ def main() -> int:
     diff = [k for k in SAME if g("new", k) != g("boot", k)]
     check(not diff, "NEW: equals a fresh boot (differs: %s)" %
           ", ".join("%s %s/%s" % (k, g("boot", k), g("new", k)) for k in diff))
+    # A synth track after NEW is silent until a preset is chosen (the SOUND
+    # PRESETS gate); otherwise it plays the fresh level, never the old one.
+    check(g("new", "vol2") in (g("boot", "vol2"), "0.000"),
+          "NEW: track 3 plays the fresh level or is gated, not the old level (%s)"
+          % g("new", "vol2"))
     check(g("new", "files", []) == ["DEMO.PS2"], "NEW: the saved file stays on the card")
     check(int(g("load", "on", -1)) == 5 and g("load", "path") == "DEMO.PS2",
           "LOAD: DEMO.PS2 brings the 5 steps back (%s)" % g("load", "on"))
     for k in ("lvl2", "snd2", "fx"):
         check(g("load", k) == g("start", k),
               "LOAD: the saved %s is back (%s)" % (k, g("load", k)))
+    check(g("ask", "ui", {}).get("phase") == "2" and g("ask", "on") == "5",
+          "NEW on an unsaved project asks first (phase %s)" % g("ask", "ui", {}).get("phase"))
+    check(int(g("new_yes", "on", -1)) == 0 and g("new_yes", "path") == "COMPOSER.SYN"
+          and g("new_yes", "ui", {}).get("phase") == "0",
+          "NEW: NEXT on the question makes the new project (%s %s)"
+          % (g("new_yes", "on"), g("new_yes", "path")))
     check(g("delete", "files", None) == [], "DELETE: the list is empty")
     check(g("reopen", "files", None) == [], "DELETE: the card has no DEMO.PS2")
     errs = [l for l in log.splitlines() if l.startswith("error")]

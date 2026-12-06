@@ -2014,6 +2014,16 @@ UI_SIZE void button_event(const hal_event *ev)
     /* A PROJECT question (LOAD? / DELETE? / NEW PROJECT? / OVERWRITE?) is
      * answered with NEXT = yes and PREV = no (owner's choice); the page
      * gets them as PAGE_DOWN / PAGE_UP while the question is open. */
+#if SOAK
+    if (down && (ev->id == 17 || ev->id == 15) && ov == U4_OV_PROJECT) {
+        char line[64];
+
+        ui_snprintf(line, sizeof line, "PROJ %s phase=%d act=%d unsaved=%d",
+                    ev->id == 17 ? "NEXT" : "PREV", (int)ui_project_phase(),
+                    ui_project_action(), ui_project_unsaved());
+        usb_syslog_emit(line);
+    }
+#endif
     if ((ev->id == 17 || ev->id == 15) && ov == U4_OV_PROJECT &&
         ui_project_phase() == UI_PROJECT_PHASE_CONFIRM) {
         if (down && has_mops && mops.button)
