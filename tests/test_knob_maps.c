@@ -110,6 +110,7 @@ static void test_sound_board(ui_ctx_t *c)
         s_proj.track[0].engine = (uint8_t)e;
         s_proj.track[0].type = (uint8_t)e;
         s_proj.track[0].param_count = 0;
+        ui_sound_set_preset_chosen(0, 1);
         ui_sound_enter(c);
         banks = ui_sound_page_count(c) - 1;    /* page 0 is the START page */
         for (int b = 0; b < banks; b++) {

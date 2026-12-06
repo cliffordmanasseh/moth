@@ -67,6 +67,35 @@ int frame_page_step(frame_screen_t screen, ui_ctx_t *c, int dir)
         return ui_fxpage_step(c, dir);
     n = frame_page_count(screen, c);
     if (n <= 1) return 0;
+    if (screen == FRAME_SCREEN_SOUND && !ui_sound_preset_chosen(c->track) &&
+        !ui_sound_is_preset_page(c) && c->page != 0) {
+        /* Keep gated tracks out of CORE/ENV pages. */
+        c->page = 1;
+        c->hl = 1;
+        ui_sound_leave_choice(c);
+        return 1;
+    }
+    if (screen == FRAME_SCREEN_SOUND && !ui_sound_preset_chosen(c->track)) {
+        if (c->playing || (c->play && c->play->running)) {
+            c->page = 1;
+            c->hl = 1;
+            ui_sound_leave_choice(c);
+            return 0;
+        }
+        if (c->page == 0 && dir > 0) {
+            c->page = 1;
+            c->hl = 1;
+            ui_sound_leave_choice(c);
+            return 1;
+        }
+        if (c->page == 1 && dir < 0) {
+            c->page = 0;
+            c->hl = 1;
+            ui_sound_leave_choice(c);
+            return 1;
+        }
+        return 0;
+    }
     /* Page keys wrap on every screen.  The header counter is not the
      * only hint that there is more; NEXT at the end returns to page 1.
      * While playing, SOUND stays off the engine carousel (page 0) since

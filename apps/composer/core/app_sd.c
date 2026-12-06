@@ -96,8 +96,35 @@ int mount_sd(void)
         ui_snprintf(g_status, sizeof g_status, "SD RECOVER ERR");
     else
         ui_snprintf(g_status, sizeof g_status, "SD READY");
+    for (int b = 0; b < PRESET_LIB_ENGINES; b++) {
+        const char *bp = preset_lib_bank_path(b);
+
+        if (bp) (void)fat32_recover_atomic(&g_fs, bp);
+    }
+    preset_lib_set_fs(&g_preset_fs);
+    preset_lib_load_all();
     return 0;
 }
+
+UI_SIZE static int preset_board_read(void *user, const char *path, void *buf,
+                                     uint32_t cap, uint32_t *got)
+{
+    (void)user;
+    if (!hal_sd_ready() || !path) return -1;
+    return fat32_read_file(&g_fs, path, buf, cap, got);
+}
+
+UI_SIZE static int preset_board_write(void *user, const char *path,
+                                      const void *buf, uint32_t len)
+{
+    (void)user;
+    if (!hal_sd_ready() || !path) return -1;
+    return fat32_write_file_atomic(&g_fs, path, buf, len);
+}
+
+const preset_lib_fs_t g_preset_fs = {
+    NULL, preset_board_read, preset_board_write
+};
 
 static int seq_wait_ack(uint32_t sent, uint32_t timeout_ms)
 {
@@ -261,6 +288,8 @@ void project_v2_apply(void)
             else g_u1.mix_solo_mask &= (uint16_t)~(1u << t);
         }
         seq_set_mute(&g_la.seq, t, tr->muted);
+        g_track_armed[t] = 1u;
+        ui_sound_set_preset_chosen(t, 1);
     }
     apply_project_sends();
     engine_flush_params(&g_engine);
@@ -1210,6 +1239,12 @@ UI_SIZE static void composer_fresh_state(void)
     step_lane_init();
     gen_board_init();
     load_demo();
+    for (int t = 0; t < PROJ_TRACKS; t++) {
+        int is_synth = (preset_lib_bank_for_engine(g_engine.tracks[t].type) >= 0);
+
+        g_track_armed[t] = is_synth ? 0u : 1u;
+        ui_sound_set_preset_chosen(t, is_synth ? 0 : 1);
+    }
     autom_bypass_clear_all();
     autom_win_reset(&g_autom_win);
     composer_lane_bends_clear();        /* no LANE PITCH lane is left */
@@ -1245,6 +1280,7 @@ UI_SIZE static int u4_proj_io_new(void *user)
     g_proj_dirty = 0;
     select_track(0);
     u1_sync_project_state();
+    u1_apply_track_audibility();
     ui_snprintf(g_status, sizeof g_status, "NEW PROJECT");
     return 0;
 }
@@ -1262,6 +1298,7 @@ UI_SIZE void composer_factory_reset(void)
     g_proj_dirty = 0;
     select_track(0);
     u1_sync_project_state();
+    u1_apply_track_audibility();
 }
 
 UI_SIZE static int u4_proj_io_dirty(void *user)

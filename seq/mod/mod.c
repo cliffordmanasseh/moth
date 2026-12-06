@@ -14,6 +14,12 @@
 #define MOD_RAMFUNC
 #endif
 
+#if defined(__GNUC__) && !defined(__clang__)
+#define MOD_COLD __attribute__((optimize("Os")))
+#else
+#define MOD_COLD
+#endif
+
 /* ------------------------------------------------------------- constants --- */
 
 #define MOD_DT_EPS 1.0e-30f
@@ -597,7 +603,7 @@ static float smooth_coeff(float ms)
 
 /* -------------------------------------------------------------- lifecycle -- */
 
-void mod_defaults(void)
+MOD_COLD void mod_defaults(void)
 {
     int t, i;
 
@@ -661,7 +667,7 @@ static void run_reset(void)
     }
 }
 
-void mod_init(float sample_rate, uint32_t seed)
+MOD_COLD void mod_init(float sample_rate, uint32_t seed)
 {
     g_seed = seed;
     mod_set_sample_rate(sample_rate);
@@ -1123,7 +1129,7 @@ static void didx_build(int type, const engine_vtable_t *vt)
     s_didx_ready[type] = 1u;
 }
 
-int mod_dest_index(int type, int dest_id)
+MOD_COLD int mod_dest_index(int type, int dest_id)
 {
     const engine_vtable_t *vt = mod_engine(type);
     int n;
@@ -1197,7 +1203,7 @@ static int pin_take_slot(int track, int slot)
     return (int)MOD_SLOTS_FULL;
 }
 
-int mod_pin_set(int track, int slot, int src, int dest, int depth)
+MOD_COLD int mod_pin_set(int track, int slot, int src, int dest, int depth)
 {
     mod_pin_t p;
     int at, rc = MOD_OK;
@@ -1230,7 +1236,7 @@ int mod_pins_copy(int track, mod_pin_t out[MOD_PINS_PER_TRACK])
     return MOD_OK;
 }
 
-int mod_pins_restore(int track, const mod_pin_t in[MOD_PINS_PER_TRACK])
+MOD_COLD int mod_pins_restore(int track, const mod_pin_t in[MOD_PINS_PER_TRACK])
 {
     int i;
 
@@ -1245,7 +1251,7 @@ int mod_pins_restore(int track, const mod_pin_t in[MOD_PINS_PER_TRACK])
     return MOD_OK;
 }
 
-int mod_pin_clear(int track, int slot)
+MOD_COLD int mod_pin_clear(int track, int slot)
 {
     if (!track_ok(track) || slot < 0 || slot >= MOD_PINS_PER_TRACK)
         return MOD_ERR;
@@ -1261,7 +1267,7 @@ int mod_pin_clear(int track, int slot)
 
 /* ---------------------------------------------------------- config setters -- */
 
-int mod_lfo_cfg_set(int track, int lfo, const mod_lfo_cfg_t *cfg)
+MOD_COLD int mod_lfo_cfg_set(int track, int lfo, const mod_lfo_cfg_t *cfg)
 {
     if (!cfg || !track_ok(track) || lfo < 0 || lfo >= MOD_LFO_MAX)
         return MOD_ERR;
@@ -1272,7 +1278,7 @@ int mod_lfo_cfg_set(int track, int lfo, const mod_lfo_cfg_t *cfg)
     return MOD_OK;
 }
 
-int mod_env_cfg_set(int track, int env, const mod_env_cfg_t *cfg)
+MOD_COLD int mod_env_cfg_set(int track, int env, const mod_env_cfg_t *cfg)
 {
     if (!cfg || !track_ok(track) || env < 0 || env > 1) return MOD_ERR;
     cfg_wr_begin();
@@ -1282,7 +1288,7 @@ int mod_env_cfg_set(int track, int env, const mod_env_cfg_t *cfg)
     return MOD_OK;
 }
 
-int mod_step_cfg_set(int track, const mod_step_cfg_t *cfg)
+MOD_COLD int mod_step_cfg_set(int track, const mod_step_cfg_t *cfg)
 {
     if (!cfg || !track_ok(track)) return MOD_ERR;
     cfg_wr_begin();
@@ -1292,7 +1298,7 @@ int mod_step_cfg_set(int track, const mod_step_cfg_t *cfg)
     return MOD_OK;
 }
 
-int mod_rand_cfg_set(int track, const mod_rand_cfg_t *cfg)
+MOD_COLD int mod_rand_cfg_set(int track, const mod_rand_cfg_t *cfg)
 {
     if (!cfg || !track_ok(track)) return MOD_ERR;
     cfg_wr_begin();
@@ -1304,7 +1310,7 @@ int mod_rand_cfg_set(int track, const mod_rand_cfg_t *cfg)
 
 /* ----------------------------------------------------------- command sink -- */
 
-static int mod_cmd_pin(int track, int kind, int index, int a, int b,
+MOD_COLD static int mod_cmd_pin(int track, int kind, int index, int a, int b,
                        float value)
 {
     mod_pin_t *p;
@@ -1371,7 +1377,7 @@ static int mod_cmd_pin(int track, int kind, int index, int a, int b,
     return MOD_OK;
 }
 
-static int mod_cmd_lfo(int track, int index, int param, int b, float value)
+MOD_COLD static int mod_cmd_lfo(int track, int index, int param, int b, float value)
 {
     mod_lfo_cfg_t c;
 
@@ -1408,7 +1414,7 @@ static int mod_cmd_lfo(int track, int index, int param, int b, float value)
     return mod_lfo_cfg_set(track, index, &c);
 }
 
-static int mod_cmd_env(int track, int env, int param, int b, float value)
+MOD_COLD static int mod_cmd_env(int track, int env, int param, int b, float value)
 {
     mod_env_cfg_t c;
 
@@ -1442,7 +1448,7 @@ static int mod_cmd_env(int track, int env, int param, int b, float value)
     return mod_env_cfg_set(track, env, &c);
 }
 
-static int mod_cmd_step(int track, int param, int b, float value)
+MOD_COLD static int mod_cmd_step(int track, int param, int b, float value)
 {
     mod_step_cfg_t c;
 
@@ -1464,7 +1470,7 @@ static int mod_cmd_step(int track, int param, int b, float value)
     return mod_step_cfg_set(track, &c);
 }
 
-static int mod_cmd_rand(int track, int param, int b, float value)
+MOD_COLD static int mod_cmd_rand(int track, int param, int b, float value)
 {
     mod_rand_cfg_t c;
 
@@ -1486,7 +1492,7 @@ static int mod_cmd_rand(int track, int param, int b, float value)
     return mod_rand_cfg_set(track, &c);
 }
 
-int mod_cmd_apply(int track, int kind, int index, int a, int b, float value)
+MOD_COLD int mod_cmd_apply(int track, int kind, int index, int a, int b, float value)
 {
     switch (kind) {
     case MOD_CMD_PIN_SET:
@@ -1511,7 +1517,7 @@ int mod_cmd_apply(int track, int kind, int index, int a, int b, float value)
 
 /* ---------------------------------------------------------------- snapshot -- */
 
-void mod_view_get(mod_view_t *out)
+MOD_COLD void mod_view_get(mod_view_t *out)
 {
     int attempt;
 
@@ -1545,7 +1551,7 @@ void mod_view_get(mod_view_t *out)
 
 /* ------------------------------------------------------------ track preset -- */
 
-void mod_track_preset_defaults(mod_track_preset_t *out)
+MOD_COLD void mod_track_preset_defaults(mod_track_preset_t *out)
 {
     int i;
 
@@ -1586,7 +1592,7 @@ void mod_track_preset_defaults(mod_track_preset_t *out)
     out->rnd.slew_ms = 0.0f;
 }
 
-int mod_track_export(int track, mod_track_preset_t *out)
+MOD_COLD int mod_track_export(int track, mod_track_preset_t *out)
 {
     int i;
 
@@ -1606,7 +1612,7 @@ int mod_track_export(int track, mod_track_preset_t *out)
     return MOD_OK;
 }
 
-int mod_track_import(int track, const mod_track_preset_t *in)
+MOD_COLD int mod_track_import(int track, const mod_track_preset_t *in)
 {
     mod_track_preset_t tmp;
     int i;
@@ -1647,7 +1653,7 @@ size_t mod_saved_size(void)
     return sizeof(mod_saved_t);
 }
 
-size_t mod_save(void *buf, size_t cap)
+MOD_COLD size_t mod_save(void *buf, size_t cap)
 {
     mod_saved_t *b = buf;
     int t, i;
@@ -1672,7 +1678,7 @@ size_t mod_save(void *buf, size_t cap)
     return sizeof *b;
 }
 
-int mod_load(const void *buf, size_t size)
+MOD_COLD int mod_load(const void *buf, size_t size)
 {
     const mod_saved_t *b = buf;
     mod_saved_t tmp;
@@ -1736,7 +1742,7 @@ int mod_load(const void *buf, size_t size)
     return MOD_OK;
 }
 
-void mod_sanitize(void)
+MOD_COLD void mod_sanitize(void)
 {
     int t, i;
 

@@ -1158,6 +1158,101 @@ static void sg_start(ui_dl_t *dl, const ui_theme_t *t, const ui_ctx_t *c)
             false);
 }
 
+static void sg_presets(ui_dl_t *dl, const ui_theme_t *t, const ui_ctx_t *c)
+{
+    int type = ui_sound_engine_type_of(c);
+    int bank = preset_lib_bank_for_engine(type);
+    int n = ui_sound_preset_carousel_count(bank);
+    int cur = ui_sound_s.preset_sel_idx[c->track];
+    char ctx[40];
+    char hero[32];
+    char badge[32];
+    static const struct {
+        int dy;
+        int font;
+        int y;
+    } row[5] = {
+        { -2, UI_FONT_BT_9,  33 },
+        { -1, UI_FONT_BT_22, 50 },
+        {  0, UI_FONT_BT_40, 88 },
+        {  1, UI_FONT_BT_22, 168 },
+        {  2, UI_FONT_BT_9,  198 },
+    };
+    int i;
+
+    if (n < 1) n = 1;
+    if (cur < 0) cur = 0;
+    if (cur >= n) cur = n - 1;
+    ui_snprintf(ctx, sizeof ctx, "T%02d \xc2\xb7 %s", c->track + 1,
+                engine_short(c));
+    bt_header(dl, t, "SOUND", ctx, c->playing != 0, false);
+
+    for (i = 0; i < 5; i++) {
+        int idx = (cur + row[i].dy) % n;
+        int slot;
+        const preset_record_t *rec;
+        uint32_t col;
+        ui_role_t role;
+        int f = row[i].font;
+
+        if (idx < 0) idx += n;
+        slot = ui_sound_preset_carousel_slot(bank, idx);
+        if (slot < 0) {
+            ui_snprintf(hero, sizeof hero, "INIT");
+        } else {
+            rec = preset_lib_get(bank, slot);
+            if (rec && rec->used && rec->name[0])
+                ui_sound_upper_name(rec->name, hero, sizeof hero);
+            else if (slot < PRESET_LIB_FACTORY)
+                ui_snprintf(hero, sizeof hero, "FAC %02d", slot + 1);
+            else
+                ui_snprintf(hero, sizeof hero, "USR %02d",
+                            slot - PRESET_LIB_FACTORY + 1);
+        }
+        if (row[i].dy == 0) {
+            int used_item = (slot < 0) ||
+                            (preset_lib_slot_used(bank, slot) != 0);
+
+            col = used_item ? t->ink : t->grey;
+            role = used_item ? UI_ROLE_INK : UI_ROLE_GREY;
+            if (gfx_text_w(f, hero) > 280) f = UI_FONT_BT_22;
+            if (gfx_text_w(f, hero) > 280) f = UI_FONT_BT_11;
+
+            if (slot < 0)
+                ui_snprintf(badge, sizeof badge, "PRESETS \xc2\xb7 INIT");
+            else if (slot < PRESET_LIB_FACTORY)
+                ui_snprintf(badge, sizeof badge, "PRESETS \xc2\xb7 FAC %02d",
+                            slot + 1);
+            else
+                ui_snprintf(badge, sizeof badge, "PRESETS \xc2\xb7 USR %02d%s",
+                            slot - PRESET_LIB_FACTORY + 1,
+                            used_item ? "" : " EMPTY");
+            if (ui_sound_s.preset_active_idx[c->track] == idx &&
+                ui_sound_s.preset_chosen[c->track])
+                gfx_text(dl, UI_MODE_X, 72, UI_FONT_BT_8, t->red, badge, UI_ROLE_NOW);
+            else
+                gfx_text(dl, UI_MODE_X, 72, UI_FONT_BT_8, t->grey, badge, UI_ROLE_GREY);
+            if (ui_sound_s.msg[0])
+                gfx_text(dl, UI_MODE_X, 140, UI_FONT_BT_9, t->red, ui_sound_s.msg,
+                         UI_ROLE_NOW);
+            else if (!ui_sound_s.preset_chosen[c->track])
+                gfx_text(dl, UI_MODE_X, 140, UI_FONT_BT_8, t->grey,
+                         "PUSH TO LOAD", UI_ROLE_GREY);
+        } else if (row[i].dy == -1 || row[i].dy == 1) {
+            col = t->grey;
+            role = UI_ROLE_GREY;
+            if (gfx_text_w(f, hero) > 280) f = UI_FONT_BT_11;
+        } else {
+            col = t->faint;
+            role = UI_ROLE_FAINT;
+        }
+        gfx_text(dl, UI_MODE_X, row[i].y, f, col, hero, role);
+    }
+
+    bt_keys(dl, t, true, false, "PREV", "PLAY", "NEXT", false, false, false,
+            false);
+}
+
 void ui_sound_draw(ui_ctx_t *c)
 {
     const ui_theme_t *t = ui_mode_theme(c);
@@ -1218,6 +1313,11 @@ void ui_sound_draw(ui_ctx_t *c)
         return;
     }
 
+    if (ui_sound_is_preset_page(c)) {
+        sg_presets(c->dl, t, c);
+        return;
+    }
+
     if (ui_sound_engine_type_of(c) == ui_sound_smp_id()) {
         /* The sample engine's window: page 2 is the TAPE RACK, pages 3
          * and 4 are the PLAY & CHOP and SHAPE & ENV boards built above
@@ -1254,7 +1354,12 @@ void ui_sound_leds(ui_ctx_t *c, uint8_t led[8][16])
 
     /* One engine per track: a drum track is one drum model, so its pads are
      * the same playable scale keyboard as every other engine's.  The old
-     * 16-lane kit grid here contradicted the pad_note() mapping. */
+     * 16-lane kit grid here contradicted the pad_note() mapping.  While a
+     * synth track is gated (no preset or INIT chosen yet), keep the keyboard
+     * pads off so the gate is clear. */
+    if (preset_lib_bank_for_engine(ui_sound_engine_type_of(c)) >= 0 &&
+        !ui_sound_preset_chosen(c->track))
+        return;
     seq_scale_init(&scale, c->p->scale_root, c->p->scale_type);
     for (int row = 2; row < 8; row++) {
         for (int col = 0; col < 16; col++) {

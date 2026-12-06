@@ -1111,8 +1111,8 @@ int ui_sound_env_page(const ui_ctx_t *c)
 {
     if (!c) return 0;
     if (ui_sound_smp_shape_bank(c, c->page - 1)) return 1;
-    if (c->page != 2) return 0;
-    return ui_sound_fm_env_bank(c, 1) || ui_sound_wt_env_bank(c, 1);
+    if (c->page != 3) return 0;
+    return ui_sound_fm_env_bank(c, 2) || ui_sound_wt_env_bank(c, 2);
 }
 
 int ui_sound_env_engine(const ui_ctx_t *c)

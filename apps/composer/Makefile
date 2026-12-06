@@ -83,7 +83,7 @@ APP_SRC := $(ROOT)/apps/composer/core/main.c $(ROOT)/apps/composer/core/control_
            $(wildcard $(ROOT)/engine/*.c) $(ENGINE_ENGINE_SRC) \
            $(wildcard $(ROOT)/seq/*.c) $(wildcard $(ROOT)/seq/gen/*.c) \
            $(wildcard $(ROOT)/seq/harmony/*.c) $(wildcard $(ROOT)/seq/mod/*.c) \
-           $(ROOT)/model/model.c $(ROOT)/model/param.c $(ROOT)/model/project.c $(ROOT)/model/gen_unified.c $(ROOT)/model/autom.c $(ROOT)/model/play.c $(ROOT)/model/session.c $(ROOT)/model/boundary.c $(ROOT)/model/session_file.c $(ROOT)/model/session_live.c $(ROOT)/model/sample_lib.c $(ROOT)/model/sample_edit.c $(ROOT)/model/rack.c $(ROOT)/model/metronome.c \
+           $(ROOT)/model/model.c $(ROOT)/model/param.c $(ROOT)/model/project.c $(ROOT)/model/gen_unified.c $(ROOT)/model/autom.c $(ROOT)/model/play.c $(ROOT)/model/session.c $(ROOT)/model/boundary.c $(ROOT)/model/session_file.c $(ROOT)/model/session_live.c $(ROOT)/model/sample_lib.c $(ROOT)/model/sample_edit.c $(ROOT)/model/rack.c $(ROOT)/model/preset_lib.c $(ROOT)/model/metronome.c \
            $(ROOT)/rt/cmd.c $(ROOT)/rt/main_sched.c $(ROOT)/rt/telemetry.c $(ROOT)/rt/block_prep.c \
            $(filter-out $(ROOT)/fx/fx_bench.c,$(wildcard $(ROOT)/fx/*.c)) \
            $(wildcard $(ROOT)/fx/inserts/*.c) \
@@ -115,14 +115,20 @@ APP_OBJ := $(patsubst $(ROOT)/%.c,$(LPB)/composer/%.o,$(APP_SRC))
 COMPOSER_OBJ := $(filter $(LPB)/composer/apps/composer/%,$(APP_OBJ))
 composer_obj = $(foreach o,$(COMPOSER_OBJ),$(if $(filter $(1),$(notdir $(o))),$(o)))
 COLD_APP := $(call composer_obj,presets.o midi_io.o encoder_path.o frame_nav.o \
-                                fm_random.o wt_random.o fw_update.o \
+                                fm_random.o wt_random.o smp_random.o randomize.o \
+                                fw_update.o usb_syslog.o boot_order.o \
                                 randomize_engine.o session_view.o mod_view.o)
 COLD_MODEL := $(LPB)/composer/model/project.o \
             $(LPB)/composer/model/gen_unified.o \
             $(LPB)/composer/model/model.o \
             $(LPB)/composer/model/param.o \
-            $(LPB)/composer/model/session_file.o
+            $(LPB)/composer/model/preset_lib.o \
+            $(LPB)/composer/model/rack.o \
+            $(LPB)/composer/model/session_file.o \
+            $(LPB)/composer/model/session_live.o
 COLD_OTHER := $(LPB)/composer/engine/param_pages.o \
+            $(LPB)/composer/fx/fx_params.o \
+            $(LPB)/composer/fx/fx_global.o \
             $(LPB)/composer/rt/main_sched.o \
             $(LPB)/composer/rt/telemetry.o
 # The 17 generators and the scale tables never run on the audio block: the
@@ -130,7 +136,9 @@ COLD_OTHER := $(LPB)/composer/engine/param_pages.o \
 # model/gen_unified.c (-Os already), the scales there and on the STEP PIANO
 # view's UI path (a binary search per row, control context).  2026-12-03: ~8 KB of flash for the STEP piano roll.
 COLD_SEQ := $(filter $(LPB)/composer/seq/gen/%,$(APP_OBJ)) \
-            $(LPB)/composer/seq/harmony/scales.o
+            $(LPB)/composer/seq/harmony/scales.o \
+            $(LPB)/composer/seq/gen_unified.o \
+            $(LPB)/composer/seq/persist.o
 COLD_OBJ := $(COLD_APP) $(COLD_MODEL) $(COLD_OTHER) $(COLD_SEQ)
 
 SIZE_OPT_OBJ := $(filter $(LPB)/composer/ui/%,$(APP_OBJ)) \

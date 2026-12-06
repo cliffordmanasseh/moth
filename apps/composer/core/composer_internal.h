@@ -299,6 +299,7 @@ extern int g_playing;
 extern char g_status[40];
 extern volatile uint32_t g_drops;
 extern uint8_t g_proj_dirty;
+extern uint8_t g_track_armed[PROJ_TRACKS] UI_SDRAM;
 extern ui_ctx_t g_ui_ctx;
 
 extern void push_note(int track, int note, int velocity, int on);
@@ -310,6 +311,7 @@ extern void u4_sync_ui_ctx(int reset_hl);
 /* app_samples.c */
 extern volatile uint8_t g_sample_restore_pending;
 extern const sample_lib_fs_t g_sample_fs;
+extern const preset_lib_fs_t g_preset_fs;
 extern void sample_restore_service(void);
 /* TAPE RACK board backend (app_samples.c): install once at boot, then
  * the main loop services the sequential load queue. */
@@ -577,6 +579,7 @@ extern int proj_trkfx_set_cb(void *user, const void *buf, size_t len);
 extern size_t proj_ui_get_cb(void *user, void *buf, size_t cap);
 extern int proj_ui_set_cb(void *user, const void *buf, size_t len);
 extern const ui_fxpage_sinks_t s_u11_fx_sinks;
+extern const ui_sound_channel_sinks_t s_u8_channel_sinks;
 extern void u8_sound_param_sink(void *user, int track, int id, float value);
 extern void u8_sound_voice_sink(void *user, int track, int mode);
 extern void u8_sound_engine_sink(void *user, int track, int type);

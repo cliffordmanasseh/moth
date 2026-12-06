@@ -31,6 +31,7 @@
 #include "engine/engine_ui.h"
 #include "ui/bt/bt_common.h"
 #include "model/sample_lib.h"
+#include "model/preset_lib.h"
 #include "ui_sample_rack.h"
 #include "ui_textentry.h"
 
@@ -51,6 +52,7 @@ typedef struct {
     int slot[PROJ_TRACKS];
     uint8_t held_note[8][16];
     int save_held;
+    int save_used_pad;
     int store_slot;
     int name_track;
     int name_slot;
@@ -61,6 +63,12 @@ typedef struct {
     void *sink_user;
     ui_sound_voice_fn voice_sink;
     void *voice_user;
+    ui_sound_channel_sinks_t ch_sinks;
+    uint8_t preset_chosen[PROJ_TRACKS];
+    int16_t preset_sel_idx[PROJ_TRACKS];
+    int16_t preset_active_idx[PROJ_TRACKS];
+    int8_t lib_save_bank;
+    int16_t lib_save_slot;
     int choice_open;
     int choice_item;
     int choice_pending;
@@ -91,7 +99,7 @@ typedef struct {
 
 enum {
     SEC_SOURCE, SEC_FILTER, SEC_AMP, SEC_FX, SEC_CORE, SEC_ENV, SEC_DYN,
-    SEC_RACK, SEC_PLAY, SEC_LOOP, SEC_SHAPE, SEC_COUNT
+    SEC_RACK, SEC_PLAY, SEC_LOOP, SEC_SHAPE, SEC_PRESETS, SEC_COUNT
 };
 
 #define PIN_CUTOFF   10
@@ -185,5 +193,7 @@ void ui_sound_upper_name(const char *src, char *dst, size_t cap);
 int ui_sound_enum_legend(const char *unit, int index, char *buf, size_t cap);
 int ui_sound_drum_model(const ui_ctx_t *c);
 void ui_sound_board_slots(const ui_ctx_t *c, ui_knob_slot_t out[15]);
+int ui_sound_preset_carousel_count(int bank);
+int ui_sound_preset_carousel_slot(int bank, int idx);
 
 #endif

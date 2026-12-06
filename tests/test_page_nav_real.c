@@ -236,12 +236,13 @@ int main(void)
 
     s_c.page = 0;
     s_c.hl = 5;
+    ui_sound_set_preset_chosen(0, 1);
     ui_sound_enter(&s_c);
-    CHECK(s_c.page == 1,
-          "SOUND opens on the first parameter page once an engine is selected");
+    CHECK(s_c.page == 2,
+          "SOUND opens on CORE once a preset is chosen");
     CHECK(frame_page_step(FRAME_SCREEN_SOUND, &s_c, 1) == 1 &&
-          s_c.page == 2,
-          "SOUND NEXT goes from page 1 to page 2");
+          s_c.page == 3,
+          "SOUND NEXT goes from CORE (page 2) to ENV (page 3)");
     s_c.page = 0;
     s_c.hl = 0;
     walk(FRAME_SCREEN_SOUND, ui_sound_page_count(&s_c), "SOUND", ab_sound);
@@ -271,7 +272,7 @@ int main(void)
         }
         CHECK(!before, "push on START does not open CHOOSE");
 
-        s_c.page = 1;
+        s_c.page = 2;
         for (int k = 0; k < 15; k++) {
             s_c.hl = (int8_t)k;
             ui_sound_button(&s_c, UI_BTN_ENC, true);
@@ -280,7 +281,7 @@ int main(void)
                 break;
             }
         }
-        CHECK(choice_cell >= 0, "D3: page 1 has a discrete choice cell");
+        CHECK(choice_cell >= 0, "D3: CORE page has a discrete choice cell");
         ui_dl_init(&dl);
         s_c.dl = &dl;
         s_c.theme = ui_theme_bigtype();
@@ -294,8 +295,8 @@ int main(void)
         }
         CHECK(before, "D3: push on discrete cell opens the choice list");
         CHECK(frame_page_step(FRAME_SCREEN_SOUND, &s_c, 1) == 1 &&
-              s_c.page == 2,
-              "D3: NEXT leaves page 1 with the list open");
+              s_c.page == 3,
+              "D3: NEXT leaves CORE page with the list open");
         ui_dl_init(&dl);
         s_c.dl = &dl;
         s_c.theme = ui_theme_bigtype();

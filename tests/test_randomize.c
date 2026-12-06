@@ -491,8 +491,9 @@ static void fm_track(void)
     tr->engine = (uint8_t)engine_type_find("fm");
     tr->type = tr->engine;
     tr->param_count = 0;
+    ui_sound_set_preset_chosen(0, 1);
     ui_sound_enter(&s_c);
-    s_c.page = 1;                 /* the FM core board */
+    s_c.page = 2;                 /* the FM core board */
 }
 
 static float fm_param(int id)
@@ -587,7 +588,7 @@ static void test_sound(void)
     /* The ENV page's RAND action is the engine's own randomizer. */
     reset_all();
     fm_track();
-    s_c.page = 2;                /* FM ENVELOPES */
+    s_c.page = 3;                /* FM ENVELOPES */
     {
         int before = ui_sound_env_rand_count(0);
 
@@ -614,8 +615,9 @@ static void test_sound(void)
         tr->engine = (uint8_t)engine_type_find("drums2");
         tr->type = tr->engine;
         tr->param_count = 0;
+        ui_sound_set_preset_chosen(0, 1);
         ui_sound_enter(&s_c);
-        s_c.page = 1;            /* drum CORE */
+        s_c.page = 2;            /* drum CORE */
         model = tr->param[DRUM_PARAM_MODEL];
         (void)ui_randomize_apply(&s_c, UI_RAND_PAGE_SOUND, 0, 0, -1, 9005u,
                                  &(ui_rand_ops_t){ sound_map, sound_turn,
@@ -625,9 +627,9 @@ static void test_sound(void)
                                  &undo);
         CHECK(tr->param[DRUM_PARAM_MODEL] == model,
               "drum CORE randomize never changes the MODEL");
-        s_c.page = 2;            /* drum DYNAMICS, with RAND */
+        s_c.page = 3;            /* drum DYNAMICS, with RAND */
         ui_sound_enter(&s_c);
-        s_c.page = 2;
+        s_c.page = 3;
         model = tr->param[DRUM_PARAM_MODEL];
         {
             float before_all[DRUM_PARAM_COUNT];

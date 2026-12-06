@@ -352,11 +352,11 @@ u8-shots: $(B)/test_ui_sound $(B)/test_ui_fxpage
  for p in sorted(glob.glob('$(B)/reports/u8_shots/*.ppm'))]"
 	@rm -f $(B)/reports/u8_shots/*.ppm
 
-$(B)/test_autom_dests: tests/test_autom_dests.c seq/out.c apps/composer/control/autom_apply.h apps/composer/patch/randomize_engine.c apps/composer/pages/ui_fxpage.c rt/telemetry.c apps/composer/control/mapping.c apps/composer/control/presets.c apps/composer/frame/ui_mode.c apps/composer/frame/ui_cmd.c apps/composer/frame/ui_knobs.c apps/composer/control/step_lane.c $(GEN_BOARD_SRC) $(UI_SOUND_SRC) apps/composer/pages/ui_sample_rack.c apps/composer/patch/smp_random.c apps/composer/patch/fm_xy.c apps/composer/patch/fm_random.c apps/composer/patch/wt_random.c apps/composer/frame/ui_textentry.c ui/bt/bt_common.c model/sample_lib.c model/rack.c model/play.c model/session.c model/boundary.c model/session_file.c model/session_live.c ui/theme.c ui/gfx.c ui/ui_fmt.c ui/fonts_data.c engine/param_pages.c model/model.c model/project.c model/gen_unified.c model/autom.c model/param.c rt/cmd.c $(SEQ_LIB) $(ENGINE_SRC) $(HDRS)
+$(B)/test_autom_dests: tests/test_autom_dests.c seq/out.c apps/composer/control/autom_apply.h apps/composer/patch/randomize_engine.c apps/composer/pages/ui_fxpage.c rt/telemetry.c apps/composer/control/mapping.c apps/composer/control/presets.c apps/composer/frame/ui_mode.c apps/composer/frame/ui_cmd.c apps/composer/frame/ui_knobs.c apps/composer/control/step_lane.c $(GEN_BOARD_SRC) $(UI_SOUND_SRC) apps/composer/pages/ui_sample_rack.c apps/composer/patch/smp_random.c apps/composer/patch/fm_xy.c apps/composer/patch/fm_random.c apps/composer/patch/wt_random.c apps/composer/frame/ui_textentry.c ui/bt/bt_common.c model/sample_lib.c model/preset_lib.c model/rack.c model/play.c model/session.c model/boundary.c model/session_file.c model/session_live.c ui/theme.c ui/gfx.c ui/ui_fmt.c ui/fonts_data.c engine/param_pages.c model/model.c model/project.c model/gen_unified.c model/autom.c model/param.c rt/cmd.c $(SEQ_LIB) $(ENGINE_SRC) $(HDRS)
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) -I. -Iui $(COMPOSER_INC) -Isdk/libplay/include $(filter %.c,$^) -lm -o $@
 
-$(B)/test_composer: tests/test_composer.c apps/composer/patch/randomize_engine.c apps/composer/pages/ui_fxpage.c rt/telemetry.c apps/composer/control/mapping.c apps/composer/control/presets.c apps/composer/frame/ui_mode.c apps/composer/frame/ui_cmd.c apps/composer/frame/ui_knobs.c apps/composer/control/step_lane.c $(GEN_BOARD_SRC) $(UI_SOUND_SRC) apps/composer/pages/ui_sample_rack.c apps/composer/patch/smp_random.c apps/composer/patch/fm_xy.c apps/composer/patch/fm_random.c apps/composer/patch/wt_random.c apps/composer/frame/ui_textentry.c ui/bt/bt_common.c model/sample_lib.c model/rack.c model/play.c model/session.c model/boundary.c model/session_file.c model/session_live.c ui/theme.c ui/gfx.c ui/ui_fmt.c ui/fonts_data.c engine/param_pages.c model/model.c model/project.c model/gen_unified.c model/autom.c model/param.c rt/cmd.c $(SEQ_LIB) $(ENGINE_SRC) $(HDRS)
+$(B)/test_composer: tests/test_composer.c apps/composer/patch/randomize_engine.c apps/composer/pages/ui_fxpage.c rt/telemetry.c apps/composer/control/mapping.c apps/composer/control/presets.c apps/composer/frame/ui_mode.c apps/composer/frame/ui_cmd.c apps/composer/frame/ui_knobs.c apps/composer/control/step_lane.c $(GEN_BOARD_SRC) $(UI_SOUND_SRC) apps/composer/pages/ui_sample_rack.c apps/composer/patch/smp_random.c apps/composer/patch/fm_xy.c apps/composer/patch/fm_random.c apps/composer/patch/wt_random.c apps/composer/frame/ui_textentry.c ui/bt/bt_common.c model/sample_lib.c model/preset_lib.c model/rack.c model/play.c model/session.c model/boundary.c model/session_file.c model/session_live.c ui/theme.c ui/gfx.c ui/ui_fmt.c ui/fonts_data.c engine/param_pages.c model/model.c model/project.c model/gen_unified.c model/autom.c model/param.c rt/cmd.c $(SEQ_LIB) $(ENGINE_SRC) $(HDRS)
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) -I. -Iui $(COMPOSER_INC) -Isdk/libplay/include $(filter %.c,$^) -lm -o $@
 
@@ -438,6 +438,10 @@ $(B)/test_project: tests/model/test_project.c $(MODEL_SRC) $(SEQ_LIB) seq/out.c 
 	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -lm -o $@
 
 $(B)/test_model: tests/model/test_model.c $(MODEL_SRC) $(SEQ_LIB) seq/out.c $(ENGINE_SRC) $(HDRS)
+	@mkdir -p $(B)
+	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -lm -o $@
+
+$(B)/test_preset_lib: tests/test_preset_lib.c model/preset_lib.c $(SEQ_LIB) $(ENGINE_SRC) $(HDRS)
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -lm -o $@
 
@@ -584,7 +588,7 @@ $(B)/test_dsp_lut: tests/test_dsp_lut.c engine/dsp_lut.c engine/dsp_lut.h engine
 dead-ui:
 	bash tests/check_dead_ui.sh
 
-test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/test_mod_audio $(B)/test_mod $(B)/test_buttons $(B)/test_randomize  $(B)/test_b7 $(B)/test_autom_dests $(B)/test_boot_splash $(B)/test_combined_stress $(B)/test_composer $(B)/test_cue $(B)/test_cpu_guard $(B)/test_dsp_lut $(B)/test_encoder_path $(B)/test_engine $(B)/test_sound_ref $(B)/test_env_curve $(B)/test_filter $(B)/test_font_cover $(B)/test_font_packed $(B)/test_fx_liquid $(B)/test_fx_shatter $(B)/test_invariants $(B)/test_knob_dispatch $(B)/test_knob_maps $(B)/test_load_order $(B)/test_soak_stage $(B)/test_main_sched $(B)/test_metro_sched $(B)/test_metronome $(B)/test_midi_io $(B)/test_model $(B)/test_page_nav $(B)/test_page_nav_real $(B)/test_project $(B)/test_rt $(B)/test_block_prep $(B)/test_session $(B)/test_fx_tail $(B)/test_sample_edit $(B)/test_sample_lib $(B)/test_seq $(B)/test_session_audio $(B)/test_stepseq $(B)/test_boot_order $(B)/test_sd_retry $(B)/test_ui_ab $(B)/test_ui_popup $(B)/test_ui_autom $(B)/test_ui_fmt $(B)/test_ui_fxpage $(B)/test_fx_sink $(B)/test_ui_mode $(B)/test_ui_project $(B)/test_ui_session $(B)/test_ui_rec $(B)/test_settings_pages $(B)/test_fw_update $(B)/test_ui_sound $(B)/test_ui_step $(B)/test_ui_textentry $(B)/test_ux_cols $(B)/test_voice_lfo $(B)/test_watchdog layering $(B)/test_sample_pages $(B)/test_ui_step_lane $(B)/test_gen_ui $(B)/test_gen_unified $(B)/test_lane_audio $(B)/test_fx_inserts $(B)/test_rack $(B)/test_reverb_play
+test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/test_mod_audio $(B)/test_mod $(B)/test_buttons $(B)/test_randomize  $(B)/test_b7 $(B)/test_autom_dests $(B)/test_boot_splash $(B)/test_combined_stress $(B)/test_composer $(B)/test_cue $(B)/test_cpu_guard $(B)/test_dsp_lut $(B)/test_encoder_path $(B)/test_engine $(B)/test_sound_ref $(B)/test_env_curve $(B)/test_filter $(B)/test_font_cover $(B)/test_font_packed $(B)/test_fx_liquid $(B)/test_fx_shatter $(B)/test_invariants $(B)/test_knob_dispatch $(B)/test_knob_maps $(B)/test_load_order $(B)/test_soak_stage $(B)/test_main_sched $(B)/test_metro_sched $(B)/test_metronome $(B)/test_midi_io $(B)/test_model $(B)/test_preset_lib $(B)/test_page_nav $(B)/test_page_nav_real $(B)/test_project $(B)/test_rt $(B)/test_block_prep $(B)/test_session $(B)/test_fx_tail $(B)/test_sample_edit $(B)/test_sample_lib $(B)/test_seq $(B)/test_session_audio $(B)/test_stepseq $(B)/test_boot_order $(B)/test_sd_retry $(B)/test_ui_ab $(B)/test_ui_popup $(B)/test_ui_autom $(B)/test_ui_fmt $(B)/test_ui_fxpage $(B)/test_fx_sink $(B)/test_ui_mode $(B)/test_ui_project $(B)/test_ui_session $(B)/test_ui_rec $(B)/test_settings_pages $(B)/test_fw_update $(B)/test_ui_sound $(B)/test_ui_step $(B)/test_ui_textentry $(B)/test_ux_cols $(B)/test_voice_lfo $(B)/test_watchdog layering $(B)/test_sample_pages $(B)/test_ui_step_lane $(B)/test_gen_ui $(B)/test_gen_unified $(B)/test_lane_audio $(B)/test_fx_inserts $(B)/test_rack $(B)/test_reverb_play
 	./$(B)/test_reverb_play
 	./$(B)/test_font_cover
 	./$(B)/test_font_packed
@@ -622,6 +626,7 @@ test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/t
 	./$(B)/test_session_audio
 	./$(B)/test_fx_tail
 	./$(B)/test_model
+	./$(B)/test_preset_lib
 	./$(B)/test_rack
 	./$(B)/test_rt
 	./$(B)/test_block_prep

@@ -52,6 +52,43 @@ void ui_sound_set_voice_sink(ui_sound_voice_fn fn, void *user)
     ui_sound_s.voice_user = user;
 }
 
+void ui_sound_set_channel_sinks(const ui_sound_channel_sinks_t *sinks)
+{
+    if (sinks) ui_sound_s.ch_sinks = *sinks;
+    else memset(&ui_sound_s.ch_sinks, 0, sizeof ui_sound_s.ch_sinks);
+}
+
+int ui_sound_preset_chosen(int track)
+{
+    if (track < 0 || track >= PROJ_TRACKS) return 1;
+    return ui_sound_s.preset_chosen[track] != 0;
+}
+
+void ui_sound_set_preset_chosen(int track, int chosen)
+{
+    if (track < 0 || track >= PROJ_TRACKS) return;
+    if (!ui_sound_s.ready) ui_sound_reset();
+    ui_sound_s.preset_chosen[track] = chosen ? 1u : 0u;
+    if (ui_sound_s.ch_sinks.gate)
+        ui_sound_s.ch_sinks.gate(ui_sound_s.ch_sinks.user, track, chosen ? 1 : 0);
+}
+
+int ui_sound_is_preset_page(const ui_ctx_t *c)
+{
+    return c && c->page == 1 &&
+           preset_lib_bank_for_engine(ui_sound_engine_type_of(c)) >= 0;
+}
+
+static int track_is_gated(const ui_ctx_t *c)
+{
+    int type;
+
+    if (!c || c->track < 0 || c->track >= PROJ_TRACKS) return 0;
+    type = ui_sound_engine_type_of(c);
+    if (preset_lib_bank_for_engine(type) < 0) return 0;
+    return ui_sound_s.preset_chosen[c->track] == 0;
+}
+
 void ui_sound_reset(void)
 {
     /* The frame installs its sinks at boot, while ui_sound_s.ready is still 0, so the
@@ -63,6 +100,7 @@ void ui_sound_reset(void)
     void *user = ui_sound_s.sink_user;
     ui_sound_voice_fn vs = ui_sound_s.voice_sink;
     void *vs_user = ui_sound_s.voice_user;
+    ui_sound_channel_sinks_t cs = ui_sound_s.ch_sinks;
 
     memset(&ui_sound_bank, 0, sizeof ui_sound_bank);
     memset(&ui_sound_s, 0, sizeof ui_sound_s);
@@ -72,10 +110,16 @@ void ui_sound_reset(void)
     ui_sound_s.sink_user = user;
     ui_sound_s.voice_sink = vs;
     ui_sound_s.voice_user = vs_user;
-    for (int t = 0; t < PROJ_TRACKS; t++) ui_sound_s.slot[t] = -1;
+    ui_sound_s.ch_sinks = cs;
+    for (int t = 0; t < PROJ_TRACKS; t++) {
+        ui_sound_s.slot[t] = -1;
+        ui_sound_s.preset_active_idx[t] = -1;
+    }
     ui_sound_s.store_slot = -1;
     ui_sound_s.name_track = -1;
     ui_sound_s.name_slot = -1;
+    ui_sound_s.lib_save_bank = -1;
+    ui_sound_s.lib_save_slot = -1;
     ui_sound_s.ready = 1;
     /* FM envelope extension: a fresh UI session starts from the neutral
      * defaults, and the randomizer seeds are a fixed per-boot constant
@@ -134,7 +178,7 @@ const engine_vtable_t *ui_sound_engine_of(const ui_ctx_t *c)
 
 static const char *const s_sec_name[SEC_COUNT] = {
     "SOURCE", "FILTER", "AMP", "FX", "CORE", "ENV", "DYNAMICS",
-    "RACK", "PLAY & CHOP", "LOOP & GRAIN", "SHAPE & ENV"
+    "RACK", "PLAY & CHOP", "LOOP & GRAIN", "SHAPE & ENV", "PRESETS"
 };
 
 /* One row per engine id, in table order.  The wavetable, the FM, the drum and
@@ -283,12 +327,12 @@ int ui_sound_drum_engine(int type)
  * K5 (TEMPO); the header counter reads x/3 (START, CORE, DYNAMICS). */
 static int drum_core_bank(const ui_ctx_t *c, int bank)
 {
-    return bank == 0 && c && ui_sound_drum_engine(ui_sound_engine_type_of(c));
+    return bank == 1 && c && ui_sound_drum_engine(ui_sound_engine_type_of(c));
 }
 
 static int drum_dyn_bank(const ui_ctx_t *c, int bank)
 {
-    return bank == 1 && c && ui_sound_drum_engine(ui_sound_engine_type_of(c));
+    return bank == 2 && c && ui_sound_drum_engine(ui_sound_engine_type_of(c));
 }
 
 /* The two drum boards straight from the engine's shared page tables
@@ -313,13 +357,13 @@ static void board_put_page(int bank, const int8_t page[DRUM_PAGE_KNOBS],
 static void board_build_drum_core(int type, int n, uint32_t seen[8])
 {
     bank_open(&ui_sound_bd, SEC_CORE);
-    board_put_page(0, drum_page_core, type, n, seen);
+    board_put_page(1, drum_page_core, type, n, seen);
 }
 
 static void board_build_drum_dyn(int type, int n, uint32_t seen[8])
 {
     bank_open(&ui_sound_bd, SEC_DYN);
-    board_put_page(1, drum_page_dynamics, type, n, seen);
+    board_put_page(2, drum_page_dynamics, type, n, seen);
 }
 
 /* The sample engine's SOUND window is the TAPE RACK redesign: START,
@@ -334,17 +378,17 @@ int ui_sound_smp_id(void)
     return id;
 }
 
-/* Bank 0 of the FM engine is the FM core page; bank 0 of the wavetable
- * engine is the WT core page.  Both are full 15-knob boards that free the
- * frame's K0/K5 for the engine (see board_build_*_core below). */
+/* Bank 1 of the FM engine is the FM core page; bank 1 of the wavetable
+ * engine is the WT core page (bank 0 is PRESETS).  Both are full 15-knob
+ * boards that free the frame's K0/K5 for the engine. */
 static int fm_core_bank(const ui_ctx_t *c, int bank)
 {
-    return bank == 0 && c && ui_sound_engine_type_of(c) == ui_sound_fm_id();
+    return bank == 1 && c && ui_sound_engine_type_of(c) == ui_sound_fm_id();
 }
 
 static int wt_core_bank(const ui_ctx_t *c, int bank)
 {
-    return bank == 0 && c && ui_sound_engine_type_of(c) == ui_sound_wt_id();
+    return bank == 1 && c && ui_sound_engine_type_of(c) == ui_sound_wt_id();
 }
 
 /* The sample engine's SOUND window has four pages (design doc sections 1-3):
@@ -409,18 +453,17 @@ static void board_build_fm_core(int type, int n, uint32_t seen[8])
         int id;
 
         if (k == 9) {                       /* K9: the X/Y macro */
-            ui_sound_bd.cell[0][k] = SND_XY;
+            ui_sound_bd.cell[1][k] = SND_XY;
             continue;
         }
         id = engine_ui_param_id(type, cell_name[k]);
         if (id < 0 || id >= n || id >= ENGINE_MAX_PARAMS) continue;
-        ui_sound_bd.cell[0][k] = (int8_t)id;
+        ui_sound_bd.cell[1][k] = (int8_t)id;
         seen[id >> 5] |= 1u << (id & 31);
     }
 }
 
-/* Bank 1 of the FM engine is the FM ENVELOPE page (its knob map,
- * the page right after the FM core page):
+/* Bank 2 of the FM engine is the FM ENVELOPE page (page 4 of SOUND):
  *
  *   row 1: K0 ATK  K1 DEC  K2 SUS  K3 REL  K4 TARGET
  *   row 2: K5 PRE-DLY K6 ATK SNAP K7 REL SNAP K8 STRETCH K9 INVERT
@@ -436,7 +479,7 @@ static void board_build_fm_core(int type, int n, uint32_t seen[8])
  * writes one complete new patch through the normal parameter path. */
 int ui_sound_fm_env_bank(const ui_ctx_t *c, int bank)
 {
-    return bank == 1 && c && ui_sound_engine_type_of(c) == ui_sound_fm_id();
+    return bank == 2 && c && ui_sound_engine_type_of(c) == ui_sound_fm_id();
 }
 
 static void board_build_fm_env(int type, int n, uint32_t seen[8])
@@ -455,7 +498,7 @@ static void board_build_fm_env(int type, int n, uint32_t seen[8])
     int k, op, j;
 
     bank_open(&ui_sound_bd, SEC_ENV);
-    for (k = 0; k < 15; k++) ui_sound_bd.cell[1][k] = cell[k];
+    for (k = 0; k < 15; k++) ui_sound_bd.cell[2][k] = cell[k];
     /* The operator AMP ADSRs are this page's row 1 for the OPn AMP
      * targets: claim them so the later AMP banks do not repeat them. */
     for (op = 0; op < 4; op++) {
@@ -497,13 +540,12 @@ static void board_build_wt_core(int type, int n, uint32_t seen[8])
         int id = engine_ui_param_id(type, cell_name[k]);
 
         if (id < 0 || id >= n || id >= ENGINE_MAX_PARAMS) continue;
-        ui_sound_bd.cell[0][k] = (int8_t)id;
+        ui_sound_bd.cell[1][k] = (int8_t)id;
         seen[id >> 5] |= 1u << (id & 31);
     }
 }
 
-/* Bank 1 of the wavetable engine is the ENVELOPES page -- the knob
- * map for page 3, the page right after the WT core page:
+/* Bank 2 of the wavetable engine is the ENVELOPES page (page 4 of SOUND):
  *
  *   row 1: K0 ATK  K1 DEC  K2 SUS  K3 REL  K4 TARGET
  *   row 2: K5 PRE-DLY K6 ATK SNAP K7 REL SNAP K8 STRETCH K9 INVERT
@@ -519,7 +561,7 @@ static void board_build_wt_core(int type, int n, uint32_t seen[8])
  * (wt_random.h). */
 int ui_sound_wt_env_bank(const ui_ctx_t *c, int bank)
 {
-    return bank == 1 && c && ui_sound_engine_type_of(c) == ui_sound_wt_id();
+    return bank == 2 && c && ui_sound_engine_type_of(c) == ui_sound_wt_id();
 }
 
 static void board_build_wt_env(int type, int n, uint32_t seen[8])
@@ -535,7 +577,7 @@ static void board_build_wt_env(int type, int n, uint32_t seen[8])
     (void)n;
     (void)seen;
     bank_open(&ui_sound_bd, SEC_ENV);
-    for (k = 0; k < 15; k++) ui_sound_bd.cell[1][k] = cell[k];
+    for (k = 0; k < 15; k++) ui_sound_bd.cell[2][k] = cell[k];
     /* GLOBAL AMP's ADSR is the engine's own amp_* parameters, the one amp
      * envelope the engine has. */
 }
@@ -750,25 +792,23 @@ void ui_sound_board_build(const ui_ctx_t *c)
         ui_sound_bd.cell[0][2] = SND_VOICES;
         return;
     }
-    /* The wavetable and the FM engine have exactly three pages: the START
-     * page (the engine selector, page 0), the CORE page and the ENVELOPE
-     * page.  No generic SOURCE/FILTER/AMP/FX bank, no leftover parameters:
-     * everything these two engines expose is on the CORE and ENV boards. */
+    /* The wavetable, FM, and drum engines have four pages: START (engine
+     * selector, page 0), PRESETS (bank 0, carousel), CORE (bank 1) and
+     * ENV/DYNAMICS (bank 2). */
     if (type == ui_sound_fm_id()) {
+        bank_open(&ui_sound_bd, SEC_PRESETS);
         board_build_fm_core(type, n, seen);
         board_build_fm_env(type, n, seen);
         return;
     }
     if (type == ui_sound_wt_id()) {
+        bank_open(&ui_sound_bd, SEC_PRESETS);
         board_build_wt_core(type, n, seen);
         board_build_wt_env(type, n, seen);
         return;
     }
-    /* The drum engine has exactly three pages too: START (the engine
-     * selector), CORE and DYNAMICS.  No generic SOURCE/FILTER/AMP/FX bank
-     * and no kit/inst/extra pages: the two full 15-knob boards show every
-     * parameter the engine owns. */
     if (ui_sound_drum_engine(type)) {
+        bank_open(&ui_sound_bd, SEC_PRESETS);
         board_build_drum_core(type, n, seen);
         board_build_drum_dyn(type, n, seen);
         return;
@@ -1023,6 +1063,12 @@ static void set_engine(ui_ctx_t *c, int type)
         fm_env_reset(c->track);
         if (sid >= 0 && sid < PROJ_PARAMS)
             ui_sound_param_changed(c, sid, (float)c->track);
+    } else if (type == ui_sound_wt_id()) {
+        int sid = engine_ui_param_id(type, "env_slot");
+
+        wt_env_reset(c->track);
+        if (sid >= 0 && sid < PROJ_PARAMS)
+            ui_sound_param_changed(c, sid, (float)c->track);
     }
     if (ui_sound_s.engine_sink) ui_sound_s.engine_sink(ui_sound_s.sink_user, c->track, type);
     for (int i = 0; i < (int)vt->param_count; i++) {
@@ -1036,6 +1082,10 @@ static void set_engine(ui_ctx_t *c, int type)
     }
     ui_sound_s.slot[c->track] = -1;
     ui_sound_s.xy_active[c->track] = 0;     /* new engine: the macro is off */
+    ui_sound_s.preset_active_idx[c->track] = -1;
+    ui_sound_s.preset_sel_idx[c->track] = 0;
+    ui_sound_set_preset_chosen(c->track,
+                               preset_lib_bank_for_engine(type) < 0 ? 1 : 0);
 }
 
 
@@ -1191,6 +1241,254 @@ static void load_slot(ui_ctx_t *c, int slot)
     capture_sound(c, &ui_sound_s.undo_sound);
     ui_sound_s.undo_valid = 1;
     apply_sound(c, &ui_sound_bank[c->track][slot], slot);
+    ui_sound_set_preset_chosen(c->track, 1);
+}
+
+/* ----------------------------------------------------- preset carousel --- */
+
+int ui_sound_preset_carousel_count(int bank)
+{
+    int count = 1; /* 0 = INIT */
+    int i;
+
+    if (bank < 0 || bank >= PRESET_LIB_ENGINES) return 1;
+    for (i = 0; i < PRESET_LIB_FACTORY; i++) {
+        if (preset_lib_slot_used(bank, i)) count++;
+    }
+    return count + PRESET_LIB_USER;
+}
+
+int ui_sound_preset_carousel_slot(int bank, int idx)
+{
+    int pos = 1;
+    int i;
+
+    if (idx <= 0 || bank < 0 || bank >= PRESET_LIB_ENGINES) return -1;
+    for (i = 0; i < PRESET_LIB_FACTORY; i++) {
+        if (!preset_lib_slot_used(bank, i)) continue;
+        if (pos == idx) return i;
+        pos++;
+    }
+    idx -= pos;
+    if (idx >= 0 && idx < PRESET_LIB_USER)
+        return PRESET_LIB_FACTORY + idx;
+    return -1;
+}
+
+UI_SIZE static void capture_preset_record(const ui_ctx_t *c, preset_record_t *out)
+{
+    proj_track_t *tr = ui_sound_track_of(c);
+    const engine_vtable_t *vt = ui_sound_engine_of(c);
+    int i;
+
+    if (!out || !tr || !vt) return;
+    memset(out, 0, sizeof *out);
+    out->used = 1;
+    out->engine = tr->engine;
+    out->param_count = vt->param_count;
+    if (ui_sound_drum_engine((int)tr->engine))
+        out->subtype = (uint8_t)ui_sound_drum_model(c);
+    for (i = 0; i < (int)vt->param_count; i++) {
+        const engine_param_info_t *pi = &vt->param_info[i];
+
+        if (pi->id < ENGINE_MAX_PARAMS && !param_is_internal(vt, pi->id))
+            out->param[pi->id] = tr->param[pi->id];
+    }
+    capture_env_ext(c, out->env_ext);
+    if (ui_sound_s.ch_sinks.filter_get)
+        ui_sound_s.ch_sinks.filter_get(ui_sound_s.ch_sinks.user, c->track,
+                                       out->filter);
+    else
+        dsp_filter_defaults(out->filter);
+    if (ui_sound_s.ch_sinks.mod_get)
+        ui_sound_s.ch_sinks.mod_get(ui_sound_s.ch_sinks.user, c->track,
+                                    &out->mod);
+    else
+        mod_track_preset_defaults(&out->mod);
+    if (ui_sound_s.ch_sinks.ins_get)
+        ui_sound_s.ch_sinks.ins_get(ui_sound_s.ch_sinks.user, c->track,
+                                    &out->ins_type, &out->ins_bypass,
+                                    out->ins_p);
+    else
+        out->ins_type = FX_INS_OFF;
+}
+
+UI_SIZE static void apply_preset_record(ui_ctx_t *c, const preset_record_t *in,
+                                        int carousel_idx)
+{
+    proj_track_t *tr;
+    const engine_vtable_t *vt;
+    int id;
+
+    if (!c || !in || !in->used) return;
+    tr = ui_sound_track_of(c);
+    if (!tr) return;
+    composer_undo_push_track(c->track, 0u, "PRESET");
+    if (in->engine != tr->engine) set_engine(c, in->engine);
+    vt = ui_sound_engine_of(c);
+    for (id = 0; id < (int)in->param_count && id < ENGINE_MAX_PARAMS; id++) {
+        param_desc_t d;
+
+        if (param_is_internal(vt, id)) continue;
+        if (ui_sound_desc_for(c, id, &d) != 0) continue;
+        ui_sound_param_changed(c, id, ui_sound_quantise(c, id, &d,
+                                                        in->param[id]));
+    }
+    apply_env_ext(c, in->env_ext);
+    if (ui_sound_s.ch_sinks.filter_set)
+        ui_sound_s.ch_sinks.filter_set(ui_sound_s.ch_sinks.user, c->track,
+                                       in->filter);
+    if (ui_sound_s.ch_sinks.mod_set)
+        ui_sound_s.ch_sinks.mod_set(ui_sound_s.ch_sinks.user, c->track,
+                                    &in->mod);
+    if (ui_sound_s.ch_sinks.ins_set) {
+        int rc = ui_sound_s.ch_sinks.ins_set(ui_sound_s.ch_sinks.user, c->track,
+                                             in->ins_type, in->ins_bypass,
+                                             in->ins_p);
+        if (rc < 0)
+            ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "FX POOL FULL");
+    }
+    ui_sound_s.slot[c->track] = -1;
+    ui_sound_s.xy_active[c->track] = 0;
+    ui_sound_s.preset_active_idx[c->track] = (int16_t)carousel_idx;
+    ui_sound_set_preset_chosen(c->track, 1);
+}
+
+UI_SIZE static void lib_preset_name_done(void *user, bool accepted,
+                                         const char *text)
+{
+    const preset_record_t *cur;
+    preset_record_t rec;
+    int bank = ui_sound_s.lib_save_bank;
+    int slot = ui_sound_s.lib_save_slot;
+
+    (void)user;
+    if (!accepted || !text || !text[0]) return;
+    cur = preset_lib_get(bank, slot);
+    if (!cur || !cur->used) return;
+    rec = *cur;
+    ui_snprintf(rec.name, sizeof rec.name, "%s", text);
+    if (preset_lib_store_user(bank, slot, &rec) == 0)
+        (void)preset_lib_save_bank(bank);
+}
+
+UI_SIZE static void preset_page_step(ui_ctx_t *c, int delta)
+{
+    int type = ui_sound_engine_type_of(c);
+    int bank = preset_lib_bank_for_engine(type);
+    int n = ui_sound_preset_carousel_count(bank);
+    int cur;
+
+    if (n < 1) n = 1;
+    cur = ui_sound_s.preset_sel_idx[c->track];
+    cur = (cur + delta) % n;
+    if (cur < 0) cur += n;
+    ui_sound_s.preset_sel_idx[c->track] = (int16_t)cur;
+}
+
+UI_SIZE static void preset_page_click(ui_ctx_t *c)
+{
+    int type = ui_sound_engine_type_of(c);
+    int bank = preset_lib_bank_for_engine(type);
+    int n = ui_sound_preset_carousel_count(bank);
+    int idx = ui_sound_clamp_int(ui_sound_s.preset_sel_idx[c->track], 0,
+                                 n > 0 ? n - 1 : 0);
+    int slot = ui_sound_preset_carousel_slot(bank, idx);
+    preset_record_t init_rec;
+    const preset_record_t *rec;
+
+    if (slot < 0) {
+        preset_lib_make_init(type, &init_rec);
+        rec = &init_rec;
+    } else {
+        rec = preset_lib_get(bank, slot);
+        if (!rec || !rec->used) {
+            ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "EMPTY SLOT");
+            return;
+        }
+    }
+    apply_preset_record(c, rec, idx);
+    if (ui_sound_s.msg[0] == 0)
+        ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "LOADED %s",
+                    rec->name);
+    if (ui_sound_page_count(c) > 2) {
+        c->page = 2;
+        c->hl = ui_sound_first_cell(c, 1);
+    }
+}
+
+UI_SIZE static void preset_page_store(ui_ctx_t *c)
+{
+    int type = ui_sound_engine_type_of(c);
+    int bank = preset_lib_bank_for_engine(type);
+    int idx = ui_sound_s.preset_sel_idx[c->track];
+    int slot = ui_sound_preset_carousel_slot(bank, idx);
+    preset_record_t rec;
+    const preset_record_t *old;
+    char def_name[PRESET_LIB_NAME_MAX];
+
+    if (bank < 0) return;
+    if (track_is_gated(c)) {
+        ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg,
+                    "CHOOSE PRESET FIRST");
+        return;
+    }
+    if (slot < PRESET_LIB_FACTORY) {
+        slot = preset_lib_first_free_user(bank);
+        if (slot < 0) {
+            ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg,
+                        "USER BANK FULL");
+            return;
+        }
+    }
+    capture_preset_record(c, &rec);
+    old = preset_lib_get(bank, slot);
+    if (old && old->used && old->name[0])
+        ui_snprintf(def_name, sizeof def_name, "%s", old->name);
+    else
+        ui_snprintf(def_name, sizeof def_name, "USER %02d",
+                    slot - PRESET_LIB_FACTORY + 1);
+    ui_snprintf(rec.name, sizeof rec.name, "%s", def_name);
+    if (preset_lib_store_user(bank, slot, &rec) == 0) {
+        int n = ui_sound_preset_carousel_count(bank);
+        int i;
+
+        (void)preset_lib_save_bank(bank);
+        for (i = 0; i < n; i++) {
+            if (ui_sound_preset_carousel_slot(bank, i) == slot) {
+                ui_sound_s.preset_sel_idx[c->track] = (int16_t)i;
+                ui_sound_s.preset_active_idx[c->track] = (int16_t)i;
+                break;
+            }
+        }
+        ui_sound_s.lib_save_bank = (int8_t)bank;
+        ui_sound_s.lib_save_slot = (int16_t)slot;
+        ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "SAVED USR %02d",
+                    slot - PRESET_LIB_FACTORY + 1);
+        ui_textentry_open("PRESET NAME", def_name, 12,
+                          UI_TEXT_CHARSET_LABEL, lib_preset_name_done, NULL);
+        ui_textentry_set_validator(NULL, NULL, "");
+    }
+}
+
+UI_SIZE static void preset_page_clear_user(ui_ctx_t *c)
+{
+    int type = ui_sound_engine_type_of(c);
+    int bank = preset_lib_bank_for_engine(type);
+    int slot = ui_sound_preset_carousel_slot(bank,
+                                             ui_sound_s.preset_sel_idx[c->track]);
+
+    if (bank < 0 || slot < PRESET_LIB_FACTORY ||
+        !preset_lib_slot_used(bank, slot))
+        return;
+    if (preset_lib_clear_user(bank, slot) == 0) {
+        (void)preset_lib_save_bank(bank);
+        if (ui_sound_s.preset_active_idx[c->track] ==
+            ui_sound_s.preset_sel_idx[c->track])
+            ui_sound_s.preset_active_idx[c->track] = -1;
+        ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "CLEARED USR %02d",
+                    slot - PRESET_LIB_FACTORY + 1);
+    }
 }
 
 /* --------------------------------------------------------------- keys --- */
@@ -1211,9 +1509,12 @@ static int pad_note(const ui_ctx_t *c, int row, int col)
 
 void ui_sound_enter(ui_ctx_t *c)
 {
+    int bank;
+
     if (!ui_sound_s.ready) ui_sound_reset();
     memset(ui_sound_s.held_note, 0, sizeof ui_sound_s.held_note);
     ui_sound_s.save_held = 0;
+    ui_sound_s.save_used_pad = 0;
     ui_sound_s.store_slot = -1;
     ui_sound_s.preset_open = 0;
     ui_sound_s.choice_open = 0;
@@ -1222,10 +1523,23 @@ void ui_sound_enter(ui_ctx_t *c)
     ui_sound_s.name_slot = -1;
     if (!c) return;
     init_track_sound(c);
-    /* SOUND opens on the START page (the engine selector); NEXT/PREV then
-     * walk the knob board banks. */
-    c->page = (c->track >= 0 && c->track < PROJ_TRACKS) ? 1 : 0;
-    c->hl = (c->page > 0) ? ui_sound_first_cell(c, c->page - 1) : 1;
+    if (c->track < 0 || c->track >= PROJ_TRACKS) {
+        c->page = 0;
+        c->hl = 1;
+        return;
+    }
+    bank = preset_lib_bank_for_engine(ui_sound_engine_type_of(c));
+    if (bank < 0) {
+        ui_sound_set_preset_chosen(c->track, 1);
+        c->page = 1;
+        c->hl = ui_sound_first_cell(c, 0);
+    } else if (!ui_sound_s.preset_chosen[c->track]) {
+        c->page = 1;
+        c->hl = 1;
+    } else {
+        c->page = 2;
+        c->hl = ui_sound_first_cell(c, 1);
+    }
 }
 
 /* A frame page change (NEXT/PREV) cancels an open Rule E list; the list
@@ -1259,6 +1573,15 @@ void ui_sound_pad(ui_ctx_t *c, int row, int col, int vel, bool down)
 
     if (row < 2) {
         if (!down) return;
+        if (ui_sound_s.save_held) ui_sound_s.save_used_pad = 1;
+        if (track_is_gated(c)) {
+            if (!ui_sound_s.save_held && ui_sound_slot_used(c->track, col)) {
+                load_slot(c, col);
+                ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg,
+                            "SLOT %d LOADED", col + 1);
+            }
+            return;
+        }
         if (ui_sound_s.save_held && c->shift) {
             memset(&ui_sound_bank[c->track][col], 0, sizeof ui_sound_bank[c->track][col]);
             if (ui_sound_s.slot[c->track] == col) ui_sound_s.slot[c->track] = -1;
@@ -1279,6 +1602,7 @@ void ui_sound_pad(ui_ctx_t *c, int row, int col, int vel, bool down)
         if (note > 0 && ui_sound_s.note_sink) ui_sound_s.note_sink(ui_sound_s.sink_user, c->track, note, 0, 0);
         return;
     }
+    if (track_is_gated(c)) return;
     note = pad_note(c, row, col);
     if (note < 0) return;
     if (vel < 1) vel = 1;
@@ -1469,12 +1793,61 @@ void ui_sound_button(ui_ctx_t *c, int btn, bool down)
     if (!c) return;
     /* Save is a held modifier.  Any other button ends it, so a frame that
      * only reports the press cannot leave it stuck. */
-    if (btn != UI_BTN_SAVE) ui_sound_s.save_held = 0;
+    if (btn != UI_BTN_SAVE) {
+        ui_sound_s.save_held = 0;
+        ui_sound_s.save_used_pad = 0;
+    }
     if (down && btn != UI_BTN_FILL) ui_sound_s.msg[0] = 0;
     if (ui_sound_engine_type_of(c) == ui_sound_smp_id() && c->page == 1) {
         /* The TAPE RACK page owns every button (the knobs sleep). */
         ui_sample_rack_button(c, btn, down);
         return;
+    }
+    if (ui_sound_is_preset_page(c) && !ui_sound_s.preset_open &&
+        !ui_sound_s.choice_open) {
+        if (btn == UI_BTN_SAVE) {
+            if (down) {
+                ui_sound_s.save_held = 1;
+                ui_sound_s.save_used_pad = 0;
+            } else {
+                int was = ui_sound_s.save_held && !ui_sound_s.save_used_pad;
+
+                ui_sound_s.save_held = 0;
+                ui_sound_s.save_used_pad = 0;
+                if (was) preset_page_store(c);
+            }
+            return;
+        }
+        if (btn == UI_BTN_A && down) {
+            if (c->shift) {
+                if (c->playing || (c->play && c->play->running)) {
+                    ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg,
+                                "STOP TO CHANGE ENGINE");
+                } else {
+                    c->page = 0;
+                    c->hl = 1;
+                }
+            } else {
+                preset_page_step(c, -1);
+            }
+            return;
+        }
+        if (btn == UI_BTN_B && down) {
+            preset_page_step(c, 1);
+            return;
+        }
+        if (btn == UI_BTN_ENC && down) {
+            if (c->shift) preset_page_store(c);
+            else preset_page_click(c);
+            return;
+        }
+        if (btn == UI_BTN_FILL && down) {
+            if (c->shift) {
+                preset_page_clear_user(c);
+                return;
+            }
+            if (track_is_gated(c)) return;
+        }
     }
     if (ui_sound_s.preset_open) {
         if (btn == UI_BTN_SAVE) {
@@ -1705,6 +2078,10 @@ void ui_sound_encoder(ui_ctx_t *c, int delta)
                                      0, n > 0 ? n - 1 : 0);
         return;
     }
+    if (ui_sound_is_preset_page(c)) {
+        preset_page_step(c, c->shift ? delta * 8 : delta);
+        return;
+    }
     if (c->page == 0) {
         /* START page: the turn only slides the engine list.  It goes
          * straight through the existing engine-change logic (set_engine
@@ -1805,6 +2182,7 @@ int ui_sound_encoder_takeover_cell(const ui_ctx_t *c, int cell)
     if (!c || cell < 0 || cell >= 15) return 0;
     if (c->page <= 0) return 0;
     if (ui_sound_s.preset_open || ui_sound_s.choice_open) return 0;
+    if (ui_sound_is_preset_page(c)) return 0;
     if (ui_sound_engine_type_of(c) == ui_sound_smp_id() && c->page == 1) return 0;
     id = ui_sound_cell_param_raw(c, cell);
     if (id >= 0) return 1;
@@ -1839,6 +2217,8 @@ int ui_sound_knob(ui_ctx_t *c, int knob, int delta, int shift)
         return 1;
     }
     if (c->page <= 0) return 0;                 /* START page: no board */
+    if (ui_sound_is_preset_page(c)) return 0;   /* PRESETS page: knobs sleep */
+    if (track_is_gated(c)) return 0;            /* gated until preset chosen */
     if ((knob == 0 || knob == 5) &&
         !sound_all15_bank(c, c->page - 1))
         return 0;                               /* frame's VOL / TEMPO */
@@ -1911,10 +2291,10 @@ int ui_sound_core_page(const ui_ctx_t *c)
     if (!c) return 0;
     /* Both sample boards own all fifteen knobs (pages 3 and 4). */
     if (smp_page_bank(c, c->page - 1)) return 1;
-    if (c->page == 1) return sound_core_bank(c, 0);
-    /* Both drum boards own all fifteen knobs (CORE on page 1, DYNAMICS on
-     * page 2), so the frame frees K0/K5 on either. */
-    if (c->page == 2) return drum_dyn_bank(c, 1);
+    if (c->page == 2) return sound_core_bank(c, 1);
+    /* Both drum boards own all fifteen knobs (CORE on page 3, DYNAMICS on
+     * page 4), so the frame frees K0/K5 on either. */
+    if (c->page == 3) return drum_dyn_bank(c, 2);
     return 0;
 }
 

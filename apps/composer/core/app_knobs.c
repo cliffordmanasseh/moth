@@ -36,6 +36,7 @@ UI_SIZE void u1_apply_track_audibility(void)
         int audible = composer_mix_track_audible(g_u1.mix_mute_mask,
                                                  g_u1.mix_solo_mask,
                                                  g_u1.mix_mom_mute_mask, t);
+        if (!g_track_armed[t]) audible = 0;
         float vol = audible ? g_u1_trk_base_vol[t] : 0.0f;
         cmd_t c;
 
