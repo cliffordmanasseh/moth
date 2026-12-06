@@ -590,7 +590,6 @@ UI_SIZE static uint32_t bt_ui_sig(void)
         h = bt_sig_mix(h, (uint32_t)ui_project_count());
         h = bt_sig_mix(h, (uint32_t)ui_project_unsaved());
         for (i = 0; st && st[i]; i++) h = bt_sig_mix(h, (uint8_t)st[i]);
-        for (i = 0; g_status[i]; i++) h = bt_sig_mix(h, (uint8_t)g_status[i]);
     }
     h = bt_sig_mix(h, (uint32_t)g_u1_hl_knob);
     h = bt_sig_mix(h, (uint32_t)u1_shift_map_visible(hal_millis()));
