@@ -132,8 +132,11 @@ typedef struct {
  *
  * v12: a lane cell is 14 bytes (step vibrato and humanize are gone), a
  * ratchet carries its RATCH RATE in the high nibble, and P2UG v3 drops the
- * per-track root (one project root/scale). */
-#define P2_VERSION 12u
+ * per-track root (one project root/scale).
+ *
+ * v13: the drum and sampler PAN params are gone (MIX PAN is the one pan),
+ * so later drum/sampler param ids shift down by one. */
+#define P2_VERSION 13u
 
 #if defined(__arm__)
 /* Project model in its own SDRAM window (the 4 MB .sdram_bss region is

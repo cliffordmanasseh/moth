@@ -1753,8 +1753,7 @@ static void test_sample(void)
 
         engine_init(&eng, &cfg);
         engine_param(&eng, 1, SMP_PARAM_SAMPLE, (float)id_rich);
-        engine_param(&eng, 1, SMP_PARAM_PAN, 1.0f); /* same side as mixer pan */
-        engine_param(&eng, 1, SMP_PARAM_CHOKE, 2.0f);
+                engine_param(&eng, 1, SMP_PARAM_CHOKE, 2.0f);
         engine_flush_params(&eng);
         engine_note_on(&eng, 0, 60, 0.8f);
         engine_note_on(&eng, 1, 64, 0.9f);
@@ -1934,29 +1933,38 @@ static void test_sample_modes(void)
     for (i = ENVX_A; i <= ENVX_HOLD; i++)
         smp_env_set(0, SMP_ENV_PITCH, i, 0.0f);
 
-    /* PAN is real stereo placement through the engine's pan hook. */
+    /* MIX PAN is the one pan for a sample track: engine_set_pan moves the
+     * L/R balance. */
     {
         engine_config_t cfg;
-        float lp = 0.0f, rp = 0.0f;
+        float lp[2], rp[2];
+        static const float set[2] = { 1.0f, -1.0f };     /* MIX pan */
 
-        engine_config_defaults(&cfg);
-        cfg.max_voices = 4;
-        cfg.track_type[0] = (uint8_t)smp;
-        cfg.track_polyphony[0] = 4;
-        cfg.track_volume[0] = 1.0f;
-        engine_init(&eng, &cfg);
-        engine_param(&eng, 0, SMP_PARAM_SAMPLE, (float)slots[0]);
-        engine_param(&eng, 0, SMP_PARAM_PAN, 1.0f);
-        engine_param(&eng, 0, SMP_PARAM_LEVEL, 1.0f);
-        engine_note_on(&eng, 0, 60, 1.0f);
-        for (blk = 0; blk < 16; blk++) {
-            engine_render(&eng, left, right, BLK);
-            for (i = 0; i < BLK; i++) {
-                if (fabsf(left[i]) > lp) lp = fabsf(left[i]);
-                if (fabsf(right[i]) > rp) rp = fabsf(right[i]);
+        for (int k = 0; k < 2; k++) {
+            engine_config_defaults(&cfg);
+            cfg.max_voices = 4;
+            cfg.track_type[0] = (uint8_t)smp;
+            cfg.track_polyphony[0] = 4;
+            cfg.track_volume[0] = 1.0f;
+            engine_init(&eng, &cfg);
+            engine_param(&eng, 0, SMP_PARAM_SAMPLE, (float)slots[0]);
+            engine_param(&eng, 0, SMP_PARAM_LEVEL, 1.0f);
+            engine_set_pan(&eng, 0, set[k]);
+            engine_flush_params(&eng);
+            engine_note_on(&eng, 0, 60, 1.0f);
+            lp[k] = rp[k] = 0.0f;
+            for (blk = 0; blk < 16; blk++) {
+                engine_render(&eng, left, right, BLK);
+                for (i = 0; i < BLK; i++) {
+                    if (fabsf(left[i]) > lp[k]) lp[k] = fabsf(left[i]);
+                    if (fabsf(right[i]) > rp[k]) rp[k] = fabsf(right[i]);
+                }
             }
         }
-        checkf(rp > lp * 4.0f, "sample: PAN right places the voice right", rp, lp);
+        checkf(rp[0] > lp[0] * 4.0f, "sample: MIX PAN right places the voice right",
+               rp[0], lp[0]);
+        checkf(lp[1] > rp[1] * 4.0f, "sample: MIX PAN left places the voice left",
+               lp[1], rp[1]);
     }
 
     /* AUTO-SLICE recomputes the current sample's markers from the knob. */
@@ -2063,7 +2071,7 @@ static void test_mod_matrix(void)
     lc.rate_hz = MOD_LFO_RATE_MAX;
     lc.fade_ms = MOD_LFO_FADE_MAX_MS;
     lc.retrig = (uint8_t)MOD_RETRIG_NOTE;
-    for (int t = 0; t < MOD_TRACKS; t++)
+    for (t = 0; t < MOD_TRACKS; t++)
         for (i = 0; i < 4; i++) (void)mod_lfo_cfg_set(t, i, &lc);
     memset(&ec, 0, sizeof ec);
     ec.a_ms = MOD_ENV_ATTACK_MIN_MS;

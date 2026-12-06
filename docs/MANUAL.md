@@ -606,7 +606,9 @@ Four operators in one of **16 algorithms** (the routing of who modulates whom; s
 
 ![FM, ENV](manual/img/sound_fm_env.png)
 
-Same idea as the wavetable ENV page. TARGET lists OP1 to OP4 AMP, OP1 to OP4 PITCH, GLOBAL AMP and GLOBAL PITCH. The first four tiles are the ADSR of the chosen target, and O1 VEL to O4 VEL set velocity per operator.
+Same idea as the wavetable ENV page. TARGET lists OP1 to OP4 AMP, OP1 to OP4 PITCH, GLOBAL AMP and GLOBAL PITCH. The first four tiles are the ADSR of the chosen target, and O1 VEL to O4 VEL set velocity per operator. Every change on this page is heard on the next note; you do not need to touch another knob first.
+
+**GLOBAL AMP** is off until you edit it: the note is shaped only by the operator envelopes. The first time you turn its ATK, DEC, SUS or REL it switches on as a held envelope (SUS 100 %, DEC 400 ms, REL 300 ms, like the operator defaults) with your change applied, so a longer ATK fades the note in without cutting the sustain. GLOBAL AMP multiplies the operator envelopes, so it can shorten or shape the end of a note but not lengthen it: a GLOBAL AMP REL longer than the operators' REL adds no tail (lengthen the operator REL for that). GLOBAL AMP scales all four operators, modulators included, so a slow GLOBAL AMP attack also softens the FM brightness at the start of the note.
 
 ### 9.5 DRUMS
 
@@ -632,7 +634,9 @@ OVERTONE and SUBPUNCH change meaning with the model (for a kick: overtones and l
 |---|---|
 | 1 | **ATK**, **B SNP** (body envelope snap), **N SNP** (noise snap), **FLAM** (a second hit up to 80 ms later), **TRIG** (retrigger behaviour) |
 | 2 | **V LVL, V PTC, V CLK, V DEC**: how velocity changes level, pitch, click and decay. **ACCNT**: accent. |
-| 3 | **HUMAN**, **DRIFT**, **GRIT** (life and a crushed edge), **PAN**, **RAND** (a seed: 0 keeps the patch, any other number loads a repeatable random variation of the model) |
+| 3 | **HUMAN**, **DRIFT**, **GRIT** (life and a crushed edge), K4 empty, **RAND** (a seed: 0 keeps the patch, any other number loads a repeatable random variation of the model) |
+
+There is no PAN knob on the drum pages: place a drum in the stereo field with **PAN** on the MIX page (section 14), the one pan control for every track.
 
 A note's **cents** tune the whole hit, so a single TOM track can play a tuned tom fill.
 
@@ -697,7 +701,7 @@ On the STEP page of a sample track, the **GLIDE** knob chooses the **sample slot
 
 ![SAMPLE, SHAPE & ENV](manual/img/sound_sample_env.png)
 
-An amp and a pitch envelope (TRGT chooses which): **ATK, DEC, SUS, REL**, **HOLD**, **A SNP, R SNP** (curve snap), **SCALE** (time scale), **INVRT**, **V AMP** (velocity to level), **V STR** (velocity to start point), **PAN**, **CHOKE** (a choke group: samples in the same group cut each other off, like a hi-hat pair) and **RAND**.
+An amp and a pitch envelope (TRGT chooses which): **ATK, DEC, SUS, REL**, **HOLD**, **A SNP, R SNP** (curve snap), **SCALE** (time scale), **INVRT**, **V AMP** (velocity to level), **V STR** (velocity to start point), **CHOKE** (a choke group: samples in the same group cut each other off, like a hi-hat pair) and **RAND**. The cell after V STR is empty: a sample track is panned with **PAN** on the MIX page, like every other track.
 
 ---
 
@@ -1732,8 +1736,7 @@ Parameters:
 | 25 | `human` | 0 .. 1 | 0.18 |  |
 | 26 | `drift` | 0 .. 1 | 0.15 |  |
 | 27 | `grit` | 0 .. 1 | 0.1 |  |
-| 28 | `pan` | 0 .. 1 | 0.5 |  |
-| 29 | `rand` | 0 .. 100 | 0 | seed |
+| 28 | `rand` | 0 .. 100 | 0 | seed |
 
 ### B.4 SAMPLE
 
@@ -1764,9 +1767,8 @@ Parameters:
 | 22 | `invert` | 0 .. 1 | 0 |  |
 | 24 | `vel_amp` | 0 .. 1 | 0.72 |  |
 | 25 | `vel_start` | 0 .. 1 | 0.18 |  |
-| 26 | `pan` | 0 .. 1 | 0.5 |  |
-| 27 | `choke` | 0 .. 16 | 0 |  |
-| 28 | `rand` | 0 .. 100 | 0 |  |
+| 26 | `choke` | 0 .. 16 | 0 |  |
+| 27 | `rand` | 0 .. 100 | 0 |  |
 
 ### B.5 FILTER (every track)
 

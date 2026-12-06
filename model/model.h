@@ -12,7 +12,7 @@
 #include "persist.h"
 #include "project.h"
 
-#define ENGN_CHUNK_VERSION 1u
+#define ENGN_CHUNK_VERSION 2u
 
 int engine_persist_add_engn(seq_persist_writer_t *w, const engine_t *e);
 int engine_persist_read_engn(engine_t *e, const void *data, size_t size);

@@ -649,10 +649,10 @@ static void test_engine_ui_getters(void)
             "click_tone", "noise_dec", "noise_col", "tight", "atk",
             "body_snap", "noise_snap", "flam", "trig", "vel_lvl",
             "vel_pitch", "vel_click", "vel_dec", "accent", "human",
-            "drift", "grit", "pan", "rand"
+            "drift", "grit", "rand"
         };
 
-        check(dvt && dvt->param_count == 30, "drums2 has 30 parameters");
+        check(dvt && dvt->param_count == 29, "drums2 has 29 parameters");
         for (int k = 0; k < DRUM_PARAM_COUNT && dvt; k++) {
             check(dvt->param_info[k].id == k &&
                   strcmp(dvt->param_info[k].name, names[k]) == 0,
@@ -921,6 +921,275 @@ static void test_fm_env_blob(void)
     check(fm_env_get(5, FMENV_GLOBAL_AMP, FMENV_PRE) == 0.0f,
           "env reset clears");
     fm_env_reset_all();
+}
+
+/* Peak |left| of one rendered block. */
+static float block_peak(engine_t *e)
+{
+    float l[ENGINE_BLOCK_FRAMES], r[ENGINE_BLOCK_FRAMES];
+    float pk = 0.0f;
+    int i;
+
+    for (i = 0; i < ENGINE_BLOCK_FRAMES; i++) l[i] = r[i] = 0.0f;
+    engine_render(e, l, r, ENGINE_BLOCK_FRAMES);
+    for (i = 0; i < ENGINE_BLOCK_FRAMES; i++)
+        if (fabsf(l[i]) > pk) pk = fabsf(l[i]);
+    return pk;
+}
+
+/* First-block peak of a note on `track` of an FM engine whose GLOBAL AMP
+ * attack was edited AFTER the engine (and its track cache) was built, the
+ * way the ENVELOPES page does it: fm_env_set, then the unchanged env_slot
+ * write of ui_sound_env_commit.  No other parameter moves. */
+static float fm_first_block_after_edit(int track, float global_attack)
+{
+    engine_config_t cfg;
+    engine_t e;
+    int fm = engine_type_find("fm");
+    float pk;
+
+    fm_env_reset_all();
+    engine_config_defaults(&cfg);
+    cfg.max_voices = 8;
+    engine_init(&e, &cfg);
+    engine_set_type(&e, track, fm);
+    (void)block_peak(&e);                   /* cache built and bound */
+    if (global_attack > 0.0f)
+        fm_env_set(track, FMENV_GLOBAL_AMP, FMENV_A, global_attack);
+    engine_param(&e, track, engine_ui_param_id(fm, "env_slot"), (float)track);
+    (void)block_peak(&e);
+    engine_note_on(&e, track, 60, 1.0f);
+    pk = block_peak(&e);
+    fm_env_reset_all();
+    return pk;
+}
+
+/* The ENVELOPES page's GLOBAL AMP edit reaches the next note without any
+ * other parameter moving (the env_slot write was a no-op when unchanged). */
+static void test_fm_env_edit_applies(void)
+{
+    float plain = fm_first_block_after_edit(2, 0.0f);
+    float slow = fm_first_block_after_edit(2, 2.0f);
+
+    check(plain > 1.0e-3f, "fm env edit: the plain note sounds");
+    check(slow < plain * 0.1f,
+          "fm env edit: a 2 s GLOBAL AMP attack quiets the first block");
+}
+
+/* Touching GLOBAL AMP's attack alone on a cleared table seeds a held
+ * envelope (sustain 100 %), so the note sustains instead of blipping. */
+static void test_fm_env_global_seed(void)
+{
+    engine_config_t cfg;
+    engine_t e;
+    int fm = engine_type_find("fm");
+    int blk;
+    float late = 0.0f, ref = 0.0f;
+
+    fm_env_reset_all();
+    check(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_S) == 0.0f,
+          "global amp starts cleared");
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_A, 0.01f);
+    check(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_S) == 1.0f,
+          "first global amp edit seeds sustain 100%");
+    check(fabsf(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_D) - 0.40f) < 1.0e-3f &&
+          fabsf(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_R) - 0.30f) < 1.0e-3f,
+          "first global amp edit seeds the operator default D/R");
+    check(fabsf(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_A) - 0.01f) < 1.0e-3f,
+          "the edited field keeps its value");
+    /* An engaged envelope is not re-seeded by a later edit. */
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_S, 0.5f);
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_D, 0.1f);
+    check(fabsf(fm_env_get(0, FMENV_GLOBAL_AMP, FMENV_S) - 0.5f) < 0.01f,
+          "an engaged global amp keeps its sustain");
+
+    /* Sound: attack-only edit sustains like the neutral envelope. */
+    for (int pass = 0; pass < 2; pass++) {
+        fm_env_reset_all();
+        if (pass) fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_A, 0.01f);
+        engine_config_defaults(&cfg);
+        cfg.max_voices = 8;
+        engine_init(&e, &cfg);
+        engine_set_type(&e, 0, fm);
+        engine_note_on(&e, 0, 60, 1.0f);
+        for (blk = 0; blk < 200; blk++) {
+            float pk = block_peak(&e);
+
+            if (blk == 150) {
+                if (pass) late = pk;
+                else ref = pk;
+            }
+        }
+    }
+    check(ref > 1.0e-3f && late > ref * 0.9f,
+          "attack-only global amp edit sustains (no blip)");
+    fm_env_reset_all();
+}
+
+/* fm_done never reaps a voice while an engaged GLOBAL AMP envelope is still
+ * in its release, even after every operator envelope has finished. */
+static void test_fm_done_global_release(void)
+{
+    engine_config_t cfg;
+    engine_t e;
+    int fm = engine_type_find("fm");
+    int blk, alive_mid = 0, alive_end = 1;
+
+    fm_env_reset_all();
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_S, 1.0f);
+    fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_R, 4.0f);     /* 4 s release */
+    engine_config_defaults(&cfg);
+    cfg.max_voices = 8;
+    engine_init(&e, &cfg);
+    engine_set_type(&e, 0, fm);
+    engine_note_on(&e, 0, 60, 1.0f);
+    for (blk = 0; blk < 20; blk++) (void)block_peak(&e);
+    engine_note_off(&e, 0, 60);
+    /* The operators' 0.3 s release is over after ~420 blocks; the global
+     * release runs to ~5500. */
+    for (blk = 0; blk < 7000; blk++) {
+        (void)block_peak(&e);
+        if (blk == 1500) alive_mid = engine_active_voices(&e) > 0;
+    }
+    alive_end = engine_active_voices(&e) > 0;
+    check(alive_mid, "fm voice alive while the global amp still releases");
+    check(!alive_end, "fm voice freed after the global amp release");
+    fm_env_reset_all();
+}
+
+/* The wavetable ENVELOPES edits use the same env_slot/rev channel: on
+ * track 0 the env_slot write is always the unchanged default 0. */
+static void test_wt_env_edit_applies(void)
+{
+    engine_config_t cfg;
+    engine_t e;
+    int wt = engine_type_find("wavetable");
+    int slot = engine_ui_param_id(wt, "env_slot");
+    float pk[2];
+
+    for (int pass = 0; pass < 2; pass++) {
+        wt_env_reset_all();
+        engine_config_defaults(&cfg);
+        cfg.max_voices = 8;
+        engine_init(&e, &cfg);
+        engine_set_type(&e, 0, wt);
+        (void)block_peak(&e);
+        if (pass) wt_env_set(0, WTENV_GLOBAL_AMP, ENVX_PRE, 0.1f);
+        engine_param(&e, 0, slot, 0.0f);
+        (void)block_peak(&e);
+        engine_note_on(&e, 0, 60, 1.0f);
+        (void)block_peak(&e);
+        pk[pass] = block_peak(&e);
+    }
+    check(pk[0] > 1.0e-3f && pk[1] < 1.0e-4f,
+          "wt env edit on track 0 reaches the next note");
+    wt_env_reset_all();
+}
+
+/* Sum |left| over the first 12 blocks of a note on track `track` of engine
+ * `type`.  Before the note: `attack_names` (if any) are set to 0.2 s and the
+ * cache is built; then, when `edit` is set, ONE envelope-shape extension
+ * field is changed and committed only by the unchanged env_slot write
+ * (ui_sound_env_commit) - no ADSR knob moves. */
+static double shape_edit_energy(int type, int track, const char *const *attack_names,
+                                void (*edit)(int track))
+{
+    engine_config_t cfg;
+    engine_t e;
+    float l[ENGINE_BLOCK_FRAMES], r[ENGINE_BLOCK_FRAMES];
+    double sum = 0.0;
+    int slot = engine_ui_param_id(type, "env_slot");
+
+    engine_config_defaults(&cfg);
+    cfg.max_voices = 8;
+    engine_init(&e, &cfg);
+    engine_set_type(&e, track, type);
+    engine_param(&e, track, slot, (float)track);
+    for (int k = 0; attack_names && attack_names[k]; k++)
+        engine_param(&e, track, engine_ui_param_id(type, attack_names[k]), 0.2f);
+    engine_flush_params(&e);
+    (void)block_peak(&e);
+    if (edit) edit(track);
+    engine_param(&e, track, slot, (float)track);     /* unchanged value */
+    (void)block_peak(&e);
+    engine_note_on(&e, track, 60, 1.0f);
+    for (int b = 0; b < 12; b++) {
+        for (int i = 0; i < ENGINE_BLOCK_FRAMES; i++) l[i] = r[i] = 0.0f;
+        engine_render(&e, l, r, ENGINE_BLOCK_FRAMES);
+        for (int i = 0; i < ENGINE_BLOCK_FRAMES; i++) sum += fabs((double)l[i]);
+    }
+    return sum;
+}
+
+static void wt_snap_edit(int track)
+{
+    wt_env_set(track, WTENV_GLOBAL_AMP, ENVX_ATK_SNAP, 0.05f);
+}
+
+static void fm_snap_edit(int track)
+{
+    for (int op = 0; op < 4; op++)
+        fm_env_set(track, FMENV_OP1_AMP + op, FMENV_ATK_SNAP, 0.05f);
+}
+
+/* Owner-confirmed bug: an envelope-SHAPE edit (PRE-DLY, ATK/REL SNAP,
+ * STRETCH, INVERT, extension ADSR) did nothing until an ADSR knob turned,
+ * because the env_slot commit rewrote an unchanged value and the track
+ * cache was never rebuilt.  The shape-only edit must change the sound on
+ * the next note, on track 0 (env_slot default 0) and on another track. */
+static void test_env_shape_edit_rebuilds(void)
+{
+    static const char *const wt_atk[] = { "amp_attack", NULL };
+    static const char *const fm_atk[] = {
+        "attack1", "attack2", "attack3", "attack4", NULL
+    };
+    int wt = engine_type_find("wavetable");
+    int fm = engine_type_find("fm");
+    int smp = engine_type_find("sample");
+
+    for (int track = 0; track < 4; track += 3) {
+        double a, b;
+
+        wt_env_reset_all();
+        a = shape_edit_energy(wt, track, wt_atk, NULL);
+        b = shape_edit_energy(wt, track, wt_atk, wt_snap_edit);
+        check(a > (double)0.01f && fabs(a - b) > a * (double)0.05f,
+              "wt ATK SNAP edit committed by env_slot alone changes the sound");
+        wt_env_reset_all();
+
+        fm_env_reset_all();
+        a = shape_edit_energy(fm, track, fm_atk, NULL);
+        b = shape_edit_energy(fm, track, fm_atk, fm_snap_edit);
+        check(a > (double)0.01f && fabs(a - b) > a * (double)0.05f,
+              "fm ATK SNAP edit committed by env_slot alone changes the sound");
+        fm_env_reset_all();
+    }
+    /* The sample engine's env_slot is its TARGET selector and its shape
+     * values are ordinary parameters: the unchanged write stays a no-op. */
+    {
+        engine_config_t cfg;
+        engine_t e1, e2;
+        float l1[ENGINE_BLOCK_FRAMES], r1[ENGINE_BLOCK_FRAMES];
+        float l2[ENGINE_BLOCK_FRAMES], r2[ENGINE_BLOCK_FRAMES];
+        int slot = engine_ui_param_id(smp, "env_slot");
+        int same = 1;
+
+        engine_config_defaults(&cfg);
+        cfg.max_voices = 4;
+        cfg.track_type[0] = (uint8_t)smp;
+        engine_init(&e1, &cfg);
+        engine_init(&e2, &cfg);
+        engine_param(&e2, 0, slot, 0.0f);
+        engine_note_on(&e1, 0, 60, 1.0f);
+        engine_note_on(&e2, 0, 60, 1.0f);
+        for (int b = 0; b < 8; b++) {
+            engine_render(&e1, l1, r1, ENGINE_BLOCK_FRAMES);
+            engine_render(&e2, l2, r2, ENGINE_BLOCK_FRAMES);
+            for (int i = 0; i < ENGINE_BLOCK_FRAMES; i++)
+                if (l1[i] != l2[i] || r1[i] != r2[i]) same = 0;
+        }
+        check(same, "sample: an unchanged env_slot write is still a no-op");
+    }
 }
 
 /* Wavetable ENVELOPES page persistence: every target's field set, exported,
@@ -1608,6 +1877,15 @@ static void test_drum_notes(void)
     }
 }
 
+/* MIX PAN is the one pan: the drum engine has no pan parameter. */
+static void test_drum_has_no_pan(void)
+{
+    check(engine_ui_param_id(engine_type_find("drums2"), "pan") < 0,
+          "drums have no pan parameter (MIX PAN places them)");
+    check(engine_ui_param_id(engine_type_find("sample"), "pan") < 0,
+          "the sampler has no pan parameter (MIX PAN places it)");
+}
+
 /* The deterministic randomizer: the same model+seed always gives the same
  * patch, different models differ, and seed 0 leaves the patch alone.  This is
  * the mockup's Mulberry32 port (drums2_models.c). */
@@ -1972,12 +2250,18 @@ int main(int argc, char **argv)
     test_fm_spectrum();
     test_fm_algorithms();
     test_fm_env_blob();
+    test_fm_env_edit_applies();
+    test_fm_env_global_seed();
+    test_fm_done_global_release();
+    test_wt_env_edit_applies();
+    test_env_shape_edit_rebuilds();
     test_wt_env_blob();
     test_wt_env_sound();
     test_wt_pitch_smooth();
     test_note_cents();
     test_voice_retarget();
     test_drum_notes();
+    test_drum_has_no_pan();
     test_drum_randomizer();
     test_all_notes_off();
     test_block_sizes();

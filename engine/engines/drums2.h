@@ -18,8 +18,8 @@
  *   NOISE coloured noise, N COL/N DEC/N SNP
  * CHAR is the model's second macro (sub-punch, wire tension, flam count,
  * metal ring, head tension, shell ring, FM chaos).  Global DRIVE, TIGHT,
- * ATK, FLAM, HUMAN, DRIFT, GRIT, velocity matrix, ACCENT, PAN and TRIG are
- * applied here.
+ * ATK, FLAM, HUMAN, DRIFT, GRIT, velocity matrix, ACCENT and TRIG are
+ * applied here.  There is no drum pan: the track's MIX PAN places it.
  */
 
 #define DRUMS2_NUM_MODELS DRUM_MODEL_COUNT

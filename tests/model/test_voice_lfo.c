@@ -67,7 +67,7 @@ static void test_sample_no_lfo(void)
     CHECK(pid(&e, "cutoff") < 0, "sample filter removed");
     CHECK(pid(&e, "stereo") < 0, "no stereo flag (channels are per sample)");
     CHECK(pid(&e, "play_mode") < 0, "no play mode: always the pitched sampler");
-    CHECK(pid(&e, "pan") >= 0, "pan present");
+    CHECK(pid(&e, "pan") < 0, "no pan: MIX PAN places the sampler");
     CHECK(pid(&e, "hold") >= 0, "hold present");
     CHECK(pid(&e, "env_slot") >= 0, "env target select present");
 

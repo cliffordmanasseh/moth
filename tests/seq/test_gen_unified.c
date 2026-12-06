@@ -405,7 +405,7 @@ static void test_persistence(void)
     CHECK(n > 0, "project saves");
     proj_init(q);
     CHECK(proj_load(q, g_buf, (size_t)n) == 2, "project loads");
-    CHECK(q->version == 12, "v12 project header");
+    CHECK(q->version == 13, "v13 project header");
     CHECK(q->tempo == 131.0f, "header round-trips");
     CHECK(q->track[3].ugen.source == 9, "source round-trips");
     CHECK(q->track[3].ugen.armed == 12, "armed source round-trips");

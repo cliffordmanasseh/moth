@@ -2106,20 +2106,28 @@ static void test_drum_pages(proj_project_t *p, play_t *pl)
               ui_sound_cell_param(&c, b, ui_sound_first_cell(&c, b)) >= 0,
               "both drum boards have mapped cells");
 
-    /* Every canonical parameter that the engine implements sits on the
-     * page/knob the header's page tables name, exactly once. */
-    for (int i = 0; i < DRUM_PARAM_COUNT; i++) {
-        const drum_param_desc_t *d = &drum_params[i];
-        int id = engine_ui_param_id(type, d->name);
-        int page = i < DRUM_PAGE_KNOBS ? 0 : 1;
-        int knob = i % DRUM_PAGE_KNOBS;
+    /* Every parameter sits on the page/knob the header's page tables
+     * name, exactly once; a blank table slot is a blank cell. */
+    for (int page = 0; page < 2; page++) {
+        const int8_t *tab = page == 0 ? drum_page_core : drum_page_dynamics;
 
-        if (id < 0) continue;
-        have++;
-        CHECK(ui_sound_cell_param(&c, page, knob) == id,
-              "the canonical parameter sits on its page and knob");
-        CHECK(ui_sound_cell_of_param(&c, id) == page * 16 + knob,
-              "and nowhere else");
+        for (int knob = 0; knob < DRUM_PAGE_KNOBS; knob++) {
+            int pi = tab[knob];
+            int id;
+
+            if (pi < 0) {
+                CHECK(ui_sound_cell_param(&c, page, knob) == -1,
+                      "a blank page-table slot is a blank cell");
+                continue;
+            }
+            id = engine_ui_param_id(type, drum_params[pi].name);
+            if (id < 0) continue;
+            have++;
+            CHECK(ui_sound_cell_param(&c, page, knob) == id,
+                  "the canonical parameter sits on its page and knob");
+            CHECK(ui_sound_cell_of_param(&c, id) == page * 16 + knob,
+                  "and nowhere else");
+        }
     }
     full = have == DRUM_PARAM_COUNT;
     if (!full)

@@ -70,7 +70,7 @@ static const char *const s_loop_label[SMP_CELLS] = {
 static const char *const s_shape_label[SMP_CELLS] = {
     "ATK", "DEC", "SUS", "REL", "TRGT",
     "HOLD", "A SNP", "R SNP", "SCALE", "INVRT",
-    "V AMP", "V STR", "PAN", "CHOKE", "RAND"
+    "V AMP", "V STR", NULL, "CHOKE", "RAND"
 };
 
 /* The engine parameter behind a SHAPE cell, by the design doc's canonical
@@ -78,7 +78,7 @@ static const char *const s_shape_label[SMP_CELLS] = {
 static const char *const s_shape_param[SMP_CELLS] = {
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL,
-    "vel_amp", "vel_start", "pan", "choke", NULL
+    "vel_amp", "vel_start", NULL, "choke", NULL
 };
 
 static const char *const s_target_name[SMP_TARGETS] = { "AMP", "PITCH" };
@@ -284,7 +284,8 @@ static void test_plan(int engine)
                 CHECK(ui_sound_cell_param(&c, b, k) == -5,
                       "row 1 is reserved blank for the waveform");
         } else {
-            if (full) CHECK(mapped == 15, "a full fifteen-knob board");
+            /* Fourteen: K12 (the old PAN) is blank, MIX PAN is the pan. */
+            if (full) CHECK(mapped == 14, "a full board but for the blank K12");
             else CHECK(mapped >= 11, "the engine's cells are mapped");
             CHECK(ui_sound_cell_param(&c, b, 0) != -1,
                   "K0 is a board knob on SHAPE & ENV");
@@ -318,12 +319,15 @@ static void test_plan(int engine)
     CHECK(ui_sound_cell_param(&c, 3, 14) == SND_RAND,
           "K14 is RAND");
     for (int k = 10; k <= 13; k++) {
-        int want = named_id(engine, s_shape_param[k]);
+        int want = s_shape_param[k] ? named_id(engine, s_shape_param[k]) : -1;
 
         if (want < 0) continue;
         CHECK(ui_sound_cell_param(&c, 3, k) == want,
-              "row 3 is the velocity/pan/choke row");
+              "row 3 is the velocity/choke row");
     }
+    /* MIX PAN is the one pan: K12 is blank. */
+    CHECK(ui_sound_cell_param(&c, 3, 12) == -1,     /* an empty cell */
+          "K12 is blank: no sampler PAN knob");
 
     /* Two targets, named as the design doc. */
     CHECK(ui_sound_env_target_count(&c) == SMP_TARGETS, "two targets");
@@ -352,7 +356,7 @@ static void test_plan(int engine)
         c.page = 4;
         ui_sound_knob_map(&c, slots);
         for (int k = 0; k < SMP_CELLS; k++)
-            if (slots[k].mapped)
+            if (slots[k].mapped && s_shape_label[k])
                 CHECK(strcmp(slots[k].label, s_shape_label[k]) == 0,
                       "the SHAPE cell label is the mockup's");
         CHECK(strcmp(slots[5].label, "HOLD") == 0, "K5 is HOLD, not PRE-DLY");
@@ -597,7 +601,8 @@ static void test_shape_knobs(int engine)
         for (int i = 0; i < SMP_TARGETS && ui_sound_env_target(&c) != tgt; i++)
             (void)ui_sound_knob(&c, 4, 1, 0);
         for (int k = 10; k <= 13; k++) {
-            int want = named_id(engine, s_shape_param[k]);
+            int want = s_shape_param[k] ? named_id(engine, s_shape_param[k])
+                                        : -1;
             float p0[PROJ_PARAMS];
             int moved = -1;
 

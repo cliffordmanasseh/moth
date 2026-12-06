@@ -48,7 +48,6 @@ static const engine_param_info_t sample_param_info[SMP_PARAM_COUNT] = {
     { SMP_PARAM_ENV_SLOT,      ENGINE_PARAM_DISCRETE,   0.0f,   1.0f,    0.0f,  "env_slot", "internal" },
     { SMP_PARAM_VEL_AMP,       ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,    0.72f, "vel_amp", "" },
     { SMP_PARAM_VEL_START,     ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,    0.18f, "vel_start", "" },
-    { SMP_PARAM_PAN,           ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,    0.5f,  "pan", "" },
     { SMP_PARAM_CHOKE,         ENGINE_PARAM_DISCRETE,   0.0f,   16.0f,   0.0f,  "choke", "" },
     { SMP_PARAM_RAND,          ENGINE_PARAM_DISCRETE,   0.0f,  100.0f,   0.0f,  "rand", "" },
     { SMP_PARAM_GRAIN_SIZE,    ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,    0.0f,  "grain_size", "" },
@@ -2290,14 +2289,6 @@ int sample_voice_playhead(const void *voice_state, uint32_t *out_pos,
     return 0;
 }
 
-/* The PAN knob is 0..1, mapped to the mixer's -1..+1 equal-power placement. */
-static int sample_pan_override(const float *params, float *pan)
-{
-    if (!pan) return 0;
-    *pan = params[SMP_PARAM_PAN] * 2.0f - 1.0f;
-    return 1;
-}
-
 static uint16_t sample_voice_weight(const float *params)
 {
     int eco = (params[SMP_PARAM_ECO] >= 0.5f) ? 1 : 0;
@@ -2330,7 +2321,6 @@ const engine_vtable_t engine_sample = {
     NULL,                       /* track_prepare */
     NULL,                       /* prepare_ep */
     NULL,                       /* render_voice */
-    sample_pan_override,
     sample_retune,
     NULL,                       /* free_state: voices reference the shared
                                     pool by id, nothing to release */

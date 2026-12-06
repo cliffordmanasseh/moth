@@ -62,7 +62,6 @@ const drum_param_desc_t drum_params[DRUM_PARAM_COUNT] = {
     { DRUM_PARAM_HUMAN,      "human",      "HUMAN", "Humanize",     0.0f,  1.0f,   0.01f,  0.18f,  DRUM_FMT_PCT },
     { DRUM_PARAM_DRIFT,      "drift",      "DRIFT", "Tone Drift",   0.0f,  1.0f,   0.01f,  0.15f,  DRUM_FMT_PCT },
     { DRUM_PARAM_GRIT,       "grit",       "GRIT",  "Grit / Crush", 0.0f,  1.0f,   0.01f,  0.10f,  DRUM_FMT_PCT },
-    { DRUM_PARAM_PAN,        "pan",        "PAN",   "Stereo Pan",   0.0f,  1.0f,   0.01f,  0.50f,  DRUM_FMT_PAN },
     { DRUM_PARAM_RAND,       "rand",       "RAND",  "Randomizer",   0.0f,  100.0f, 1.0f,   0.0f,   DRUM_FMT_SEED }
 };
 
@@ -79,7 +78,7 @@ const int8_t drum_page_dynamics[DRUM_PAGE_KNOBS] = {
     DRUM_PARAM_FLAM, DRUM_PARAM_TRIG, DRUM_PARAM_VEL_LVL,
     DRUM_PARAM_VEL_PITCH, DRUM_PARAM_VEL_CLICK, DRUM_PARAM_VEL_DEC,
     DRUM_PARAM_ACCENT, DRUM_PARAM_HUMAN, DRUM_PARAM_DRIFT,
-    DRUM_PARAM_GRIT, DRUM_PARAM_PAN, DRUM_PARAM_RAND
+    DRUM_PARAM_GRIT, -1 /* blank: MIX PAN is the pan */, DRUM_PARAM_RAND
 };
 
 const drum_model_desc_t *drum_model_desc(int model)

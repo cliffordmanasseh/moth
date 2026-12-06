@@ -1977,7 +1977,6 @@ const engine_vtable_t engine_wavetable = {
     wt_track_prepare,
     wt_prepare_ep,
     wt_render_voice,
-    NULL,                       /* pan_override */
     wt_retune,
     NULL,                       /* free_state: all state inline */
 };

@@ -554,7 +554,7 @@ static void board_build_wt_env(int type, int n, uint32_t seen[8])
  *
  *   SHAPE & ENV  row 1: ATK     DEC    SUS   REL    TRGT
  *                row 2: HOLD    A SNP  R SNP SCALE  INVRT
- *                row 3: V AMP   V STR  PAN   CHOKE  RAND
+ *                row 3: V AMP   V STR  -     CHOKE  RAND
  *
  * Every cell is an engine parameter found by NAME in the engine's own table
  * (the design doc's canonical names), so nothing here shifts when the engine
@@ -624,15 +624,16 @@ static void board_build_smp_shape(int type, int n, uint32_t seen[8])
         SND_ENV_PRE, SND_ENV_SNA, SND_ENV_SNR, SND_ENV_STR, SND_ENV_INV,
         SND_EMPTY, SND_EMPTY, SND_EMPTY, SND_EMPTY, SND_RAND
     };
+    /* K12 is blank: MIX PAN is the one pan control. */
     static const char *const row3[4] = {
-        "vel_amp", "vel_start", "pan", "choke"
+        "vel_amp", "vel_start", NULL, "choke"
     };
     int k;
 
     bank_open(&ui_sound_bd, SEC_SHAPE);
     for (k = 0; k < 15; k++) ui_sound_bd.cell[3][k] = cell[k];
     for (k = 0; k < 4; k++) {
-        int id = engine_ui_param_id(type, row3[k]);
+        int id = row3[k] ? engine_ui_param_id(type, row3[k]) : -1;
 
         if (id < 0 || id >= n || id >= ENGINE_MAX_PARAMS) continue;
         ui_sound_bd.cell[3][10 + k] = (int8_t)id;
