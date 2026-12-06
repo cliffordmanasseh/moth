@@ -35,21 +35,6 @@ typedef struct {
 
 static seq_ugen_bus_t s_bus SEQ_UGEN_SDRAM;
 
-/* The 10 scales, as seq/harmony/scales.c type ids (see the report):
- * major, natural minor, dorian, phrygian, lydian, mixolydian, harmonic
- * minor, pentatonic major, pentatonic minor, blues minor. */
-static const uint8_t s_scale_type[SEQ_UGEN_SCALE_COUNT] = {
-    0, 1, 4, 5, 6, 7, 2, 9, 10, 11
-};
-
-static const char *const s_scale_names[SEQ_UGEN_SCALE_COUNT] = {
-    "MAJOR", "MINOR", "DORIAN", "PHRYG", "LYDIAN", "MIXO",
-    "HARM MIN", "PENTA MAJ", "PENTA MIN", "BLUES"
-};
-
-static const seq_ugen_param_t s_root_param = {
-    "ROOT", "ROOT", SEQ_UGEN_SEMI, 24.0f, 60.0f, 48.0f, NULL, 0
-};
 /* Per-track SCALE: lock to the project scale (SETTINGS) or chromatic. */
 static const char *const s_scale_lock_names[2] = { "LOCK", "CHROM" };
 static const seq_ugen_param_t s_scale_param = {
@@ -145,34 +130,12 @@ const seq_ugen_param_t *seq_ugen_param(int source, int idx)
 const seq_ugen_param_t *seq_ugen_common(int id)
 {
     switch (id) {
-    case 0: return &s_root_param;
-    case 1: return &s_scale_param;
-    case 2: return &s_voices_param;
-    case 3: return &s_seed_param;
-    case 4: return &s_oct_param;
+    case SEQ_UGEN_P_SCALE:  return &s_scale_param;
+    case SEQ_UGEN_P_VOICES: return &s_voices_param;
+    case SEQ_UGEN_P_SEED:   return &s_seed_param;
+    case SEQ_UGEN_P_OCT:    return &s_oct_param;
     default: return NULL;
     }
-}
-
-int seq_ugen_scale_type(int index)
-{
-    if (index < 0 || index >= SEQ_UGEN_SCALE_COUNT) return 0;
-    return s_scale_type[index];
-}
-
-int seq_ugen_scale_index_for_type(int scale_type)
-{
-    int i;
-
-    for (i = 0; i < SEQ_UGEN_SCALE_COUNT; i++)
-        if (s_scale_type[i] == scale_type) return i;
-    return 0;
-}
-
-const char *seq_ugen_scale_name(int index)
-{
-    if (index < 0 || index >= SEQ_UGEN_SCALE_COUNT) index = 0;
-    return s_scale_names[index];
 }
 
 void seq_ugen_default_algo(int source, float out[SEQ_UGEN_PARAMS])
@@ -193,8 +156,7 @@ void seq_ugen_defaults(seq_ugen_state_t *st)
     st->source = 0;
     st->armed = SEQ_UGEN_NO_ARM;
     st->voices = 3;
-    st->root = 48;              /* C3 */
-    st->scale = 0;              /* major */
+    st->scale = SEQ_UGEN_SCALE_LOCK;
     st->oct_range = 2;
     st->seed = 1u;
     /* STEP has no algorithm; the first generator engaged fills these in. */
@@ -212,8 +174,6 @@ void seq_ugen_sanitise(seq_ugen_state_t *st)
     /* Drop an arm that is already the active source. */
     if (st->armed == st->source) st->armed = SEQ_UGEN_NO_ARM;
     st->voices = (uint8_t)clamp_i(st->voices, 1, SEQ_LANE_COUNT);
-    st->root = (uint8_t)clamp_i(st->root, SEQ_UGEN_ROOT_MIN,
-                                SEQ_UGEN_ROOT_MAX);
     st->scale = st->scale == SEQ_UGEN_SCALE_CHROMATIC
         ? (uint8_t)SEQ_UGEN_SCALE_CHROMATIC : (uint8_t)SEQ_UGEN_SCALE_LOCK;
     st->oct_range = (uint8_t)clamp_i(st->oct_range, SEQ_UGEN_OCT_MIN,
@@ -311,11 +271,8 @@ int seq_ugen_fill_job(seq_ugen_job_t *job)
     const seq_ugen_gen_t *gen;
     int lane, step, written = 0;
     uint32_t seed;
-    int legacy_scale;
 
     if (!job || !job->pat) return -1;
-    /* A legacy job (no project scale) still names one of the 10 scales. */
-    legacy_scale = clamp_i(job->st.scale, 0, SEQ_UGEN_SCALE_COUNT - 1);
     seq_ugen_sanitise(&job->st);
     if (job->st.source == 0 || job->st.source >= SEQ_UGEN_COUNT) return 0;
     gen = seq_ugen_gen(job->st.source);
@@ -336,19 +293,14 @@ int seq_ugen_fill_job(seq_ugen_job_t *job)
     f.track = clamp_i(job->track, 0, SEQ_MAX_TRACKS - 1);
     f.lanes = job->st.voices;
     f.steps = job->pat->steps;
-    f.root = job->st.root;
+    f.root = SEQ_UGEN_ROOT_BASE + (int)(job->scale_root % 12u);
     f.scale = job->st.scale;
     f.oct_range = job->st.oct_range;
     f.key = seq_rng_key(seed, (uint32_t)f.track + 1u,
                         (uint32_t)job->st.source, 0u);
     f.algo = job->st.algo;
     f.scratch = &s_scratch;
-    if (job->use_global) {
-        f.root = SEQ_UGEN_ROOT_BASE + (int)(job->scale_root % 12u);
-        seq_scale_init(&f.scale_s, 0, (int)job->scale_type);
-    } else {
-        seq_scale_init(&f.scale_s, 0, seq_ugen_scale_type(legacy_scale));
-    }
+    seq_scale_init(&f.scale_s, 0, (int)job->scale_type);
     if (job->st.source != 5) {          /* everybody but Conductor listens */
         int g = f.track & (SEQ_UGEN_BUS_GROUPS - 1);
 

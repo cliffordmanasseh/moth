@@ -550,9 +550,7 @@ static void lane_write(proj_pattern_t *pat, int lane, int step,
                                        c->v[STEP_PARAM_RRATE]);
     l->rslope = (int8_t)clamp_int(c->v[STEP_PARAM_RSLOPE], -100, 100);
     l->rpitch = (int8_t)clamp_int(c->v[STEP_PARAM_RPITCH], -12, 12);
-    l->vibrato = 0;                     /* retired */
     l->nudge = (int8_t)clamp_int(c->v[STEP_PARAM_NUDGE], -50, 50);
-    l->humanize = 0;                    /* retired */
     l->chance = (uint8_t)clamp_int(c->v[STEP_PARAM_CHANCE], 0, 100);
     l->action = (uint8_t)clamp_int(c->v[STEP_PARAM_ACTION], 0,
                                    SEQ_LANE_ACT_COUNT - 1);

@@ -155,13 +155,13 @@ static void test_board_map(void)
         if (slots[k].mapped) mapped++;
         CHECK(slots[k].norm >= 0.0f && slots[k].norm <= 1.0f,
               "map: every norm is a position in its range");
-        if (k == 0) continue;       /* K1: the retired ROOT, left empty */
+        if (k == 0) continue;       /* K1 is empty */
         CHECK(slots[k].value[0] != '\0' && strcmp(slots[k].value, "-") != 0,
               "map: every cell has a value");
     }
     /* ROOT is the project's (SETTINGS); K1 is the one empty slot. */
     CHECK(mapped == 14 && !slots[0].mapped,
-          "map: only the retired ROOT slot is unused, no page 2");
+          "map: only K1 is unused, no page 2");
     CHECK(strcmp(slots[1].label, "SCALE") == 0, "map: K2 SCALE");
     CHECK(strcmp(slots[2].label, "VOICES") == 0, "map: K3 VOICES");
     CHECK(strcmp(slots[3].label, "SEED") == 0, "map: K4 SEED");
@@ -199,9 +199,9 @@ static void test_board_turn(void)
     set_common(SEQ_UGEN_P_VOICES, 4.0f);   /* room to move up */
     gen_board_knob_map(0, before);
 
-    /* K1 (the retired ROOT) edits nothing; SCALE flips LOCK/CHROM. */
+    /* K1 is empty and edits nothing; SCALE flips LOCK/CHROM. */
     CHECK(gen_board_knob(0, 0, 1, 0, s_pat, 0, undo, NULL) == 0,
-          "turn: the retired ROOT slot is inert");
+          "turn: the empty K1 slot is inert");
     CHECK(gen_board_knob(0, 1, 1, 0, s_pat, 0, undo, NULL) == 1 &&
               gen_board_value_int(0, 1) == 1 &&
               proj_get()->track[0].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC,
@@ -253,7 +253,6 @@ static void test_board_turn(void)
     }
 
     /* Discrete, range, percentage and the shared global dials all move. */
-    set_common(SEQ_UGEN_P_ROOT, 40.0f);
     for (k = 0; k < 15; k++) {
         int v0 = gen_board_value_int(0, k);
         float a0 = gen_board_value_algo(0, k >= 10 ? k - 6 : (k >= 5 ? k - 5 : 0));
@@ -261,7 +260,7 @@ static void test_board_turn(void)
 
         /* ZOOM is a view on a generator and the rate is its finest view,
          * so it moves out (coarser), not in. */
-        if (k == 0) continue;       /* the retired ROOT slot */
+        if (k == 0) continue;       /* the empty K1 slot */
         moved = gen_board_knob(0, k, k == 4 ? -1 : 1, 0, s_pat, 0, undo, NULL);
         if (k >= 5 && k <= 8) {
             moved = gen_board_value_algo(0, k - 5) != a0;
@@ -662,16 +661,16 @@ static void test_step_actions(void)
               "step: randomize skips a locked step");
     }
 
-    /* GEN: PATTERN keeps Root and Scale, changes the source and the seed. */
+    /* GEN: PATTERN keeps the SCALE flag, changes the source and the seed. */
     reset();
     use_source(GEN_SRC_EUCLID);
     {
-        int root = (int)U()->root, scale = (int)U()->scale;
+        int scale = (int)U()->scale;
         int seed0 = (int)U()->seed;
 
         gen_board_fill(0, s_pat, 0, GEN_FILL_RANDOMIZE, undo, NULL);
-        CHECK((int)U()->root == root && (int)U()->scale == scale,
-              "randomize: keeps the track's ROOT and SCALE");
+        CHECK((int)U()->scale == scale,
+              "randomize: keeps the track's SCALE");
         CHECK(src() >= 1 && src() < GEN_SOURCES,
               "randomize: stays on a generator");
         CHECK((int)U()->seed >= 0 && (int)U()->seed <= SEQ_UGEN_SEED_MAX,
@@ -761,8 +760,7 @@ static void test_draw(void)
             if (!p) continue;
             U()->algo[i] = p->min;
         }
-        U()->root = 24;
-        U()->scale = 0;
+        U()->scale = SEQ_UGEN_SCALE_LOCK;
         gen_board_view(&v, 0, 0, 0, 0, -1);
         draw_once(&v, "gen_min");
         for (i = 0; i < GEN_PARAMS; i++) {
@@ -771,8 +769,7 @@ static void test_draw(void)
             if (!p) continue;
             U()->algo[i] = p->max;
         }
-        U()->root = 60;
-        U()->scale = GEN_SCALES - 1;
+        U()->scale = SEQ_UGEN_SCALE_CHROMATIC;
         gen_board_view(&v, 0, 0, 0, 0, -1);
         draw_once(&v, "gen_max");
     }

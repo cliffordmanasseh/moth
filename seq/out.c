@@ -28,7 +28,6 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
     int n = 0;
     int cents = ev->cents;
     int glide_ms = (int)ev->lane_glide_ms;
-    int vibrato = (int)ev->lane_vibrato;
     float vel = (float)ev->velocity * (1.0f / 127.0f);
     seq_out_lane_t *ls;
     int lane = (int)ev->lane - 1;
@@ -45,8 +44,7 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
         engine_voice_alive(o->engine, ls->handle)) {
         if (engine_voice_retarget(o->engine, ls->handle, ev->note,
                                   (int16_t)cents,
-                                  (uint16_t)(glide_ms > 0 ? glide_ms : 0),
-                                  (uint8_t)(vibrato > 0 ? vibrato : 0)) == 0) {
+                                  (uint16_t)(glide_ms > 0 ? glide_ms : 0)) == 0) {
             ls->has_last = 1;
             ls->last_note = ev->note;
             ls->last_cents = (int16_t)cents;
@@ -69,7 +67,6 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
     }
     ls->handle = engine_note_on_lane_locked_cents(
         o->engine, ev->track, ev->note, vel, (int16_t)cents,
-        (uint8_t)(vibrato > 0 ? vibrato : 0),
         n > 0 ? vl : NULL, n, ls->bend);
     ls->active = ls->handle != ENGINE_VOICE_NONE;
     /* A note that has to steal a voice starts after the fade and has no handle

@@ -38,7 +38,6 @@
 #define GEN_PARAMS       7      /* ALGO 1..7                            */
 #define GEN_LANES        8
 #define GEN_PARAM_COUNT  15     /* the fifteen board knobs              */
-#define GEN_SCALES       10
 
 /* The seven-matrix knob types, as the core declares them (seq_ugen_ptype_t)
  * translated for the board's formatter. */
@@ -90,9 +89,7 @@ int gen_board_source_count(void);
 const char *gen_board_source_name(int source);   /* full, upper case     */
 const char *gen_board_source_abbr(int source);   /* <= 4 chars, tiles    */
 const gen_param_t *gen_board_param(int source, int idx); /* idx 0..6     */
-const char *gen_board_scale_name(int idx);       /* <= 6 chars           */
 const char *gen_board_playhead_name(int idx);
-int gen_board_scale_type(int idx);
 
 /* ------------------------------------------------------------ the state --- */
 /* The page's own state; the generator state lives in the project's

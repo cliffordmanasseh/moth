@@ -18,8 +18,8 @@
  * Every edit writes `pat->lanes` directly.
  *
  * All per-step fields (note, velocity, length, glide or sample rack slot
- * on sample tracks, ratchet, ratchet slope/pitch, vibrato, nudge, humanize,
- * chance, action) plus the step rate, steps and playhead live directly in
+ * on sample tracks, ratchet, ratchet slope/pitch/rate, nudge, chance,
+ * action) plus the step rate, steps and playhead live directly in
  * `proj_pattern_t.lanes`.
  *
  * RATE vs ZOOM.  The step rate (`pat->lanes.zoom`, mirrored in `rate`) is

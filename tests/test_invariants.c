@@ -2010,9 +2010,9 @@ static void test_retarget_invariants(void)
         if (cfg.track_type[0] == (uint8_t)-1) cfg.track_type[0] = 0;
         if (engine_init(&eng, &cfg) != 0) continue;
         engine_flush_params(&eng);
-        h = engine_note_on_lane_cents(&eng, 0, 84, 0.9f, 0, 100);
+        h = engine_note_on_lane_cents(&eng, 0, 84, 0.9f, 0);
         check(h != ENGINE_VOICE_NONE, "retarget invariants: handle");
-        /* Glide all the way down, then back up, with full vibrato. */
+        /* Glide all the way down, then back up. */
         for (int b = 0; b < 600; b++) {
             engine_render(&eng, left, right, BLK);
             for (int i = 0; i < BLK; i++) {
@@ -2023,9 +2023,9 @@ static void test_retarget_invariants(void)
                 if (a > 0.0f && a < 1.0e-20f) denorm = 1;
             }
             if (b == 100)
-                (void)engine_voice_retarget(&eng, h, 24, 0, 400, 100);
+                (void)engine_voice_retarget(&eng, h, 24, 0, 400);
             if (b == 400)
-                (void)engine_voice_retarget(&eng, h, 84, 0, 400, 100);
+                (void)engine_voice_retarget(&eng, h, 84, 0, 400);
         }
         check(!nonfinite, "retarget invariants: finite across the range");
         check(!denorm, "retarget invariants: no denormal");

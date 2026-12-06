@@ -403,8 +403,8 @@ static void test_gen(void)
 
     drive(0, 0, 0);
     popup_text(0, name, sizeof name, value, sizeof value);
-    /* ROOT is retired: the root is the project's (SETTINGS ROOT). */
-    CHECK(!has_alpha(value), "GEN: the retired ROOT knob shows no key");
+    /* K1 is empty: the root is the project's (SETTINGS ROOT). */
+    CHECK(!has_alpha(value), "GEN: the empty K1 shows no key");
     drive(1, 0, 1);
     popup_text(1, name, sizeof name, value, sizeof value);
     CHECK(strcmp(name, "SCALE") == 0 &&

@@ -32,7 +32,7 @@
 #define SEQ_LANE_STEPS 16           /* one page; also page 0 inline          */
 #define SEQ_LANE_MAX_PAGES 16
 #define SEQ_LANE_MAX_STEPS (SEQ_LANE_MAX_PAGES * SEQ_LANE_STEPS)  /* 256      */
-#define SEQ_LANE_POOL_PAGES 128     /* 128 * 2048 B = 256 KiB of SDRAM      */
+#define SEQ_LANE_POOL_PAGES 128     /* 128 * 1792 B = 224 KiB of SDRAM      */
 
 /* Playing range: C1 .. C6 (MIDI 24 .. 84). */
 #define SEQ_LANE_NOTE_MIN 24
@@ -93,9 +93,7 @@ typedef struct {
     uint8_t ratchet;    /* bits 0-3: 1..8 repeats; bits 4-7: RATCH RATE   */
     int8_t  rslope;     /* -100..+100 % ratchet velocity slope             */
     int8_t  rpitch;     /* -12..+12 semitones rise across the burst        */
-    uint8_t vibrato;    /* retired (always played as 0), kept for layout   */
     int8_t  nudge;      /* -50..+50 % of one step                          */
-    uint8_t humanize;   /* retired (never applied), kept for layout        */
     uint8_t chance;     /* 0..100 %                                        */
     uint8_t action;     /* seq_lane_action_t                               */
     uint8_t jump;       /* JUMP target step, 0..255                        */
@@ -120,7 +118,7 @@ static inline int seq_lane_link_src(const seq_lane_step_t *s)
     return (int)((s->flags & 0x70u) >> 4);
 }
 
-/* One 16-step page of all 8 lanes (2048 bytes). */
+/* One 16-step page of all 8 lanes (1792 bytes). */
 typedef struct {
     seq_lane_step_t cell[SEQ_LANE_COUNT][SEQ_LANE_STEPS];
 } seq_lane_page_t;

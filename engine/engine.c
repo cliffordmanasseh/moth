@@ -278,15 +278,12 @@ ENGINE_RAMCODE static void voice_begin(engine_t *e, engine_voice_t *v, int track
      * stale, so a lane can never retarget a recycled voice. */
     if (++e->voice_uid == 0u) e->voice_uid = 1u;
     v->uid = e->voice_uid;
-    v->vibrato = 0;
-    v->pad_vib = 0;
     v->cents_cur = (float)cents;
     v->cents_step = 0.0f;
     v->cents_blocks = 0;
     v->pitch_applied = cents;
     v->bend = 0;
     v->pending_bend = 0;
-    v->vib_phase = 0;
     v->retiring = 0;
     v->use_snapshot = 0;
     v->age = age;
@@ -728,47 +725,32 @@ static void voice_set_pitch(engine_t *e, engine_voice_t *v, int note,
         v->vt->retune(v->state, note, (int16_t)c);
 }
 
-/* Block-rate pitch: the glide ramp plus the vibrato LFO.  Both write the one
- * per-voice cents offset every engine already accepts at note-on; the engine
- * only re-derives its frequency, so envelopes and phases are untouched.
+/* Block-rate pitch: the glide ramp writes the per-voice cents offset every
+ * engine already accepts at note-on; the engine only re-derives its
+ * frequency, so envelopes and phases are untouched.
  *
- * Vibrato formula (stated here because both the rate and the depth are
- * derived from the single 0..100 % value):
- *     depth = 50 cents * percent/100        (peak, so +-half a semitone)
- *     rate  = 5 Hz, sine LUT, phase advanced once per block
  * A glide_ms ramp divides the cents distance into blocks at 44.1 kHz:
  *     blocks = max(1, sample_rate * glide_ms / (1000 * 32))
  * and the ramp lands exactly on the target on the last block. */
 /* Once per voice per block, so it lives out of line in the high SRAM window
  * (the low .ramfunc window is full) rather than being inlined into
- * render_block.  The fast path returns immediately when neither ramp is on. */
+ * render_block.  The fast path returns immediately when no glide is running. */
 static ENGINE_RAMFUNC_HI void voice_pitch_block(engine_t *e,
                                                 engine_voice_t *v,
                                                 uint32_t frames)
 {
-    static float s_vib_sr = 0.0f;
-    static float s_vib_scale = 0.0f;
     float cur;
     int32_t want;
     int32_t applied;
 
-    if (!v->cents_blocks && !v->vibrato) return;
+    (void)e;
+    (void)frames;
+    if (!v->cents_blocks) return;
     cur = v->cents_cur;
     if (v->cents_blocks) {
         cur += v->cents_step;
         if (--v->cents_blocks == 0u) cur = (float)v->cents;
         v->cents_cur = cur;
-    }
-    if (v->vibrato) {
-        float depth = 50.0f * (float)v->vibrato * 0.01f;
-        float phase = (float)v->vib_phase * (6.28318531f / 4294967296.0f);
-
-        if (__builtin_expect(e->sample_rate != s_vib_sr, 0)) {
-            s_vib_sr = e->sample_rate;
-            s_vib_scale = (5.0f * 4294967296.0f) / s_vib_sr;
-        }
-        v->vib_phase += (uint32_t)((float)frames * s_vib_scale);
-        cur += depth * dsp_lut_sin_inl(phase);
     }
     cur += (float)v->bend;
     want = (int32_t)(cur >= 0.0f ? cur + 0.5f : cur - 0.5f);
@@ -783,7 +765,6 @@ static ENGINE_RAMFUNC_HI void voice_pitch_block(engine_t *e,
 
 uint32_t engine_note_on_lane_locked_cents(engine_t *e, int track, int note,
                                           float velocity, int16_t cents,
-                                          uint8_t vibrato,
                                           const engine_lock_t *locks, int n,
                                           int16_t bend)
 {
@@ -802,8 +783,6 @@ uint32_t engine_note_on_lane_locked_cents(engine_t *e, int track, int note,
         if (!v->active || v->retiring || v->pending) continue;
         if (v->owner != (uint8_t)track || (int)v->note != note) continue;
         if (v->age != e->age) continue;
-        v->vibrato = vibrato > 100u ? 100u : vibrato;
-        v->vib_phase = 0;
         if (bend != 0) {
             v->bend = bend;
             voice_set_pitch(e, v, note, v->cents_cur);
@@ -816,11 +795,10 @@ uint32_t engine_note_on_lane_locked_cents(engine_t *e, int track, int note,
 }
 
 uint32_t engine_note_on_lane_cents(engine_t *e, int track, int note,
-                                   float velocity, int16_t cents,
-                                   uint8_t vibrato)
+                                   float velocity, int16_t cents)
 {
     return engine_note_on_lane_locked_cents(e, track, note, velocity, cents,
-                                            vibrato, NULL, 0, 0);
+                                            NULL, 0, 0);
 }
 
 int engine_voice_alive(const engine_t *e, uint32_t handle)
@@ -829,7 +807,7 @@ int engine_voice_alive(const engine_t *e, uint32_t handle)
 }
 
 int engine_voice_retarget(engine_t *e, uint32_t handle, int note,
-                          int16_t cents, uint16_t glide_ms, uint8_t vibrato)
+                          int16_t cents, uint16_t glide_ms)
 {
     engine_voice_t *v = voice_lookup(e, handle);
     float old_pitch, start;
@@ -841,7 +819,6 @@ int engine_voice_retarget(engine_t *e, uint32_t handle, int note,
     if (cents < -ENGINE_CENTS_MAX) cents = -ENGINE_CENTS_MAX;
     old_pitch = (float)v->note * 100.0f + v->cents_cur;
     v->cents = cents;
-    v->vibrato = vibrato > 100u ? 100u : vibrato;
     /* The new note's offset starts at the distance to the old pitch, so the
      * first sample after the step continues exactly where the old note was. */
     start = old_pitch - (float)note * 100.0f;
@@ -897,7 +874,7 @@ int engine_voice_set_bend(engine_t *e, uint32_t handle, int16_t cents)
     if (cents < -ENGINE_CENTS_MAX) cents = -ENGINE_CENTS_MAX;
     if (v->bend == cents) return 0;
     v->bend = cents;
-    /* Re-apply now; a running glide or vibrato picks the bend up each block. */
+    /* Re-apply now; a running glide picks the bend up each block. */
     voice_set_pitch(e, v, (int)v->note, v->cents_cur);
     return 0;
 }
@@ -1536,7 +1513,7 @@ ENGINE_RAMCODE static void render_block(engine_t *e, float *left, float *right, 
             t = v->render_track;
             vt = v->vt;
             vp = voice_params(e, v);
-            if (__builtin_expect((v->cents_blocks | v->vibrato) != 0u, 0))
+            if (__builtin_expect(v->cents_blocks != 0u, 0))
                 voice_pitch_block(e, v, n);
             track_bus = bus[t];
             epoch = v->use_snapshot ? 0xFFFFFFFFu

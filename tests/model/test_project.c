@@ -53,7 +53,7 @@ static void test_model(void)
     proj_lane_t *lane;
 
     proj_init(p);
-    CHECK(p->version == 11, "version 11 (no swing, no note list)");
+    CHECK(p->version == 12, "version 12");
     CHECK(p->tempo == 120.0f, "default tempo");
     CHECK(p->track[0].pattern[0].length == 16u * PROJ_STEP_TICKS,
           "default pattern is one bar");
@@ -183,9 +183,7 @@ static void test_save_load(void)
         c->ratchet = 6;
         c->rslope = -60;
         c->rpitch = 5;
-        c->vibrato = 40;
         c->nudge = -12;
-        c->humanize = 30;
         c->chance = 65;
         c->action = SEQ_LANE_ACT_R_NOTE;
         c->jump = 11;
@@ -243,8 +241,7 @@ static void test_save_load(void)
         CHECK(c->flags == (SEQ_LANE_FLAG_ON | SEQ_LANE_FLAG_LOCKED) &&
               c->note == 43 && c->velocity == 117 && c->length == 180 &&
               c->glide == 45 && c->ratchet == 6 && c->rslope == -60 &&
-              c->rpitch == 5 && c->vibrato == 40 && c->nudge == -12 &&
-              c->humanize == 30 && c->chance == 65 &&
+              c->rpitch == 5 && c->nudge == -12 && c->chance == 65 &&
               c->action == SEQ_LANE_ACT_R_NOTE && c->jump == 11 &&
               c->cents == -37,
               "lane cell round-trips field for field");
@@ -1544,7 +1541,6 @@ static void test_join_chunks(void)
           mod_pin_set(3, 1, MOD_SRC_E1, (int)MOD_DEST_PAN, -55) >= 0,
           "join: two MOD pins");
     p->track[0].ugen.source = 7;
-    p->track[0].ugen.root = 36;
     p->track[0].ugen.scale = SEQ_UGEN_SCALE_CHROMATIC;
     p->track[0].ugen.oct_range = 3;
     p->track[0].ugen.seed = 777;
@@ -1588,9 +1584,9 @@ static void test_join_chunks(void)
           pins[1].depth == -55, "join: the second track's pins load too");
     CHECK(p->track[0].ugen.seed == 777 &&
           p->track[0].ugen.oct_range == 3 &&
-          p->track[0].ugen.root == 36 && p->track[0].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC &&
+          p->track[0].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC &&
           p->track[0].ugen.source == 7,
-          "join: the GEN SEED/OCT RANGE/root/scale load (P2UG v2)");
+          "join: the GEN SEED/OCT RANGE/scale load (P2UG v3)");
     CHECK(ses.bank[0].clip[ses_clip_index(0, 0)].used &&
           ses.bank[0].clip[ses_clip_index(0, 0)].steps == 32u &&
           ses.bank[0].clip[ses_clip_index(0, 0)].end_mode == SES_CLIP_STOP,

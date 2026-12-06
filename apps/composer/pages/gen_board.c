@@ -2,7 +2,7 @@
  * SOURCE carousel, the hardware actions and the USER_LOCK pads.
  *
  * The generator side is the unified core (seq/gen_unified.h): the
- * per-track state (source, armed, root, scale, voices, SEED, OCT RANGE,
+ * per-track state (source, armed, scale, voices, SEED, OCT RANGE,
  * the seven Algo values) lives in proj_track_t.ugen and the filled grid in
  * proj_pattern_t.lanes.  This file owns only the page: carousel focus, the
  * board's formatting and turn rules, FOLLOW, and keeping the STEP page's UI
@@ -139,7 +139,7 @@ int gen_board_user_locked(int track, int lane, int step)
     return seq_ugen_get_lock(proj_get(), t, pidx, lane, step) != 0;
 }
 
-/* The common knob values.  Root/scale/voices/seed/oct range come from the
+/* The common knob values.  Scale/voices/seed/oct range come from the
  * project state; zoom, steps and playhead are the page's step settings. */
 int gen_board_value_int(int track, int knob)
 {
@@ -148,7 +148,7 @@ int gen_board_value_int(int track, int knob)
 
     if (!u) return 0;
     switch (knob) {
-    case 0:  return 0;      /* retired ROOT: the project root (SETTINGS) */
+    case 0:  return 0;      /* K1 is empty: the root is the project's */
     case 1:  return u->scale == SEQ_UGEN_SCALE_CHROMATIC ? 1 : 0;
     case 2:  return (int)u->voices;
     case 3:  return (int)u->seed;
@@ -355,7 +355,7 @@ int gen_board_knob_map(int track, ui_knob_slot_t out[GEN_PARAM_COUNT])
         }
         ui_knob_slot_set_range(&out[knob], knob_label(t, knob), val,
                                raw, lo, hi, knob);
-        /* ROOT is retired: one project root, set in SETTINGS. */
+        /* K1 is empty: one project root, set in SETTINGS. */
         if (knob == 0 && ai < 0) out[knob].mapped = 0;
     }
     return 0;
@@ -509,7 +509,7 @@ int gen_board_knob(int track, int knob, int detents, int shift,
     } else {
         switch (knob) {
         case 0:
-            /* Retired ROOT: the root is the project's (SETTINGS). */
+            /* K1 is empty: the root is the project's (SETTINGS). */
             break;
         case 1: {
             /* SCALE: lock to the project scale, or play chromatic. */

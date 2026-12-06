@@ -681,7 +681,6 @@ static void step_cells(int lock_one)
     int placed = 0;
 
     p->track[0].ugen.source = GEN_SRC_STEP;
-    p->track[0].ugen.root = 60;
     p->track[0].ugen.scale = 0;
     step_lane_init();
     step_lane_enter(0, pat);
@@ -798,10 +797,8 @@ static void test_step(void)
     /* GEN source: the existing musical patch randomizer and mutate. */
     reset_all();
     p->track[0].ugen.source = GEN_SRC_EUCLID;
-    p->track[0].ugen.root = 57;
     p->track[0].ugen.scale = SEQ_UGEN_SCALE_CHROMATIC;
     {
-        uint8_t root = p->track[0].ugen.root;
         uint8_t scale = p->track[0].ugen.scale;
         uint8_t source = p->track[0].ugen.source;
 
@@ -809,8 +806,8 @@ static void test_step(void)
                                      &s_step_ops, &undo);
         CHECK(changed == 1 && p->track[0].ugen.source != GEN_SRC_STEP,
               "GEN randomize picks a generator");
-        CHECK(p->track[0].ugen.root == root && p->track[0].ugen.scale == scale,
-              "GEN randomize keeps root and scale");
+        CHECK(p->track[0].ugen.scale == scale,
+              "GEN randomize keeps the SCALE flag");
         changed = ui_randomize_apply(&s_c, UI_RAND_PAGE_STEP, 1, 0, -1, 2005u,
                                      &s_step_ops, &undo);
         CHECK(changed == 1 && p->track[0].ugen.source != GEN_SRC_STEP &&
@@ -1157,14 +1154,13 @@ static void test_gen_join(void)
     proj_project_t *p = proj_get();
     proj_pattern_t *pat;
     uint32_t seed0, key_seed;
-    int root0, scale0, changed, lane, step;
+    int scale0, changed, lane, step;
 
     reset_all();
     mod_init(44100.0f, 1u);
     p->scale_root = 2;
     p->scale_type = 1;
     p->track[0].ugen.source = GEN_SRC_EUCLID;
-    p->track[0].ugen.root = 24;         /* C1: the state's minimum root */
     p->track[0].ugen.scale = SEQ_UGEN_SCALE_CHROMATIC;
     p->track[0].ugen.seed = 321u;
     p->track[0].ugen.oct_range = 2;
@@ -1174,7 +1170,6 @@ static void test_gen_join(void)
     pat->lanes.zoom = SEQ_LANE_ZOOM_16;
     (void)gen_board_fill(0, pat, 0, GEN_FILL_COMMIT, NULL, NULL);
     CHECK(on_count(pat) > 0, "join: the generator track starts with notes");
-    root0 = (int)p->track[0].ugen.root;
     scale0 = (int)p->track[0].ugen.scale;
     seed0 = p->track[0].ugen.seed;
 
@@ -1182,9 +1177,8 @@ static void test_gen_join(void)
                                  &s_ops, &undo);
     CHECK(changed == 1 && undo == UI_RAND_UNDO_PATTERN,
           "join: GEN RANDOMIZE edits the generator track");
-    CHECK((int)p->track[0].ugen.root == root0 &&
-          (int)p->track[0].ugen.scale == scale0,
-          "join: RANDOMIZE keeps Root and Scale");
+    CHECK((int)p->track[0].ugen.scale == scale0,
+          "join: RANDOMIZE keeps the SCALE flag");
     CHECK(p->track[0].ugen.seed <= SEQ_UGEN_SEED_MAX,
           "join: RANDOMIZE leaves a SEED the knob can show (0..999)");
     CHECK(p->track[0].ugen.source != 0, "join: RANDOMIZE picks a generator");
@@ -1192,7 +1186,7 @@ static void test_gen_join(void)
      * succeeds when that is positive. */
     CHECK(changed == 1, "join: RANDOMIZE restamps the unlocked cells");
 
-    /* MUTATE: perturb unlocked steps, advance SEED by one, keep root/scale. */
+    /* MUTATE: perturb unlocked steps, advance SEED by one, keep the scale. */
     seed0 = p->track[0].ugen.seed;
     lane = 0;
     step = 0;
@@ -1207,9 +1201,8 @@ static void test_gen_join(void)
     CHECK(changed == 1, "join: GEN MUTATE edits unlocked steps");
     CHECK(p->track[0].ugen.seed == (seed0 + 1u) % (SEQ_UGEN_SEED_MAX + 1u),
           "join: MUTATE advances the SEED by one");
-    CHECK((int)p->track[0].ugen.root == root0 &&
-          (int)p->track[0].ugen.scale == scale0,
-          "join: MUTATE keeps Root and Scale");
+    CHECK((int)p->track[0].ugen.scale == scale0,
+          "join: MUTATE keeps the SCALE flag");
     {
         const seq_lane_step_t *c =
             seq_lane_cell_const(&pat->lanes, lane, step);

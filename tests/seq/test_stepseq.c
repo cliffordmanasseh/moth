@@ -35,7 +35,6 @@ typedef struct {
     uint8_t flags;
     int16_t cents;
     int glide_ms;
-    int vibrato;
     uint32_t tick;
 } cap_ev_t;
 
@@ -56,7 +55,6 @@ static void cap_emit(void *user, const seq_event_t *ev)
     c->ev[c->n].flags = ev->flags;
     c->ev[c->n].cents = ev->cents;
     c->ev[c->n].glide_ms = (int)ev->lane_glide_ms;
-    c->ev[c->n].vibrato = (int)ev->lane_vibrato;
     c->ev[c->n].tick = c->tick;
     c->n++;
 }
@@ -310,7 +308,6 @@ static void test_actions(void)
         c->note = 60;
         c->velocity = 100;
         c->length = 50;
-        c->humanize = 0;
         c->chance = 100;
     }
     pat.step[1][0].action = SEQ_LANE_ACT_SKIP;
@@ -363,7 +360,7 @@ static void test_actions(void)
 }
 
 /* The ratchet curve: rpitch rises across the burst in cents and rslope
- * moves the velocity per repeat; the glide/vibrato fields reach the event. */
+ * moves the velocity per repeat; the glide field reaches the event. */
 static void test_ratchet_curve(void)
 {
     seq_lane_pattern_t pat;
@@ -384,12 +381,9 @@ static void test_ratchet_curve(void)
     pat.step[0][0].ratchet = 4;
     pat.step[0][0].rslope = 100;
     pat.step[0][0].rpitch = 12;
-    pat.step[0][0].humanize = 0;
     pat.step[1][0].flags = SEQ_LANE_FLAG_ON;
     pat.step[1][0].note = 64;
     pat.step[1][0].glide = 45;
-    pat.step[1][0].vibrato = 40;
-    pat.step[1][0].humanize = 0;
     run_collect(&ss, &pat, &cap, NULL, 0, 2);
     for (i = 0; i < cap.n; i++) {
         if (cap.ev[i].lane == 0 && (cap.ev[i].flags & SEQ_EVF_ON) && n < 8)
@@ -413,8 +407,6 @@ static void test_ratchet_curve(void)
     CHECK(i < cap.n, "glide lane fires");
     if (i < cap.n) {
         CHECK(cap.ev[i].glide_ms == 450, "glide reaches the event in ms");
-        CHECK(cap.ev[i].vibrato == 0,
-              "lane VIBRATO is retired: a saved value no longer plays");
         CHECK((cap.ev[i].flags & SEQ_EVF_SLIDE) != 0,
               "a glide step carries the slide flag");
     }
@@ -477,32 +469,7 @@ static void test_ratchet_rate(void)
         if (cap.ev[i].lane == 0 && (cap.ev[i].flags & SEQ_EVF_ON) && n < 8)
             on[n++] = &cap.ev[i];
     CHECK(n == 4 && on[3]->tick - on[0]->tick < 12u,
-          "ratch AUTO (old files): the burst stays inside one step");
-}
-
-/* HUMANIZE is retired: a saved value no longer moves the attack. */
-static void test_humanize_retired(void)
-{
-    seq_lane_pattern_t pat;
-    seq_stepseq_t ss;
-    static cap_t cap;
-    int i, off_grid = 0;
-
-    seq_lane_pattern_defaults(&pat);
-    pat.steps = 16;
-    pat.zoom = SEQ_LANE_ZOOM_16;
-    pat.playhead = SEQ_PH_FWD;
-    for (i = 0; i < 16; i++) {
-        pat.step[0][i].flags = SEQ_LANE_FLAG_ON;
-        pat.step[0][i].note = 60;
-        pat.step[0][i].humanize = 100;
-    }
-    run_collect(&ss, &pat, &cap, NULL, 0, 16);
-    for (i = 0; i < cap.n; i++)
-        if ((cap.ev[i].flags & SEQ_EVF_ON) && (cap.ev[i].tick % 24u) != 0u &&
-            cap.ev[i].tick != 1u)
-            off_grid++;
-    CHECK(off_grid == 0, "humanize 100 % no longer jitters the timing");
+          "ratch AUTO: the burst stays inside one step");
 }
 
 static void test_jump(void)
@@ -540,7 +507,6 @@ static void test_nudge(void)
     pat.playhead = SEQ_PH_FWD;
     pat.seed = 3u;
     pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
-    pat.step[0][0].humanize = 0;
     pat.step[0][0].nudge = 50;      /* half a step late = +12 ticks */
     run_collect(&ss, &pat, &cap, NULL, 0, 2);
     ev = cap_first_on(&cap, 0);
@@ -569,7 +535,6 @@ static void test_determinism(void)
                       i == 3 ? SEQ_LANE_ACT_R_VEL :
                       i == 4 ? SEQ_LANE_ACT_RATCH : SEQ_LANE_ACT_PLAY);
         pat.step[i][(i * 3) % 7].chance = 80;
-        pat.step[i][(i * 3) % 7].humanize = 40;
     }
     na = run_collect(&a, &pat, &ca, sa, (int)sizeof sa, 24);
     nb = run_collect(&b, &pat, &cb, sb, (int)sizeof sb, 24);
@@ -613,7 +578,7 @@ static void apply_emit(void *user, const seq_event_t *ev)
 
 /* Two steps on one lane; the second has glide > 0 and the first is legato,
  * so the lane's voice must be retargeted.  The engine must still hold exactly
- * one voice, and the vibrato/glide must not produce a non-finite sample. */
+ * one voice, and the glide must not produce a non-finite sample. */
 static void test_lane_voice(void)
 {
     static seq_lane_pattern_t pat;
@@ -639,14 +604,11 @@ static void test_lane_voice(void)
     pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
     pat.step[0][0].note = 60;
     pat.step[0][0].length = 200;
-    pat.step[0][0].humanize = 0;
-    /* Step 1: note 72, glide 200 ms, vibrato 30 %. */
+    /* Step 1: note 72, glide 200 ms. */
     pat.step[0][1].flags = SEQ_LANE_FLAG_ON;
     pat.step[0][1].note = 72;
     pat.step[0][1].length = 50;
     pat.step[0][1].glide = 20;
-    pat.step[0][1].vibrato = 30;
-    pat.step[0][1].humanize = 0;
     seq_stepseq_cfg_defaults(&cfg);
     cfg.track = 0;
     seq_stepseq_bind(&ss, &pat, &cfg);
@@ -663,21 +625,20 @@ static void test_lane_voice(void)
     CHECK(engine_active_voices(&e) == 1,
           "the engine holds exactly one voice for the lane");
 
-    /* Render through the glide and vibrato: one voice, finite output. */
+    /* Render through the glide: one voice, finite output. */
     for (b = 0; b < 700; b++) {
         engine_render(&e, l, r, ENGINE_BLOCK_FRAMES);
         for (t = 0; t < ENGINE_BLOCK_FRAMES; t++) {
             if (!isfinite(l[t]) || !isfinite(r[t])) bad = 1;
         }
     }
-    CHECK(bad == 0, "glide + vibrato never produce NaN/Inf");
+    CHECK(bad == 0, "glide never produces NaN/Inf");
     CHECK(engine_track_active(&e, 0) >= 1, "the retargeted voice is still on");
 
     /* A legato step with no glide retargets in place too (TIE flag). */
     pat.step[0][2].flags = SEQ_LANE_FLAG_ON;
     pat.step[0][2].note = 67;
     pat.step[0][2].length = 200;
-    pat.step[0][2].humanize = 0;
     while (seq_stepseq_step(&ss) != 2)
         seq_stepseq_advance(&ss, 1, apply_emit, &ctx);
     seq_stepseq_advance(&ss, 2, apply_emit, &ctx);
@@ -724,7 +685,6 @@ static void init_all_on_pat(seq_lane_pattern_t *pat, int steps, int zoom)
         c->note = (uint8_t)(48 + (i % 24));
         c->velocity = 100;
         c->length = 50;
-        c->humanize = 0;
     }
 }
 
@@ -1016,12 +976,10 @@ static void test_glide_link(void)
     /* Lane 0: C4 on step 0.  Lanes 1 and 2 on step 1 both glide from it. */
     pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
     pat.step[0][0].note = 60;
-    pat.step[0][0].humanize = 0;
     pat.step[1][1].flags = (uint8_t)(SEQ_LANE_FLAG_ON | SEQ_LANE_FLAG_LINK |
                                      (0u << SEQ_LANE_LINK_SHIFT));
     pat.step[1][1].note = 72;
     pat.step[1][1].glide = 20;
-    pat.step[1][1].humanize = 0;
     pat.step[2][1] = pat.step[1][1];
     pat.step[2][1].note = 67;
     CHECK(seq_lane_link_src(&pat.step[1][1]) == 0, "the link names lane 0");
@@ -1098,10 +1056,10 @@ static void test_stolen_bend(void)
     cfg.track_polyphony[0] = 1;
     (void)engine_init(&e, &cfg);
     engine_flush_params(&e);
-    h = engine_note_on_lane_locked_cents(&e, 0, 60, 0.8f, 0, 0, NULL, 0, 700);
+    h = engine_note_on_lane_locked_cents(&e, 0, 60, 0.8f, 0, NULL, 0, 700);
     CHECK(h != ENGINE_VOICE_NONE && e.voices[h & 0xFFFFu].bend == 700,
           "a lane note starts with its bend");
-    h = engine_note_on_lane_locked_cents(&e, 0, 64, 0.8f, 0, 0, NULL, 0, 700);
+    h = engine_note_on_lane_locked_cents(&e, 0, 64, 0.8f, 0, NULL, 0, 700);
     CHECK(h == ENGINE_VOICE_NONE, "polyphony 1: the second note steals");
     for (b = 0; b < 40; b++) engine_render(&e, l, r, ENGINE_BLOCK_FRAMES);
     for (i = 0; i < 16; i++) {
@@ -1127,7 +1085,6 @@ int main(void)
     test_actions();
     test_ratchet_curve();
     test_ratchet_rate();
-    test_humanize_retired();
     test_jump();
     test_nudge();
     test_determinism();

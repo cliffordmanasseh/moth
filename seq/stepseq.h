@@ -10,9 +10,8 @@
  * existing lookahead/engine adapter unchanged:
  *
  *   - ev->lane carries the lane index + 1 (1..8).
- *   - ev->cents, lane_glide_ms (0..1000 ms), lane_vibrato (0..100 %) and
- *     lane_sample carry the step's pitch offset, glide, vibrato and sample
- *     slot.
+ *   - ev->cents, lane_glide_ms (0..1000 ms) and lane_sample carry the
+ *     step's pitch offset, glide and sample slot.
  *   - SEQ_EVF_SLIDE / SEQ_EVF_TIE on a note-on ask the adapter to retarget
  *     the lane's active voice instead of allocating a new one; the engine's
  *     per-voice cents ramp slews the pitch over the glide time.

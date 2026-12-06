@@ -62,16 +62,6 @@ const gen_param_t *gen_board_param(int source, int idx)
     return &s_param;
 }
 
-const char *gen_board_scale_name(int idx)
-{
-    return seq_ugen_scale_name(idx);
-}
-
-int gen_board_scale_type(int idx)
-{
-    return seq_ugen_scale_type(idx);
-}
-
 const char *gen_board_playhead_name(int idx)
 {
     return seq_lane_playhead_name(idx);

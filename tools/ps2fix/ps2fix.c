@@ -79,7 +79,7 @@ static int plain(const seq_lane_step_t *c)
 {
     return c->nudge == 0 && c->ratchet <= 1 && c->chance >= 100 &&
            c->action == 0 && c->rpitch == 0 && c->rslope == 0 &&
-           c->humanize == 0 && !(c->flags & SEQ_LANE_FLAG_SAMPLE);
+           !(c->flags & SEQ_LANE_FLAG_SAMPLE);
 }
 
 static int long_len(int n)

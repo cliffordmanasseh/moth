@@ -80,7 +80,6 @@ void seq_ugen_job_scale(const struct proj_project_s *p,
                         const seq_ugen_state_t *st, seq_ugen_job_t *job)
 {
     if (!job) return;
-    job->use_global = 1u;
     job->scale_root = (uint8_t)(p ? p->scale_root % 12u : 0u);
     job->scale_type = (uint8_t)(
         (!p || (st && st->scale == SEQ_UGEN_SCALE_CHROMATIC))
@@ -351,7 +350,6 @@ float seq_ugen_set_param_p(struct proj_project_s *p, int track, int pattern,
         if (!pi) return -1.0f;
         v = clampf(value, pi->min, pi->max);
         switch (idx) {
-        case SEQ_UGEN_P_ROOT: st->root = (uint8_t)fast_roundf(v); break;
         case SEQ_UGEN_P_SCALE:
             v = fast_roundf(v);
             st->scale = v >= 1.0f ? (uint8_t)SEQ_UGEN_SCALE_CHROMATIC

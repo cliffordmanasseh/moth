@@ -31,9 +31,7 @@ static const seq_lane_step_t k_step_default = {
     .ratchet = 1,
     .rslope = 0,
     .rpitch = 0,
-    .vibrato = 0,
     .nudge = 0,
-    .humanize = 0,              /* retired */
     .chance = 100,
     .action = SEQ_LANE_ACT_PLAY,
     .jump = 0,
@@ -97,9 +95,7 @@ static void seq_lane_sanitise(seq_lane_step_t *s)
                                        seq_lane_ratchet_rate(s));
     s->rslope = (int8_t)clamp_i(s->rslope, -100, 100);
     s->rpitch = (int8_t)clamp_i(s->rpitch, -12, 12);
-    s->vibrato = (uint8_t)clamp_i(s->vibrato, 0, 100);
     s->nudge = (int8_t)clamp_i(s->nudge, -50, 50);
-    s->humanize = (uint8_t)clamp_i(s->humanize, 0, 100);
     s->chance = (uint8_t)clamp_i(s->chance, 0, 100);
     s->action = (uint8_t)clamp_i(s->action, 0, SEQ_LANE_ACT_COUNT - 1);
     s->jump = (uint8_t)clamp_i(s->jump, 0, SEQ_LANE_MAX_STEPS - 1);

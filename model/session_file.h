@@ -48,7 +48,7 @@
 
 /* v2 adds the clip's automation-slot index and the P2ZA/P2ZB chunks.  A v1
  * session chunk set is rejected (no shim): the bank stays default. */
-#define SES_FILE_VERSION 2u
+#define SES_FILE_VERSION 3u
 
 /* Write every session chunk.  Returns 0, or -1 when the writer is full
  * (the caller reports "project too big"). */

@@ -11,10 +11,11 @@
 #define SES_FILE_SDRAM __attribute__((section(".session_bss"), aligned(16)))
 
 /* One clip record staging buffer: descriptor + 16 sparse pages. */
-static uint8_t s_clip_rec[16 + sizeof(ses_clip_t) + SES_MAX_PAGES * (2u + 16u + 16u * 128u)]
+static uint8_t s_clip_rec[16 + sizeof(ses_clip_t) +
+                          SES_MAX_PAGES * (2u + 16u + sizeof(seq_lane_step_t) * 128u)]
     SES_FILE_SDRAM;
 
-_Static_assert(sizeof(seq_lane_step_t) == 16, "cell is the file cell");
+_Static_assert(sizeof(seq_lane_step_t) == 14, "cell is the file cell");
 
 /* ---- little-endian field helpers --------------------------------------- */
 

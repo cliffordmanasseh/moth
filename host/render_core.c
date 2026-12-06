@@ -28,11 +28,11 @@ static void apply_event(engine_t *e, const script_event_t *ev)
     case SCRIPT_LANE_ON:
         s_lane[ev->track][ev->id & 7] =
             engine_note_on_lane_cents(e, ev->track, ev->note, ev->velocity,
-                                      0, 0);
+                                      0);
         break;
     case SCRIPT_LANE_GLIDE:
         (void)engine_voice_retarget(e, s_lane[ev->track][ev->id & 7],
-                                    ev->note, 0, (uint16_t)ev->value, 0);
+                                    ev->note, 0, (uint16_t)ev->value);
         break;
     case SCRIPT_LANE_OFF:
         engine_voice_release(e, s_lane[ev->track][ev->id & 7]);

@@ -220,7 +220,7 @@ static void test_gen_board_dispatch(void)
     u1_knob_mode_slots(0, out);
     for (k = 0; k < 15; k++)
         if (out[k].mapped) mapped++;
-    /* K1 is the retired ROOT (the root is the project's, SETTINGS). */
+    /* K1 is empty (the root is the project's, SETTINGS). */
     CHECK(mapped == 14 && !out[0].mapped,
           "GEN board: fourteen board knobs, K1 empty");
     CHECK(strcmp(out[1].label, "SCALE") == 0 &&
@@ -271,7 +271,7 @@ static void test_gen_board_dispatch(void)
     p->scale_root = 0;
     (void)u1_knob_mode_turn(0, 1, 0);
     CHECK(p->scale_type == 24 && p->scale_root == 0,
-          "GEN K1 (retired ROOT) never touches the project scale");
+          "GEN K1 (empty) never touches the project scale");
     CHECK(u1_knob_mode_turn(1, 1, 0) == 1 && gen_board_value_int(0, 1) == 1,
           "GEN board dispatch: K2 SCALE goes CHROM");
     CHECK(u1_knob_mode_turn(5, 1, 0) == 1 &&

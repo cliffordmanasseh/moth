@@ -274,7 +274,6 @@ static void emit_event(seq_stepseq_t *ss, seq_emit_fn emit, void *user,
                    : (uint8_t)SEQ_EVF_OFF;
     if (on) {
         out.lane_glide_ms = (uint16_t)((uint32_t)e->glide * 10u);
-        out.lane_vibrato = 0;           /* lane VIBRATO is retired */
         out.lane_sample = e->sample;
         out.lane_glide_from = e->glide_from;
     }
@@ -466,12 +465,8 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
         }
         if (gap < 1) gap = 1;
 
-        /* NUDGE shifts the attack by up to half a step either way.
-         * HUMANIZE is retired: a saved value no longer jitters the timing,
-         * but its draw is still taken so CHANCE and R-NOTE rolls of old
-         * patterns come out exactly as before. */
+        /* NUDGE shifts the attack by up to half a step either way. */
         delay = ((int32_t)c->nudge * (int32_t)d) / 100;
-        if (c->humanize > 0u) (void)nd(ss, SEQ_R_LANE_TIME);
         due = (int32_t)start + delay;
         if (due < (int32_t)ss->tick) due = (int32_t)ss->tick;
         if (first && due < (int32_t)start) due = (int32_t)start;
