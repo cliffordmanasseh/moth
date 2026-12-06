@@ -238,8 +238,8 @@ enum {
 #define FX_TRK_VALUE_COUNT (FX_MAX_TRACKS * FX_PARAM_TRK_COUNT)
 
 /* UX v2: the full 15-knob map shows only while Shift is held.  A Shift combo
- * (any other key, pad or the encoder) cancels it for that hold, so it never
- * hides the page the combo is acting on. */
+ * (any other key, pad, the encoder or a knob) cancels it for that hold, so it
+ * never hides the page the combo is acting on. */
 #define U1_SHIFT_MAP_DELAY_MS 350u
 
 /* Choice popup state (the AUTOM pickers). */
