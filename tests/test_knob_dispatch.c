@@ -56,6 +56,7 @@ uint8_t g_u1_rep_feel;
 int8_t g_u1_transpose[16];
 int8_t g_u1_finetune[16];
 float g_u1_trk_base_vol[16];
+uint8_t g_track_armed[PROJ_TRACKS] = {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
 uint8_t g_u1_trk_comp_amt[16];
 float g_u1_trk_send_c[16];
 uint32_t g_u3_rng = 1u;

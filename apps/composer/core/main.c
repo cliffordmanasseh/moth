@@ -200,6 +200,7 @@ void composer_lane_bends_clear(void)
 mod_audio_t g_mod_audio __attribute__((aligned(16)));
 static uint32_t mod_cycles_now(void) { return DWT_CYCCNT; }
 step_play_t *g_step_play;
+uint8_t g_track_armed[PROJ_TRACKS] UI_SDRAM;
 
 /* The lookahead tick hook runs in the control context for every produced
  * block; pass the live project so a loaded/set-swapped project is rebound
@@ -595,6 +596,7 @@ UI_SIZE void push_note(int track, int note, int velocity, int on)
     cmd_t c;
 
     if (note < 0 || note > 127) return;
+    if (on && track >= 0 && track < PROJ_TRACKS && !g_track_armed[track]) return;
     if (on) g_last_note = note;
     memset(&c, 0, sizeof c);
     c.type = on ? CMD_NOTE_ON : CMD_NOTE_OFF;
@@ -1160,9 +1162,12 @@ UI_SIZE void load_demo(void)
     ec.voice_budget = P1_VOICE_BUDGET;
     ec.max_voices = P1_MAX_VOICES;
     if (engine_init(&g_engine, &ec) != 0) return;
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < 16; i++) {
         (void)engine_patch_load(&g_engine, i, composer_presets[i].data,
                                 composer_presets[i].len);
+        g_track_armed[i] = 1u;
+        ui_sound_set_preset_chosen(i, 1);
+    }
     for (i = 0; i < 16; i++)
         engine_set_volume(&g_engine, i, g_engine.tracks[i].volume * 0.6f);
     /* Build the per-track coefficient caches before audio starts, so the
@@ -1421,6 +1426,7 @@ int main(void)
     ui_sound_set_sinks(u8_sound_param_sink, u8_sound_engine_sink,
                        u8_sound_note_sink, NULL);
     ui_sound_set_voice_sink(u8_sound_voice_sink, NULL);
+    ui_sound_set_channel_sinks(&s_u8_channel_sinks);
     ui_fxpage_set_sinks(&s_u11_fx_sinks, NULL);
     mod_view_set_sink(u1_mod_cmd_sink, NULL);
     {

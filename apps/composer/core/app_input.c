@@ -249,6 +249,7 @@ UI_SIZE static void u4_dispatch_mode_button(int mb, bool down)
         pc = ui_sound_page_count(&g_ui_ctx);
         pg = g_ui_ctx.page;
         if (pg + 1 >= pc) {
+            if (!ui_sound_preset_chosen(g_track)) return;
             g_u1_mod_overlay = 1;
             u4_sync_ui_ctx(1);
             ui_mod_enter(&g_ui_ctx);

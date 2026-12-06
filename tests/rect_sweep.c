@@ -242,6 +242,7 @@ static void sweep_sound(int engine_idx)
     tr->param_count = 0;
     s_c.page = 0;
     s_c.hl = 0;
+    ui_sound_set_preset_chosen(0, 1);
     ui_sound_enter(&s_c);
     {
         int n = ui_sound_page_count(&s_c);

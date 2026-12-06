@@ -2632,7 +2632,8 @@ int main(int argc, char **argv)
         uctx.track = 0;
         p->track[0].engine = (uint8_t)engine_type_find("fm");
         ui_sound_enter(&uctx);
-        uctx.page = 1;
+        ui_sound_set_preset_chosen(0, 1);
+        uctx.page = 2;
         p->track[0].param[1] = 1.0f;
         (void)ui_sound_knob(&uctx, 0, 1, 0);
         check(fabsf(p->track[0].param[1] - 1.25f) < 1e-4f,

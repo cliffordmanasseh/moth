@@ -39,6 +39,7 @@
  * byte and the small screen helpers; the frame calls the six ui_sound_*
  * entry points declared below. */
 #include "ui_mode.h"
+#include "model/preset_lib.h"
 
 #define UI_SOUND_ROWS        4   /* values on one Big Type page */
 #define UI_SOUND_SLOTS      16   /* preset pads per track */
@@ -84,6 +85,28 @@ void ui_sound_set_sinks(ui_sound_param_fn param, ui_sound_engine_fn engine,
 
 typedef void (*ui_sound_voice_fn)(void *user, int track, int mode);
 void ui_sound_set_voice_sink(ui_sound_voice_fn fn, void *user);
+
+/* Channel preset sinks for Page 2 (PRESETS): Filter, per-track MOD, track
+ * Insert FX and the synth track gate (armed = 1 after clicking INIT or a
+ * preset). */
+typedef struct {
+    void *user;
+    void (*filter_get)(void *user, int track, float out[DSP_FILTER_PARAMS]);
+    void (*filter_set)(void *user, int track, const float in[DSP_FILTER_PARAMS]);
+    void (*mod_get)(void *user, int track, mod_track_preset_t *out);
+    void (*mod_set)(void *user, int track, const mod_track_preset_t *in);
+    void (*ins_get)(void *user, int track, uint8_t *type, uint8_t *bypass,
+                    float p[FX_INS_PARAM_MAX]);
+    /* Returns 0 on success, < 0 if an insert pool is full or invalid. */
+    int (*ins_set)(void *user, int track, uint8_t type, uint8_t bypass,
+                   const float p[FX_INS_PARAM_MAX]);
+    void (*gate)(void *user, int track, int armed);
+} ui_sound_channel_sinks_t;
+
+void ui_sound_set_channel_sinks(const ui_sound_channel_sinks_t *sinks);
+int ui_sound_preset_chosen(int track);
+void ui_sound_set_preset_chosen(int track, int chosen);
+int ui_sound_is_preset_page(const ui_ctx_t *c);
 
 /* Project save/load access to the 16-slot bank.  A record is the
  * private slot layout (proj_preset_t), so no conversion is needed. */

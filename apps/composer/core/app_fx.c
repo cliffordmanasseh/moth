@@ -610,6 +610,110 @@ UI_SIZE float u10_filter_get(void *user, int track, int id)
     return p->filter[track].v[id];
 }
 
+UI_SIZE static void u8_ch_filter_get(void *user, int track,
+                                     float out[DSP_FILTER_PARAMS])
+{
+    proj_project_t *p = proj_get();
+
+    (void)user;
+    if (!out) return;
+    if (!p || track < 0 || track >= PROJ_TRACKS) {
+        dsp_filter_defaults(out);
+        return;
+    }
+    memcpy(out, p->filter[track].v, sizeof(float) * DSP_FILTER_PARAMS);
+}
+
+UI_SIZE static void u8_ch_filter_set(void *user, int track,
+                                     const float in[DSP_FILTER_PARAMS])
+{
+    proj_project_t *p = proj_get();
+
+    (void)user;
+    if (!p || !in || track < 0 || track >= PROJ_TRACKS) return;
+    for (int i = 0; i < DSP_FILTER_PARAMS; i++) {
+        cmd_t c;
+
+        p->filter[track].v[i] = in[i];
+        memset(&c, 0, sizeof c);
+        c.type = CMD_PARAM_SET;
+        c.domain = CMD_DOMAIN_FILTER;
+        c.scope = (uint8_t)track;
+        c.a = (uint16_t)i;
+        c.value = in[i];
+        if (cmd_push(&g_cmd, &c) != 0) g_drops++;
+    }
+    g_proj_dirty = 1;
+}
+
+UI_SIZE static void u8_ch_mod_get(void *user, int track,
+                                  mod_track_preset_t *out)
+{
+    (void)user;
+    if (out) mod_track_export(track, out);
+}
+
+UI_SIZE static void u8_ch_mod_set(void *user, int track,
+                                  const mod_track_preset_t *in)
+{
+    (void)user;
+    if (!in || track < 0 || track >= PROJ_TRACKS) return;
+    (void)mod_track_import(track, in);
+    g_proj_dirty = 1;
+}
+
+UI_SIZE static void u8_ch_ins_get(void *user, int track, uint8_t *type,
+                                  uint8_t *bypass, float p[FX_INS_PARAM_MAX])
+{
+    int t;
+
+    (void)user;
+    t = (int)(fx_track_control_get(track, FX_PARAM_TRK_INS_TYPE) + 0.5f);
+    if (t < 0 || t >= FX_INS_COUNT) t = FX_INS_OFF;
+    if (type) *type = (uint8_t)t;
+    if (bypass)
+        *bypass = fx_track_control_get(track, FX_PARAM_TRK_INS_BYPASS) >= 0.5f
+                  ? 1u : 0u;
+    if (p) {
+        for (int i = 0; i < FX_INS_PARAM_MAX; i++)
+            p[i] = fx_track_control_get(track, FX_PARAM_TRK_INS_P1 + i);
+    }
+}
+
+UI_SIZE static int u8_ch_ins_set(void *user, int track, uint8_t type,
+                                 uint8_t bypass,
+                                 const float p[FX_INS_PARAM_MAX])
+{
+    (void)user;
+    if (track < 0 || track >= PROJ_TRACKS || !p) return FX_CMD_BAD_ARG;
+    if (!fx_track_can_set_insert(track, (int)type)) return FX_CMD_POOL_FULL;
+    u11_fx_push(track, FX_PARAM_TRK_INS_TYPE, (float)type);
+    u11_fx_push(track, FX_PARAM_TRK_INS_BYPASS, bypass ? 1.0f : 0.0f);
+    for (int i = 0; i < FX_INS_PARAM_MAX; i++)
+        u11_fx_push(track, FX_PARAM_TRK_INS_P1 + i, p[i]);
+    g_proj_dirty = 1;
+    return FX_CMD_OK;
+}
+
+UI_SIZE static void u8_ch_gate(void *user, int track, int armed)
+{
+    (void)user;
+    if (track < 0 || track >= PROJ_TRACKS) return;
+    g_track_armed[track] = armed ? 1u : 0u;
+    u1_apply_track_audibility();
+}
+
+const ui_sound_channel_sinks_t s_u8_channel_sinks = {
+    NULL,
+    u8_ch_filter_get,
+    u8_ch_filter_set,
+    u8_ch_mod_get,
+    u8_ch_mod_set,
+    u8_ch_ins_get,
+    u8_ch_ins_set,
+    u8_ch_gate,
+};
+
 UI_SIZE void u8_sound_voice_sink(void *user, int track, int mode)
 {
     cmd_t c;

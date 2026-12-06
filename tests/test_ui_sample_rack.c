@@ -700,7 +700,7 @@ static void test_plumbing(proj_project_t *p, play_t *pl)
     }
     p->track[0].engine = (uint8_t)other;
     p->track[0].type = (uint8_t)other;
-    CHECK(ui_sound_page_count(&c) == 3, "the FM window is unchanged");
+    CHECK(ui_sound_page_count(&c) == 4, "the FM window is START/PRESETS/CORE/ENV");
 }
 
 static void test_selection_and_lift(proj_project_t *p, play_t *pl)

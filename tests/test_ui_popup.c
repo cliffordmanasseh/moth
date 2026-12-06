@@ -49,6 +49,7 @@ uint8_t g_u1_rep_feel;
 int8_t g_u1_transpose[16];
 int8_t g_u1_finetune[16];
 float g_u1_trk_base_vol[16];
+uint8_t g_track_armed[PROJ_TRACKS] = {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
 uint8_t g_u1_trk_comp_amt[16];
 float g_u1_trk_send_c[16];
 uint32_t g_u3_rng = 1u;
@@ -202,6 +203,7 @@ static void use_engine(const char *name, int page)
     proj_get()->track[0].param_count = 0;
     g_ui_ctx.track = 0;
     ui_sound_reset();
+    ui_sound_set_preset_chosen(0, 1);
     ui_sound_enter(&g_ui_ctx);
     g_ui_ctx.page = (int8_t)page;
     g_u1.page = page;
@@ -237,7 +239,7 @@ static void test_engines(void)
 
     /* FM core: a ratio in x, the algorithm as a numbered enum. */
     fresh();
-    use_engine("fm", 1);
+    use_engine("fm", 2);
     expect_turn(0, "x", "FM core: RATIO 1");
     drive(4, 0, 1);
     popup_text(4, name, sizeof name, value, sizeof value);
@@ -245,14 +247,14 @@ static void test_engines(void)
     CHECK(strstr(value, "ALG") == value, "FM core: algorithm reads ALG n");
 
     /* FM envelope page: decay in ms/s. */
-    use_engine("fm", 2);
+    use_engine("fm", 3);
     drive(1, 0, 1);
     popup_text(1, name, sizeof name, value, sizeof value);
     CHECK(has_unit(value, "ms") || has_unit(value, "s"),
           "FM env: DECAY in ms/s");
 
     /* Wavetable core: table enum name, tune st, detune ct. */
-    use_engine("wavetable", 1);
+    use_engine("wavetable", 2);
     drive(0, 0, 1);
     popup_text(0, name, sizeof name, value, sizeof value);
     CHECK(has_alpha(value), "WT core: O1 TABLE shows its list name");
@@ -272,7 +274,7 @@ static void test_engines(void)
 
     /* Drums: pitch env st, decay s, model enum name.  K0/K5 stay the
      * frame's VOL/TEMPO on this board, exactly as the user tested it. */
-    use_engine("drums2", 1);
+    use_engine("drums2", 2);
     expect_turn(1, "st", "DRM: P ENV");
     expect_turn(2, "s", "DRM: P DEC");
     drive(4, 0, 0);
@@ -500,6 +502,7 @@ static void test_audit(void)
         proj_get()->track[0].type = (uint8_t)type;
         proj_get()->track[0].param_count = 0;
         g_ui_ctx.track = 0;
+        ui_sound_set_preset_chosen(0, 1);
         ui_sound_enter(&g_ui_ctx);
         banks = ui_sound_page_count(&g_ui_ctx) - 1;
         for (int b = 1; b <= banks; b++) {

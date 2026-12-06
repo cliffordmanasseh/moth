@@ -114,6 +114,7 @@ static void fresh(ui_ctx_t *c, proj_project_t *p, play_t *pl)
     ui_textentry_close();
     ui_sound_reset();
     ui_sound_set_sinks(on_param, on_engine, on_note, &s_log);
+    ui_sound_set_preset_chosen(0, 1);
     ctx_init(c, p, pl);
     c->hl = 0;
     ui_sound_enter(c);
@@ -331,9 +332,9 @@ static void test_board_partition(proj_project_t *p, play_t *pl)
         banks = ui_sound_page_count(&c) - 1;   /* page 0 is the START page */
         memset(seen, 0, sizeof seen);
         CHECK(banks >= 1, "every engine has at least one bank");
-        if (ui_sound_bank_section(&c, 0) == 4)
-            CHECK(ui_sound_page_count(&c) == 3 && banks == 2,
-                  "the CORE/ENV engines have exactly three pages");
+        if (ui_sound_bank_section(&c, 0) == 11)
+            CHECK(ui_sound_page_count(&c) == 4 && banks == 3,
+                  "the PRESETS/CORE/ENV engines have four pages");
         if (ui_sound_bank_section(&c, 0) == 7)
             CHECK(ui_sound_page_count(&c) == 5 && banks == 4,
                   "the sample engine has five pages: START RACK PLAY LOOP SHAPE");
@@ -355,8 +356,8 @@ static void test_board_partition(proj_project_t *p, play_t *pl)
             int mapped = 0;
 
             /* Sections: SOURCE..FX, then the fixed page plans (CORE, ENV,
-             * DYNAMICS, the sample engine's RACK/PLAY/LOOP/SHAPE). */
-            CHECK(sec >= 0 && sec <= 10, "a bank has a section");
+             * DYNAMICS, the sample engine's RACK/PLAY/LOOP/SHAPE, PRESETS). */
+            CHECK(sec >= 0 && sec <= 11, "a bank has a section");
             if (sec <= 3 && last_sec <= 3 && last_sec >= 0)
                 CHECK(sec >= last_sec,
                       "banks follow SOURCE -> FILTER -> AMP -> FX");
@@ -384,9 +385,8 @@ static void test_board_partition(proj_project_t *p, play_t *pl)
                 CHECK(id < params, "a cell names a parameter of the engine");
                 if (id >= 0 && id < ENGINE_MAX_PARAMS) seen[id]++;
             }
-            /* The sample engine's RACK page is the one knob-free bank (the
-             * cassette loader is encoder and buttons only). */
-            CHECK(mapped > 0 || sec == 7, "no bank is empty");
+            /* The sample engine's RACK page and synth PRESETS page are knob-free. */
+            CHECK(mapped > 0 || sec == 7 || sec == 11, "no bank is empty");
         }
         {
             int core_env = fixed_pages(&c);
@@ -463,11 +463,12 @@ static void test_board_pins(proj_project_t *p, play_t *pl)
         c.p->track[0].type = (uint8_t)wt;
         c.p->track[0].param_count = 0;
         ui_sound_enter(&c);
-        CHECK(ui_sound_page_count(&c) == 3 &&
-              full15_bank(&c, 0) && full15_bank(&c, 1),
-              "the wavetable banks are CORE and ENV, not the generic banks");
-        CHECK(ui_sound_page_count(&c) == 3,
-              "the wavetable has START, CORE and ENV only");
+        CHECK(ui_sound_page_count(&c) == 4 &&
+              ui_sound_bank_section(&c, 0) == 11 &&
+              full15_bank(&c, 1) && full15_bank(&c, 2),
+              "the wavetable banks are PRESETS, CORE and ENV");
+        CHECK(ui_sound_page_count(&c) == 4,
+              "the wavetable has START, PRESETS, CORE and ENV only");
     }
 }
 
@@ -820,9 +821,9 @@ static void test_arc_matches_norm(proj_project_t *p, play_t *pl,
     tr->type = tr->engine;
     tr->param_count = 0;
     ui_sound_enter(&c);
-    c.page = 1;
+    c.page = 2;
     for (int k = 0; k < 15; k++) {
-        int id = ui_sound_cell_param(&c, 0, k);
+        int id = ui_sound_cell_param(&c, 1, k);
         const engine_param_info_t *pi;
         float vals[3];
         int knob;
@@ -901,8 +902,8 @@ static void test_board_hero(proj_project_t *p, play_t *pl)
           "the hero band shows the highlighted label and value");
 
     /* A/B walk the mapped cells and wrap. */
-    c.page = 1;                                  /* bank 0 = the CORE page */
-    c.hl = (int8_t)ui_sound_first_cell(&c, 0);
+    c.page = 2;                                  /* bank 1 = the CORE page */
+    c.hl = (int8_t)ui_sound_first_cell(&c, 1);
     {
         int first = c.hl;
         int seen_cells = 0;
@@ -1336,6 +1337,7 @@ static void test_sinks_survive_first_enter(proj_project_t *p, play_t *pl)
     ui_sound_set_sinks(on_param, on_engine, on_note, &s_log);
     ctx_init(&c, p, pl);
     ui_sound_enter(&c);            /* first touch: !ready -> reset */
+    ui_sound_set_preset_chosen(0, 1);
 
     select_param(&c, WT_DETUNE);
     ui_sound_encoder(&c, 1);
@@ -1406,7 +1408,7 @@ static void test_labels_fit(proj_project_t *p, play_t *pl)
     ui_dl_t dl;
 
     fresh(&c, p, pl);
-    c.page = 1;                           /* the wavetable CORE board */
+    c.page = 2;                           /* the wavetable CORE board */
     c.hl = 1;
     draw_sound(&c, &dl);
     for (int i = 0; i < dl.count; i++) {
@@ -1580,16 +1582,16 @@ static void test_wt_env_page(proj_project_t *p, play_t *pl)
     tr->engine = (uint8_t)wt;
     tr->type = (uint8_t)wt;
     ui_sound_enter(&c);
-    c.page = 2;                          /* SOUND page 3 = the ENV bank */
+    c.page = 3;                          /* SOUND page 4 = the ENV bank */
     CHECK(ui_sound_env_engine(&c) == 2, "the wavetable owns the ENV page");
     CHECK(ui_sound_env_page(&c) == 1, "the ENV page is recognised");
     CHECK(ui_sound_env_target_count(&c) == WTENV_TARGETS,
           "nine wavetable targets");
-    CHECK(ui_sound_cell_param(&c, 1, 0) == SND_ENV_A &&
-          ui_sound_cell_param(&c, 1, 4) == SND_ENV_TGT &&
-          ui_sound_cell_param(&c, 1, 14) == SND_RAND,
+    CHECK(ui_sound_cell_param(&c, 2, 0) == SND_ENV_A &&
+          ui_sound_cell_param(&c, 2, 4) == SND_ENV_TGT &&
+          ui_sound_cell_param(&c, 2, 14) == SND_RAND,
           "the wavetable ENV row follows the brief");
-    CHECK(ui_sound_cell_param(&c, 1, 0) >= -18,
+    CHECK(ui_sound_cell_param(&c, 2, 0) >= -18,
           "the cells are mapped");
     /* Row 1 edits the GLOBAL AMP envelope's engine parameters. */
     tr->param[WT_A_ATTACK] = 0.005f;
@@ -1729,7 +1731,7 @@ static void test_wt_env_knob_map(proj_project_t *p, play_t *pl)
         tr->engine = (uint8_t)wt;
         tr->type = (uint8_t)wt;
         ui_sound_enter(&c);
-        c.page = 2;
+        c.page = 3;
         wt_env_reset_all();
         wt_env_set(c.track, WTENV_O1_POS, ENVX_A, 0.05f);   /* a marker on
                                                              * another target */
@@ -1830,7 +1832,7 @@ static void test_env_detent_moves(proj_project_t *p, play_t *pl)
         tr->engine = (uint8_t)type;
         tr->type = (uint8_t)type;
         ui_sound_enter(&c);
-        c.page = 2;
+        c.page = 3;
         if (e) fm_env_reset_all(); else wt_env_reset_all();
         for (i = 0; i < 2 * WTENV_TARGETS; i++) {
             if (ui_sound_env_target(&c) == target) break;
@@ -2004,7 +2006,7 @@ static void test_fm_env_knob_map(proj_project_t *p, play_t *pl)
         tr->engine = (uint8_t)fm;
         tr->type = (uint8_t)fm;
         ui_sound_enter(&c);
-        c.page = 2;
+        c.page = 3;
         fm_env_reset_all();
         fm_env_set(c.track, FMENV_GLOBAL_PITCH, FMENV_A, 0.05f);
         for (knob = 0; knob < 2 * FMENV_TARGETS; knob++) {
@@ -2093,23 +2095,27 @@ static void test_drum_pages(proj_project_t *p, play_t *pl)
     tr->param_count = 0;
     ui_sound_enter(&c);
 
-    CHECK(ui_sound_page_count(&c) == 3,
-          "the drum SOUND window is START, CORE, DYNAMICS (x/3)");
-    CHECK(ui_sound_bank_section(&c, 0) == 4 &&
-          strcmp(ui_sound_bank_name(&c, 0), "CORE") == 0,
-          "bank 0 is the CORE board");
-    CHECK(ui_sound_bank_section(&c, 1) == 6 &&
-          strcmp(ui_sound_bank_name(&c, 1), "DYNAMICS") == 0,
-          "bank 1 is the DYNAMICS board");
-    for (int b = 0; b < 2; b++)
+    CHECK(ui_sound_page_count(&c) == 4,
+          "the drum SOUND window is START, PRESETS, CORE, DYNAMICS (x/4)");
+    CHECK(ui_sound_bank_section(&c, 0) == 11 &&
+          strcmp(ui_sound_bank_name(&c, 0), "PRESETS") == 0,
+          "bank 0 is the PRESETS carousel");
+    CHECK(ui_sound_bank_section(&c, 1) == 4 &&
+          strcmp(ui_sound_bank_name(&c, 1), "CORE") == 0,
+          "bank 1 is the CORE board");
+    CHECK(ui_sound_bank_section(&c, 2) == 6 &&
+          strcmp(ui_sound_bank_name(&c, 2), "DYNAMICS") == 0,
+          "bank 2 is the DYNAMICS board");
+    for (int b = 1; b <= 2; b++)
         CHECK(ui_sound_first_cell(&c, b) >= 0 &&
               ui_sound_cell_param(&c, b, ui_sound_first_cell(&c, b)) >= 0,
               "both drum boards have mapped cells");
 
     /* Every parameter sits on the page/knob the header's page tables
      * name, exactly once; a blank table slot is a blank cell. */
-    for (int page = 0; page < 2; page++) {
-        const int8_t *tab = page == 0 ? drum_page_core : drum_page_dynamics;
+    for (int b = 0; b < 2; b++) {
+        const int8_t *tab = b == 0 ? drum_page_core : drum_page_dynamics;
+        int page = b + 1;
 
         for (int knob = 0; knob < DRUM_PAGE_KNOBS; knob++) {
             int pi = tab[knob];
@@ -2142,7 +2148,7 @@ static void test_drum_pages(proj_project_t *p, play_t *pl)
         int model = engine_ui_param_id(type, "model");
         float stock[DRUM_PARAM_COUNT];
 
-        c.page = 1;
+        c.page = 2;
         tr->param[tune] = 77.0f;
         ui_sound_drum_param_edited(&c, tune, 52.0f);
         tr->param[model] = (float)DRUM_MODEL_SNARE;
@@ -2169,7 +2175,7 @@ static void test_drum_pages(proj_project_t *p, play_t *pl)
     {
         ui_knob_slot_t slots[15];
 
-        c.page = 2;
+        c.page = 3;
         ui_sound_knob_map(&c, slots);
         CHECK(slots[14].kind == UI_CELL_DISCRETE &&
               (slots[14].flags & UI_CELL_NO_RAND),
@@ -2178,10 +2184,10 @@ static void test_drum_pages(proj_project_t *p, play_t *pl)
 
     /* K0 and K5 are freed on both drum pages; MODEL, TRIG and RAND take the
      * discrete-knob path (one detent = one step). */
-    c.page = 1;
+    c.page = 2;
     CHECK(ui_sound_core_page(&c) == 1, "CORE frees K0/K5");
     CHECK(ui_sound_knob_discrete(&c, 4) == 1, "MODEL is a discrete knob");
-    c.page = 2;
+    c.page = 3;
     CHECK(ui_sound_core_page(&c) == 1, "DYNAMICS frees K0/K5");
     if (have == DRUM_PARAM_COUNT)
         CHECK(ui_sound_knob_discrete(&c, 14) == 1, "RAND is a discrete knob");
@@ -2238,7 +2244,7 @@ static void test_drum_pages(proj_project_t *p, play_t *pl)
     /* Dispatch: each plain knob writes exactly the parameter printed on its
      * cell.  MODEL also loads the model defaults; RAND also applies the
      * randomizer, as specified. */
-    for (int b = 0; b < 2; b++) {
+    for (int b = 1; b <= 2; b++) {
         c.page = (int8_t)(b + 1);
         for (int k = 0; k < 15; k++) {
             int id = ui_sound_cell_param(&c, b, k);
@@ -2287,7 +2293,7 @@ static void test_drum_pages(proj_project_t *p, play_t *pl)
         ui_dl_t dl;
         int im = engine_ui_param_id(type, "model");
 
-        c.page = 1;
+        c.page = 2;
         c.hl = 4;
         tr->param[im] = 0.0f;
         ui_sound_button(&c, UI_BTN_ENC, true);
@@ -2360,11 +2366,11 @@ static void test_drum_shots(proj_project_t *p, play_t *pl, const char *dir)
         for (int i = 0; i < DRUM_PARAM_COUNT && i < PROJ_PARAMS; i++)
             tr->param[i] = v[i];
         tr->param_count = DRUM_PARAM_COUNT;
-        c.page = 1;
+        c.page = 2;
         c.hl = 4;
         shot(&c, dir, mm[m].name, "DRUMS CORE");
     }
-    c.page = 2;
+    c.page = 3;
     c.hl = 0;
     shot(&c, dir, "24drums_dynamics", "DRUMS DYNAMICS");
 }
@@ -2417,7 +2423,7 @@ static void test_rational_snap_and_fine(proj_project_t *p, play_t *pl)
     tr = &p->track[0];
     tr->engine = (uint8_t)fm;
     ui_sound_enter(&c);
-    c.page = 1;
+    c.page = 2;
     c.hl = 0; /* RATIO 1 */
     tr->param[r1] = 1.0f;
     (void)ui_sound_knob(&c, 0, 1, 0);
@@ -2476,6 +2482,190 @@ static void test_rational_snap_and_fine(proj_project_t *p, play_t *pl)
           "semitone normal -1 from 13.30 snaps to 13.00 st");
 }
 
+typedef struct {
+    float filter[DSP_FILTER_PARAMS];
+    mod_track_preset_t mod;
+    uint8_t ins_type;
+    uint8_t ins_bypass;
+    float ins_p[FX_INS_PARAM_MAX];
+    int gate_calls;
+    int last_armed;
+    int filter_sets;
+    int mod_sets;
+    int ins_sets;
+} fake_ch_state_t;
+
+static fake_ch_state_t s_ch;
+
+static void ch_filter_get(void *u, int t, float out[DSP_FILTER_PARAMS])
+{
+    (void)u; (void)t;
+    memcpy(out, s_ch.filter, sizeof s_ch.filter);
+}
+static void ch_filter_set(void *u, int t, const float in[DSP_FILTER_PARAMS])
+{
+    (void)u; (void)t;
+    memcpy(s_ch.filter, in, sizeof s_ch.filter);
+    s_ch.filter_sets++;
+}
+static void ch_mod_get(void *u, int t, mod_track_preset_t *out)
+{
+    (void)u; (void)t;
+    *out = s_ch.mod;
+}
+static void ch_mod_set(void *u, int t, const mod_track_preset_t *in)
+{
+    (void)u; (void)t;
+    s_ch.mod = *in;
+    s_ch.mod_sets++;
+}
+static void ch_ins_get(void *u, int t, uint8_t *type, uint8_t *bypass,
+                       float p[FX_INS_PARAM_MAX])
+{
+    (void)u; (void)t;
+    *type = s_ch.ins_type;
+    *bypass = s_ch.ins_bypass;
+    memcpy(p, s_ch.ins_p, sizeof s_ch.ins_p);
+}
+static int ch_ins_set(void *u, int t, uint8_t type, uint8_t bypass,
+                      const float p[FX_INS_PARAM_MAX])
+{
+    (void)u; (void)t;
+    s_ch.ins_type = type;
+    s_ch.ins_bypass = bypass;
+    memcpy(s_ch.ins_p, p, sizeof s_ch.ins_p);
+    s_ch.ins_sets++;
+    return 0;
+}
+static void ch_gate(void *u, int t, int armed)
+{
+    (void)u; (void)t;
+    s_ch.gate_calls++;
+    s_ch.last_armed = armed;
+}
+
+static void test_preset_carousel_and_gating(proj_project_t *p, play_t *pl)
+{
+    static const ui_sound_channel_sinks_t ch_sinks = {
+        NULL, ch_filter_get, ch_filter_set, ch_mod_get, ch_mod_set,
+        ch_ins_get, ch_ins_set, ch_gate
+    };
+    ui_ctx_t c;
+    ui_dl_t dl;
+    uint8_t led[8][16];
+    int fm = engine_type_find("fm");
+
+    proj_init(p);
+    play_init(pl, p);
+    memset(&s_log, 0, sizeof s_log);
+    memset(&s_ch, 0, sizeof s_ch);
+    dsp_filter_defaults(s_ch.filter);
+    mod_track_preset_defaults(&s_ch.mod);
+    preset_lib_reset();
+    ui_textentry_close();
+    ui_sound_reset();
+    ui_sound_set_sinks(on_param, on_engine, on_note, &s_log);
+    ui_sound_set_channel_sinks(&ch_sinks);
+    ctx_init(&c, p, pl);
+    p->track[0].engine = (uint8_t)fm;
+    p->track[0].type = (uint8_t)fm;
+    p->track[0].param_count = 0;
+
+    /* Entering a fresh synth track opens on Page 2 (PRESETS) and is gated. */
+    ui_sound_enter(&c);
+    CHECK(ui_sound_preset_chosen(0) == 0, "fresh synth track starts gated");
+    CHECK(c.page == 1 && ui_sound_is_preset_page(&c),
+          "gated synth opens on Page 2 (PRESETS)");
+    draw_sound(&c, &dl);
+    CHECK(dl_has_contains(&dl, "INIT"), "PRESETS carousel starts at INIT");
+
+    /* Keyboard pads and knobs are gated while no preset is chosen. */
+    s_log.notes = 0;
+    ui_sound_pad(&c, 7, 0, 100, true);
+    CHECK(s_log.notes == 0, "keyboard pads silent while gated");
+    ui_sound_leds(&c, led);
+    CHECK(!ui_led_is_lit(led[7][0]), "keyboard LEDs dark while gated");
+    CHECK(ui_sound_knob(&c, 1, 1, 0) == 0, "knobs inert while gated");
+
+    /* Empty user slot click stays on PRESETS and stays gated. */
+    ui_sound_encoder(&c, 1);
+    ui_sound_button(&c, UI_BTN_ENC, true);
+    CHECK(c.page == 1 && ui_sound_preset_chosen(0) == 0,
+          "clicking an empty user slot keeps synth gated");
+
+    /* Return to INIT (0) and click: loads full channel preset, arms, jumps to CORE (page 2). */
+    ui_sound_encoder(&c, -1);
+    ui_sound_button(&c, UI_BTN_ENC, true);
+    CHECK(ui_sound_preset_chosen(0) == 1, "clicking INIT unlocks synth");
+    CHECK(s_ch.last_armed == 1 && s_ch.filter_sets == 1 &&
+          s_ch.mod_sets == 1 && s_ch.ins_sets == 1,
+          "INIT applies Filter, MOD, Insert FX and arms track");
+    CHECK(c.page == 2, "clicking INIT jumps straight to CORE (page 3)");
+
+    /* Keyboard and knobs now work. */
+    s_log.notes = 0;
+    ui_sound_pad(&c, 7, 0, 100, true);
+    CHECK(s_log.notes == 1, "keyboard pads sound after choosing INIT");
+    ui_sound_pad(&c, 7, 0, 0, false);
+
+    /* Modify Filter/MOD/Insert and store into User slot 1 via PRESETS page. */
+    s_ch.filter[DSP_FILTER_CUTOFF] = 33.0f;
+    s_ch.mod.pin[0].src = MOD_SRC_L2;
+    s_ch.mod.pin[0].dest = MOD_DEST_PAN;
+    s_ch.mod.pin[0].depth = -50;
+    s_ch.mod.lfo[1].rate_hz = 6.2f;
+    s_ch.ins_type = FX_INS_OVERDRIVE;
+    s_ch.ins_p[0] = 0.6f;
+
+    c.page = 1;
+    c.shift = 1;
+    ui_sound_button(&c, UI_BTN_ENC, true); /* Shift+Push stores user preset */
+    c.shift = 0;
+    ui_textentry_button(&c, UI_BTN_ENC, true); /* confirm name */
+    CHECK(preset_lib_slot_used(PRESET_BANK_FM, PRESET_LIB_FACTORY) == 1,
+          "Shift+Push on PRESETS stores into User slot 1");
+
+    /* Switch engine on START to WT -> resets gate; switch back to FM and load User 1. */
+    c.page = 0;
+    ui_sound_encoder(&c, -1);
+    CHECK(ui_sound_preset_chosen(0) == 0 && s_ch.last_armed == 0,
+          "switching engine re-gates the track");
+
+    p->track[0].engine = (uint8_t)fm;
+    p->track[0].type = (uint8_t)fm;
+    p->track[0].param_count = 0;
+    dsp_filter_defaults(s_ch.filter);
+    mod_track_preset_defaults(&s_ch.mod);
+    s_ch.ins_type = FX_INS_OFF;
+    ui_sound_enter(&c);
+    CHECK(c.page == 1 && ui_sound_preset_chosen(0) == 0,
+          "re-entering gated FM track starts on PRESETS");
+
+    ui_sound_encoder(&c, 1); /* USR 01 */
+    ui_sound_button(&c, UI_BTN_ENC, true);
+    CHECK(ui_sound_preset_chosen(0) == 1 && c.page == 2,
+          "clicking USR 01 unlocks and jumps to CORE");
+    CHECK(fabsf(s_ch.filter[DSP_FILTER_CUTOFF] - 33.0f) < 1e-4f,
+          "loaded user preset restores Filter");
+    CHECK(s_ch.mod.pin[0].src == MOD_SRC_L2 && s_ch.mod.pin[0].depth == -50 &&
+          fabsf(s_ch.mod.lfo[1].rate_hz - 6.2f) < 1e-4f,
+          "loaded user preset restores per-track MOD + LFO");
+    CHECK(s_ch.ins_type == FX_INS_OVERDRIVE &&
+          fabsf(s_ch.ins_p[0] - 0.6f) < 1e-4f,
+          "loaded user preset restores Insert FX");
+
+    /* Shift+Fill on PRESETS clears the user slot. */
+    c.page = 1;
+    c.shift = 1;
+    ui_sound_button(&c, UI_BTN_FILL, true);
+    c.shift = 0;
+    CHECK(preset_lib_slot_used(PRESET_BANK_FM, PRESET_LIB_FACTORY) == 0,
+          "Shift+Fill clears the user slot");
+
+    ui_sound_set_channel_sinks(NULL);
+    ui_sound_reset();
+}
+
 int main(int argc, char **argv)
 {
     proj_project_t *p = proj_get();
@@ -2516,6 +2706,7 @@ int main(int argc, char **argv)
     test_smp_env_target_switch(p, &pl);
     test_drum_pages(p, &pl);
     test_rational_snap_and_fine(p, &pl);
+    test_preset_carousel_and_gating(p, &pl);
     test_shots(p, &pl, shots);
     test_drum_shots(p, &pl, shots);
 

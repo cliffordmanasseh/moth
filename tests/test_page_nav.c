@@ -24,6 +24,8 @@ static int checks, fails;
 } while (0)
 
 int ui_sound_page_count(const ui_ctx_t *c) { (void)c; return 3; }
+int ui_sound_preset_chosen(int track) { (void)track; return 1; }
+int ui_sound_is_preset_page(const ui_ctx_t *c) { (void)c; return 0; }
 void ui_sound_leave_choice(ui_ctx_t *c) { (void)c; }
 int ui_sound_first_cell(const ui_ctx_t *c, int bank)
 {
