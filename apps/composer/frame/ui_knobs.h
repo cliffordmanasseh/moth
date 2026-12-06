@@ -19,9 +19,9 @@
 #include "mapping.h"
 #include "ui_mode.h"
 
-/* The 13 contextual knobs in physical order.  K0 (master/cue) and K5
- * (tempo) are fixed on every screen, so a contextual map addresses the
- * printed knobs 1,2,3,4,6,7,8,9,10,11,12,13,14. */
+/* The 13 contextual knobs in physical order.  On screens that leave K0/K5
+ * free they are master/cue and tempo; a page that owns the whole board can
+ * still use every slot.  This helper list skips the two fixed positions. */
 static const int8_t ui_knob_ctx13[13] __attribute__((unused)) = {
     1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14
 };
