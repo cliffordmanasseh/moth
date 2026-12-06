@@ -1255,20 +1255,44 @@ UI_SIZE static void composer_fresh_state(void)
     g_u1.playing = 0;
 }
 
+#if SOAK
+/* NEW PROJECT trace (SOAK image only): how long each stage took and where
+ * a refused NEW stopped. */
+static void new_trace(const char *stage, uint32_t t0)
+{
+    char line[80];
+
+    ui_snprintf(line, sizeof line, "NEW %s %ums play=%d st=%s", stage,
+                (unsigned)(hal_millis() - t0), g_playing, g_status);
+    usb_syslog_emit(line);
+}
+#define NEW_TRACE(stage) new_trace(stage, t_new)
+#else
+#define NEW_TRACE(stage) ((void)0)
+#endif
+
 UI_SIZE static int u4_proj_io_new(void *user)
 {
     int was_playing = g_playing;
+    uint32_t t_new = hal_millis();
 
     (void)user;
+    (void)t_new;
+    NEW_TRACE("begin");
     if (cue_state() != CUE_IDLE)
         cue_cancel();
     audio_quiesce_for_fx_reset();       /* see u4_proj_io_load */
     if (proj_swap_backup() != 0)
         g_proj_swap_valid = 0;
+    NEW_TRACE("backup");
     if (seq_stop_for_io() != 0) {
         g_engine_hold = 0;
         seq_resume(was_playing);
         g_proj_swap_valid = 0;
+        NEW_TRACE("refused");
+        /* g_status names the reason (SEQ BUSY / SEQ CMD FULL). */
+        u3_toast("NEW FAILED", g_status);
+        g_ui_sent_sig = 0;
         return -1;
     }
     audio_quiesce_for_fx_reset();
@@ -1282,6 +1306,8 @@ UI_SIZE static int u4_proj_io_new(void *user)
     u1_sync_project_state();
     u1_apply_track_audibility();
     ui_snprintf(g_status, sizeof g_status, "NEW PROJECT");
+    NEW_TRACE("done");
+    g_ui_sent_sig = 0;
     return 0;
 }
 

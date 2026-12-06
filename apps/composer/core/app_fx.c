@@ -700,7 +700,7 @@ UI_SIZE static void u8_ch_gate(void *user, int track, int armed)
     (void)user;
     if (track < 0 || track >= PROJ_TRACKS) return;
     g_track_armed[track] = armed ? 1u : 0u;
-    u1_apply_track_audibility();
+    u1_apply_track_audibility_one(track);
 }
 
 const ui_sound_channel_sinks_t s_u8_channel_sinks = {

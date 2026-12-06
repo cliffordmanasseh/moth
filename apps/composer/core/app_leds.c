@@ -47,7 +47,7 @@ UI_SIZE void led_frame(void)
         g_ui_last_proj = proj_get();
         project_v2_apply();
         for (i = 0; i < 16; i++)
-            g_u1_trk_base_vol[i] = g_engine.tracks[i].volume;
+            g_u1_trk_base_vol[i] = g_engine.tracks[i].volume_target;
         g_led_dirty = 1u;
     }
 
