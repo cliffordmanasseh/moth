@@ -52,6 +52,14 @@ static int sd_write(void *ctx, uint32_t lba, const void *buf)
     return hal_sd_write_block(lba, buf);
 }
 
+/* FAT device sync: wait for the card's internal programming/cache to
+ * settle before an atomic rename is considered committed. */
+static int sd_sync(void *ctx)
+{
+    (void)ctx;
+    return hal_sd_sync();
+}
+
 /* Project-load phase marks (SOAK image only): backup, read, apply, FX/finish.
  * The line is emitted after stage 9; the project-list refresh logs separately
  * as LDL so a slow scan cannot hide in the total. */
@@ -65,10 +73,23 @@ static uint32_t s_load_bytes;
 
 int mount_sd(void)
 {
-    fat32_dev_t dev = { sd_read, sd_write, NULL, NULL, NULL, sd_read_multi };
-    int rc = hal_sd_init();
+    fat32_dev_t dev = { sd_read, sd_write, NULL, sd_sync, NULL,
+                        sd_read_multi };
+    int rc = -1;
     int fast = 0;
 
+    /* The card can answer the first init after a heavy write sequence with
+     * a transient error.  Retry a few times with a short settle gap before
+     * declaring the card absent (previously this needed a full power cycle
+     * just to re-run hal_sd_init). */
+    for (int tries = 0; tries < 3; tries++) {
+        uint32_t t0;
+
+        rc = hal_sd_init();
+        if (rc == 0) break;
+        t0 = hal_millis();
+        while ((uint32_t)(hal_millis() - t0) < 20u) { }
+    }
     if (rc != 0) {
         ui_snprintf(g_status, sizeof g_status, "SD INIT %d", rc);
         return -1;
@@ -80,6 +101,15 @@ int mount_sd(void)
     if (hal_sd_set_clock(1) == 0) fast = 1;
     rc = fat32_mount(&g_fs, &dev);
     if (rc != 0 && fast) {
+        fast = 0;
+        (void)hal_sd_set_clock(0);
+        rc = fat32_mount(&g_fs, &dev);
+    }
+    if (rc != 0) {
+        /* A stale/failed mount can also be cured by one more card init at
+         * the slow clock; do not leave the session with an unmounted card
+         * until the next power cycle. */
+        (void)hal_sd_init();
         fast = 0;
         (void)hal_sd_set_clock(0);
         rc = fat32_mount(&g_fs, &dev);
@@ -359,6 +389,10 @@ static const char *save_basename(const char *p)
 #define RESUME_VERSION 1u
 #define RESUME_F_AUTOSAVE 0x0001u
 #define RESUME_F_FRESH    0x0002u
+/* The autosave was taken while the named project was the one actually in
+ * RAM.  Old records and records written after a failed load lack it: such a
+ * state must be committed with SAVE AS, never by overwriting the name. */
+#define RESUME_F_TRUSTED  0x0004u
 #define RESUME_NAME_MAX   16u
 #define RESUME_BYTES      32u
 #define RESUME_BOOT_MAX   5
@@ -368,6 +402,11 @@ static const char *save_basename(const char *p)
 static char s_resume_name[RESUME_NAME_MAX];
 static uint16_t s_resume_flags;
 static uint8_t s_resume_valid;
+/* 1 when the RAM state is known to belong to g_proj_path (loaded from it,
+ * explicitly saved to it, or a deliberate NEW).  A failed/partial load, or
+ * a boot resumed from an older untrusted autosave, clears it so SAVE cannot
+ * silently overwrite a different project. */
+static uint8_t s_proj_path_trusted = 1;
 
 static uint32_t resume_sum(const uint8_t *b, uint32_t n)
 {
@@ -406,6 +445,7 @@ UI_SIZE static void resume_note(const char *project, uint16_t flags)
     size_t n;
 
     if (!hal_sd_ready()) return;
+    if (s_proj_path_trusted) flags |= RESUME_F_TRUSTED;
     if (s_resume_valid && s_resume_flags == flags &&
         strcmp(s_resume_name, name) == 0)
         return;
@@ -505,6 +545,7 @@ static void save_commit(void)
     if (g_save.mark) {
         if (strcmp(g_save.target, g_proj_path) != 0)
             ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", g_save.target);
+        s_proj_path_trusted = 1;
         ui_snprintf(g_status, sizeof g_status, "SAVED %u B",
                     (unsigned)g_save.len);
     } else if (!g_save.quiet) {
@@ -636,6 +677,12 @@ static int save_begin(const char *path, int mark, int quiet)
 
 int save_project(void)
 {
+    /* The RAM state is not known to belong to g_proj_path (failed load, or
+     * a resumed older autosave): a plain SAVE must not overwrite it. */
+    if (!s_proj_path_trusted) {
+        ui_snprintf(g_status, sizeof g_status, "SAVE AS FIRST");
+        return -1;
+    }
     return save_begin(g_proj_path, 1, 0);
 }
 
@@ -900,11 +947,20 @@ int load_project(void)
         if (load_project_apply(len) != 0) continue;
         project_load_finish();
         if (cand[i].autosave) {
+            /* Only an autosave written while the named project was actually
+             * in RAM may later be committed over that name.  Older records
+             * and legacy AUTOSAVE.SYN are resumed read-only-until-SAVE-AS. */
+            int recorded = have && (flags & RESUME_F_AUTOSAVE) &&
+                           strcmp(cand[i].path, AUTOSAVE_PATH) == 0;
+
+            s_proj_path_trusted =
+                (uint8_t)(recorded && (flags & RESUME_F_TRUSTED) ? 1u : 0u);
             ui_snprintf(g_proj_path, sizeof g_proj_path, "%s",
                         cand[i].shown);
             g_proj_dirty = 1;
             ui_snprintf(g_status, sizeof g_status, "RESUMED AUTOSAVE");
         } else {
+            s_proj_path_trusted = 1;
             ui_snprintf(g_proj_path, sizeof g_proj_path, "%s",
                         cand[i].path);
             g_proj_dirty = 0;
@@ -957,6 +1013,7 @@ UI_SIZE static int load_project_path_runtime(const char *path)
         LOAD_MARK(8);
         if (target != g_proj_path)
             ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", target);
+        s_proj_path_trusted = 1;
         g_proj_dirty = 0;
         resume_note(g_proj_path, 0u);
         composer_undo_init();
@@ -1439,7 +1496,12 @@ UI_SIZE static int u4_proj_io_load(void *user, const char *name)
         usb_syslog_emit(line);
     }
 #endif
-    if (rc != 0) g_proj_swap_valid = 0;
+    if (rc != 0) {
+        g_proj_swap_valid = 0;
+        /* The RAM state is not the requested project; never let a later
+         * SAVE or autosave commit it under that name. */
+        s_proj_path_trusted = 0;
+    }
     return rc;
 }
 
@@ -1589,6 +1651,12 @@ UI_SIZE static int u4_proj_io_autosave_result(void *user)
 UI_SIZE static int u4_proj_io_autosave(void *user)
 {
     (void)user;
+    /* An untrusted RAM state has no safe project name to resume under; let
+     * the user establish one with SAVE AS before autosaving again. */
+    if (!s_proj_path_trusted) {
+        s_autosave_result = -1;
+        return -1;
+    }
     return save_begin(AUTOSAVE_PATH, 0, 1);
 }
 
