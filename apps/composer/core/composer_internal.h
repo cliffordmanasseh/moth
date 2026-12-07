@@ -298,6 +298,16 @@ extern int g_playing;
 extern char g_status[40];
 extern volatile uint32_t g_drops;
 extern uint8_t g_proj_dirty;
+/* Every project edit bumps this.  The live autosave saves when it moves and
+ * leaves the card alone while it does not, so an idle instrument never
+ * rewrites the project just because it is still dirty versus the named file. */
+extern uint32_t g_proj_edit_gen;
+
+static inline void proj_mark_dirty(void)
+{
+    g_proj_dirty = 1;
+    g_proj_edit_gen++;
+}
 extern uint8_t g_track_armed[PROJ_TRACKS] UI_SDRAM;
 extern ui_ctx_t g_ui_ctx;
 
@@ -348,7 +358,7 @@ extern int mount_sd(void);
 extern void project_v2_apply(void);
 extern int save_active(void);
 extern void save_service(void);
-extern void save_project(void);
+extern int save_project(void);
 extern int proj_swap_apply(int is_redo);
 extern int load_project(void);
 extern int load_project_runtime(void);

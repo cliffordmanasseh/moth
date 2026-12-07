@@ -73,9 +73,23 @@ typedef struct {
     /* 1 while the running project has changes that are not on the card. */
     int (*dirty)(void *user);
 
-    /* Autosave.  Write the running project to AUTOSAVE.SYN with an
-     * atomic write; 0 = ok.  May be NULL, then autosave is off. */
+    /* Bumped on every project edit.  When provided, AUTOSAVE is a live
+     * background snapshot: short idle debounce, immediate on STOP, and it
+     * skips the card while the token does not move.  NULL keeps the old
+     * two-minute safety timer (host fakes and older callers). */
+    uint32_t (*change_gen)(void *user);
+
+    /* Autosave.  Write the running project to AUTOSAVE.LIV with an
+     * atomic write; 0 = started.  May be NULL, then autosave is off. */
     int (*autosave)(void *user);
+
+    /* Completion of the background write (may be NULL for simple fakes):
+     * save_active() = 1 while any project write is on the card;
+     * autosave_result() = 1 last live snapshot committed, -1 failed,
+     * 0 none/running.  The page keeps the change token pending until the
+     * write really lands, then retries a failure by itself. */
+    int (*save_active)(void *user);
+    int (*autosave_result)(void *user);
 
     /* The project now lives in `name` (after a save-as or a load), so a
      * later quick save can go to the same file. */
@@ -88,6 +102,10 @@ typedef struct {
 } ui_project_io_t;
 
 void ui_project_set_io(const ui_project_io_t *io);
+/* Tell the page which file the running project came from (the boot resume
+ * loads before the UI is installed), so it is highlighted and SAVE AS starts
+ * from its name. */
+void ui_project_set_current(const char *name);
 /* The frame page selects the view: 0 = files, 1 = actions.  A page change
  * moves the cursor into that page's range so the inverted cell and PUSH
  * always name the same thing. */
@@ -96,14 +114,19 @@ void ui_project_set_page(ui_ctx_t *c, int page);
 /* ------------------------------------------------------------ autosave ---
  *
  * The app calls ui_autosave_tick() once per UI frame (or per second), whether
- * or not the page is open: every two minutes, while the transport is stopped
- * and the project is dirty, it asks the app to write AUTOSAVE.SYN.  It never
- * saves while playing, so the audio path is never disturbed.  A failed write
- * retries sooner (a full card must not spin).  AUTOSAVE.SYN shows in the
- * carousel and loads like any project.
+ * or not the page is open.  With the app's change_gen callback (the board),
+ * AUTOSAVE is a live background snapshot: about 1.5 s after the last edit,
+ * immediately when the transport stops, and also while the transport runs —
+ * the app builds it without stopping playback and writes the card in small
+ * main-loop slices.  It skips the card while the change token is still and
+ * retries quietly after a busy/failed write; the previous good snapshot
+ * stays valid.  Without change_gen (host fakes) the old two-minute stopped-
+ * only safety copy is kept.  The live file is internal (AUTOSAVE.LIV).
  */
-#define UI_AUTOSAVE_PERIOD_MS 120000u   /* two minutes */
+#define UI_AUTOSAVE_PERIOD_MS 120000u   /* legacy timer without change_gen */
 #define UI_AUTOSAVE_RETRY_MS   20000u
+#define UI_AUTOSAVE_IDLE_MS     1500u   /* live: settle after the last edit  */
+#define UI_AUTOSAVE_FAST_RETRY_MS 2500u /* live: quiet retry after a failure */
 
 void ui_autosave_tick(ui_ctx_t *c, uint32_t now_ms);
 /* now_ms of the last successful autosave, 0 = never. */

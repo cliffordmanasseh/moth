@@ -37,6 +37,16 @@ typedef struct {
     /* Autosave */
     uint32_t as_next_ms;
     uint32_t as_last_ms;
+    uint32_t as_gen;             /* token the last snapshot captured */
+    uint32_t as_seen_gen;        /* newest token seen in the editor */
+    uint32_t as_seen_ms;         /* when as_seen_gen first appeared */
+    uint32_t as_retry_ms;        /* live: no retry before this */
+    uint32_t as_waiting_gen;     /* token the running write captured */
+    uint8_t as_gen_valid;
+    uint8_t as_was_playing;
+    uint8_t as_waiting;          /* a write is on the card */
+    uint8_t as_stop_pending;     /* STOP happened while a write was running */
+    uint8_t as_fail_n;           /* quiet retry backoff */
     ui_project_io_t io;      /* the app's vtable */
     char nb_name[4][24];
     char nb_val[4][32];
@@ -56,6 +66,14 @@ void ui_project_set_io(const ui_project_io_t *io)
 {
     if (io) s.io = *io;
     else memset(&s.io, 0, sizeof s.io);
+}
+
+void ui_project_set_current(const char *name)
+{
+    if (name && name[0])
+        ui_snprintf(s.current, sizeof s.current, "%s", name);
+    else
+        s.current[0] = '\0';
 }
 
 void ui_project_reset(void)
@@ -101,15 +119,14 @@ static void mark_saved(const char *name)
 
 static __attribute__((noinline)) void refresh(int preserve);
 
-void ui_autosave_tick(ui_ctx_t *c, uint32_t now_ms)
+/* Older callers (host fakes) have no change token: keep the two-minute
+ * safety copy, only while stopped and dirty. */
+static void autosave_legacy(ui_ctx_t *c, uint32_t now_ms)
 {
-    if (!s.io.autosave) return;
     if (s.as_next_ms == 0) {
         s.as_next_ms = now_ms + UI_AUTOSAVE_PERIOD_MS;
         return;
     }
-    /* Never while the transport runs: an SD write must not reach the audio
-     * path, and the snapshot would be stale anyway. */
     if (c && c->playing) return;
     if ((int32_t)(now_ms - s.as_next_ms) < 0) return;
     if (!dirty()) {
@@ -123,6 +140,123 @@ void ui_autosave_tick(ui_ctx_t *c, uint32_t now_ms)
         /* Card full or busy: try again soon instead of spinning. */
         s.as_next_ms = now_ms + UI_AUTOSAVE_RETRY_MS;
     }
+}
+
+static uint32_t autosave_retry_delay(uint8_t fail_n)
+{
+    uint32_t d = UI_AUTOSAVE_FAST_RETRY_MS;
+
+    while (fail_n > 1u) {
+        d += d;
+        fail_n--;
+        if (d >= 40000u) break;
+    }
+    return d;
+}
+
+/* Live snapshot: one quiet write after the edits settle, one immediately
+ * when the transport stops, and none at all while the edit token is still.
+ * The app's writer takes the snapshot without stopping playback and writes
+ * the card in bounded main-loop slices, so this never owns the foreground. */
+static void autosave_live(ui_ctx_t *c, uint32_t now_ms)
+{
+    uint32_t gen = s.io.change_gen(s.io.user);
+    int playing = (c && c->playing) ? 1 : 0;
+    int due;
+
+    if (!s.as_gen_valid) {
+        /* g_proj_edit_gen is zero at reset: anything already edited before
+         * the first tick (or while AUTOSAVE was switched off) stays pending
+         * instead of being mistaken for the boot baseline. */
+        s.as_gen = 0;
+        s.as_seen_gen = gen;
+        s.as_seen_ms = now_ms;
+        s.as_was_playing = (uint8_t)playing;
+        s.as_gen_valid = 1;
+        if (gen == 0) return;
+    }
+    if (s.as_waiting) {
+        int active = s.io.save_active ? s.io.save_active(s.io.user) : 0;
+        int result = s.io.autosave_result ? s.io.autosave_result(s.io.user)
+                                          : 1;
+
+        if (active) {
+            if (s.as_was_playing && !playing) s.as_stop_pending = 1;
+            s.as_was_playing = (uint8_t)playing;
+            return;
+        }
+        s.as_waiting = 0;
+        if (result > 0) {
+            /* Only now is the token really on the card.  Edits made while
+             * it was writing stay pending and get the next snapshot. */
+            s.as_gen = s.as_waiting_gen;
+            s.as_seen_gen = s.as_waiting_gen;
+            s.as_retry_ms = 0;
+            s.as_fail_n = 0;
+            s.as_last_ms = now_ms ? now_ms : 1u;
+        } else if (result < 0) {
+            /* The previous good snapshot is still on the card.  Retry
+             * without needing another edit, with a quiet backoff. */
+            if (s.as_fail_n < 5u) s.as_fail_n++;
+            s.as_retry_ms = now_ms + autosave_retry_delay(s.as_fail_n);
+        } else {
+            /* Canceled/superseded by an explicit SAVE. */
+            s.as_gen = s.as_waiting_gen;
+            s.as_seen_gen = s.as_waiting_gen;
+        }
+    }
+    if (gen == s.as_gen) {
+        /* Nothing new since the last snapshot (or since boot). */
+        s.as_retry_ms = 0;
+        s.as_fail_n = 0;
+        s.as_stop_pending = 0;
+        s.as_was_playing = (uint8_t)playing;
+        return;
+    }
+    if (!dirty()) {
+        /* A manual SAVE already put this exact state on the card. */
+        s.as_gen = gen;
+        s.as_seen_gen = gen;
+        s.as_seen_ms = now_ms;
+        s.as_retry_ms = 0;
+        s.as_fail_n = 0;
+        s.as_stop_pending = 0;
+        s.as_was_playing = (uint8_t)playing;
+        return;
+    }
+    if (gen != s.as_seen_gen) {
+        s.as_seen_gen = gen;
+        s.as_seen_ms = now_ms;
+    }
+    if (s.as_retry_ms && (int32_t)(now_ms - s.as_retry_ms) < 0) {
+        s.as_was_playing = (uint8_t)playing;
+        return;
+    }
+    due = (int32_t)(now_ms - s.as_seen_ms) >= (int32_t)UI_AUTOSAVE_IDLE_MS;
+    if (s.as_was_playing && !playing) {          /* STOP: checkpoint now */
+        due = 1;
+        s.as_stop_pending = 1;
+    }
+    if (s.as_stop_pending) due = 1;
+    s.as_was_playing = (uint8_t)playing;
+    if (!due) return;
+    if (s.io.autosave(s.io.user) == 0) {
+        s.as_waiting = 1;
+        s.as_waiting_gen = gen;
+        s.as_stop_pending = 0;
+    } else {
+        /* Busy or card trouble: stay quiet and try again shortly.  The
+         * previous good snapshot stays on the card meanwhile. */
+        if (s.as_fail_n < 5u) s.as_fail_n++;
+        s.as_retry_ms = now_ms + autosave_retry_delay(s.as_fail_n);
+    }
+}
+
+void ui_autosave_tick(ui_ctx_t *c, uint32_t now_ms)
+{
+    if (!s.io.autosave) return;
+    if (s.io.change_gen) autosave_live(c, now_ms);
+    else autosave_legacy(c, now_ms);
 }
 
 uint32_t ui_autosave_last_ms(void) { return s.as_last_ms; }

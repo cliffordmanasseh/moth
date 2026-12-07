@@ -1190,6 +1190,7 @@ volatile uint32_t g_drops;
 uint32_t g_seq_sent;
 void composer_pendsv_kick(void) {}
 uint8_t g_proj_dirty;
+uint32_t g_proj_edit_gen;
 char g_proj_path[32];
 cmd_ring_t g_cmd;
 cmd_ring_t g_seq_cmd;

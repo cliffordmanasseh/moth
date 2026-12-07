@@ -308,7 +308,7 @@ void control_pendsv(void)
                                        c.value);
                 if (rc == MOD_OK) {
                     composer_undo_push_track(c.scope, 0u, "MOD");
-                    g_proj_dirty = 1;
+                    proj_mark_dirty();
                     g_ui_sent_sig = 0;
                     need_la_refresh = 1;
                 }

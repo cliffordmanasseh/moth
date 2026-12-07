@@ -242,7 +242,7 @@ UI_SIZE static void rack_track_use_slot(int slot)
     tr->param[SMP_PARAM_SAMPLE] = (float)slot;
     push_param(t, SMP_PARAM_SAMPLE, (float)slot);
     tr->sample_slot = (uint8_t)slot;
-    g_proj_dirty = 1;
+    proj_mark_dirty();
 }
 
 /* --------------------------------------------------------- read side --- */
