@@ -754,6 +754,11 @@ UI_SIZE static void k2_sync_pattern(int track)
     u2_request_pat_sync(track);
 }
 
+UI_SIZE static void k2_live_shape(int track)
+{
+    ses_live_adopt_shape(&g_ses, track);
+}
+
 UI_SIZE void u3_record_autom(int tr, int kind, uint16_t addr, float norm_01)
 {
     static uint32_t s_full_ms;
@@ -884,6 +889,7 @@ const ui_knob_env_t s_k2_env = {
     .push_undo_track = k2_push_undo_track,
     .push_undo_pat = k2_push_undo_pat,
     .sync_pattern = k2_sync_pattern,
+    .live_shape = k2_live_shape,
     .record_autom = u3_record_autom
 };
 
@@ -1270,10 +1276,20 @@ extern int sim_knob_get(int knob);
 #include "sim_harness.h"
 #endif
 
+/* A single detent has to stay put for this long before it counts as a real
+ * move; a reversing detent inside the same window is ADC chatter.  The awake
+ * reversal rule uses the same window, so a reversal behaves the same before
+ * and after the knob wakes. */
+#define U1_KNOB_REV_MS 60u
+
 /* Live endless-encoder wake filter:
  * - Asleep: >= 3 steps in one call wakes immediately; same-direction steps
  *   adding up to 3 within 350 ms wake and emit all of them (no swallowed
- *   first clicks).  Fewer than 3 in 350 ms are dropped as a bump.
+ *   first clicks).
+ * - Asleep, quieter: a pending 1- or 2-step move is committed once the knob
+ *   has been quiet for 60 ms, so one deliberate detent after an idle period
+ *   is applied instead of dropped.  A +1/-1 pair inside that window is
+ *   chatter and neither step is applied.
  * - Awake (1200 ms hold): same-direction or >= 2 steps pass at once; a single-
  *   step reversal within 60 ms is rejected as chatter, otherwise accepted. */
 UI_SIZE static int u1_knob_wake_live(composer_knob_wake_t *w, uint32_t now_ms,
@@ -1296,7 +1312,7 @@ UI_SIZE static int u1_knob_wake_live(composer_knob_wake_t *w, uint32_t now_ms,
     if (w->awake) {
         if (!dir) return 0;
         if (dir == w->last_dir || mag >= 2 ||
-            (uint32_t)(now_ms - w->last_active_ms) >= 60u) {
+            (uint32_t)(now_ms - w->last_active_ms) >= U1_KNOB_REV_MS) {
             w->last_dir = (int8_t)dir;
             w->last_active_ms = now_ms;
             w->pending_dir = 0;
@@ -1308,14 +1324,56 @@ UI_SIZE static int u1_knob_wake_live(composer_knob_wake_t *w, uint32_t now_ms,
     }
 
     if (!dir) {
+        /* The knob has gone quiet: a pending detent (or two) was a real
+         * move, not the first half of a chatter pair, so apply it now.  The
+         * caller sees it one poll after the detent, which is imperceptible. */
         if (w->pending_steps > 0 &&
-            (uint32_t)(now_ms - w->first_step_ms) >
-                (uint32_t)COMPOSER_KNOB_WAKE_WIN_MS) {
+            (uint32_t)(now_ms - w->last_active_ms) >= U1_KNOB_REV_MS) {
+            int steps = (int)w->pending_steps * (int)w->pending_dir;
+
+            w->awake = 1;
+            w->woke = 1u;
+            w->last_dir = w->pending_dir;
             w->pending_dir = 0;
             w->pending_steps = 0;
+            w->rev_seen = 0;
+            /* last_active_ms stays at the detent: the 1200 ms hold and the
+             * awake reversal window are measured from the real step. */
+            return steps;
         }
         return 0;
     }
+
+    if (w->pending_steps > 0 && w->pending_dir == dir) {
+        if ((uint32_t)(now_ms - w->first_step_ms) <=
+                (uint32_t)COMPOSER_KNOB_WAKE_WIN_MS) {
+            sum = (int)w->pending_steps + mag;
+            w->last_active_ms = now_ms;
+            if (sum >= 3) {
+                w->awake = 1;
+                w->woke = 1u;
+                w->last_dir = (int8_t)dir;
+                w->pending_dir = 0;
+                w->pending_steps = 0;
+                w->rev_seen = 0;
+                return dir * sum;
+            }
+            w->pending_steps = (uint8_t)sum;
+            return 0;
+        }
+        /* The 350 ms burst window closed, so these are slow single detents
+         * rather than a burst: apply everything pending plus this step. */
+        sum = (int)w->pending_steps + mag;
+        w->awake = 1;
+        w->woke = 1u;
+        w->last_dir = (int8_t)dir;
+        w->last_active_ms = now_ms;
+        w->pending_dir = 0;
+        w->pending_steps = 0;
+        w->rev_seen = 0;
+        return dir * sum;
+    }
+
     if (mag >= 3) {
         w->awake = 1;
         w->woke = 1u;
@@ -1323,29 +1381,39 @@ UI_SIZE static int u1_knob_wake_live(composer_knob_wake_t *w, uint32_t now_ms,
         w->last_active_ms = now_ms;
         w->pending_dir = 0;
         w->pending_steps = 0;
+        w->rev_seen = 0;
         return raw_delta;
     }
-    if (w->pending_dir == dir && w->pending_steps > 0 &&
-        (uint32_t)(now_ms - w->first_step_ms) <=
-            (uint32_t)COMPOSER_KNOB_WAKE_WIN_MS) {
-        sum = (int)w->pending_steps + mag;
-        if (sum >= 3) {
-            w->awake = 1;
-            w->woke = 1u;
-            w->last_dir = (int8_t)dir;
-            w->last_active_ms = now_ms;
-            w->pending_dir = 0;
-            w->pending_steps = 0;
-            return dir * sum;
-        }
-        w->pending_steps = (uint8_t)sum;
+
+    if (w->pending_steps > 0 && w->pending_dir != dir &&
+        (uint32_t)(now_ms - w->last_active_ms) <= U1_KNOB_REV_MS) {
+        /* A quick opposite detent is the other half of a noise wobble:
+         * reject the pair instead of turning it into a move. */
+        w->pending_dir = 0;
+        w->pending_steps = 0;
         return 0;
     }
+
+    /* A new turn (or a stale pending step replaced, as before): arm it. */
     w->pending_dir = (int8_t)dir;
     w->first_step_ms = now_ms;
+    w->last_active_ms = now_ms;
     w->pending_steps = (uint8_t)mag;
     return 0;
 }
+
+#if !defined(__arm__)
+/* Host tests only: drive the exact filter the knob poll path uses.  Kept out
+ * of the board image. */
+int u1_knob_wake_live_test(composer_knob_wake_t *w, uint32_t now_ms,
+                           int raw_delta);
+
+int u1_knob_wake_live_test(composer_knob_wake_t *w, uint32_t now_ms,
+                           int raw_delta)
+{
+    return u1_knob_wake_live(w, now_ms, raw_delta);
+}
+#endif
 
 /* Content-aware detent shaper:
  * - Short discrete lists (2..4, 5..12, 13..32 items), choice popups, and

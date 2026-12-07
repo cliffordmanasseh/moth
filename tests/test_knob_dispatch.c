@@ -34,6 +34,11 @@ int ui_sound_env_page(const ui_ctx_t *c);
 
 static int checks, fails;
 
+/* app_knobs.c keeps the wake filter private on the board; the host build
+ * exposes this seam so the unit test drives the exact code. */
+int u1_knob_wake_live_test(composer_knob_wake_t *w, uint32_t now_ms,
+                           int raw_delta);
+
 #define CHECK(cond, msg) do { \
     checks++; \
     if (!(cond)) { fails++; printf("FAIL: %s (line %d)\n", (msg), __LINE__); } \
@@ -1163,8 +1168,120 @@ static void test_twist_bypasses_lane(void)
     s_rec_pat = NULL;
 }
 
+/* The knob wake filter (u1_knob_wake_live): a deliberate single detent after
+ * an idle period is applied once the knob goes quiet, a quick reversal is
+ * still rejected as chatter, a 3-step burst still releases all detents, and
+ * the awake 1200 ms hold and reversal rule are unchanged. */
+static int kw_turn(composer_knob_wake_t *w, uint32_t now, int delta)
+{
+    return u1_knob_wake_live_test(w, now, delta);
+}
+
+static void test_knob_wake_filter(void)
+{
+    composer_knob_wake_t w;
+    int i;
+
+    /* One detent after an idle period: armed, then applied after the quiet
+     * window.  It must not be applied twice. */
+    memset(&w, 0, sizeof w);
+    CHECK(kw_turn(&w, 1000u, 1) == 0 && !w.awake && w.pending_steps == 1u,
+          "wake: a single detent after idle is armed");
+    CHECK(kw_turn(&w, 1030u, 0) == 0,
+          "wake: the detent waits out the quiet window");
+    CHECK(kw_turn(&w, 1060u, 0) == 1,
+          "wake: a single detent after idle is applied");
+    CHECK(w.awake && w.woke == 1u && w.last_dir == 1,
+          "wake: the committed detent wakes the knob");
+    CHECK(kw_turn(&w, 1200u, 0) == 0,
+          "wake: the committed detent is not applied twice");
+
+    /* The 1200 ms hold is untouched. */
+    CHECK(kw_turn(&w, 2260u, 0) == 0 && !w.awake,
+          "wake: the 1200 ms hold still expires");
+    CHECK(kw_turn(&w, 2300u, 1) == 0 && w.pending_steps == 1u,
+          "wake: after the hold a detent is armed again");
+    CHECK(kw_turn(&w, 2360u, 0) == 1 && w.woke == 1u,
+          "wake: the first detent of a new turn is applied");
+
+    /* A quick +1/-1 (or -1/+1) pair is ADC chatter: neither step applies,
+     * before or after an idle poll. */
+    memset(&w, 0, sizeof w);
+    CHECK(kw_turn(&w, 0u, 1) == 0 &&
+          kw_turn(&w, 30u, -1) == 0,
+          "wake: a quick +1/-1 pair is rejected");
+    CHECK(!w.awake && w.pending_steps == 0u,
+          "wake: chatter leaves no pending move");
+    CHECK(kw_turn(&w, 100u, 0) == 0,
+          "wake: rejected chatter is never applied later");
+    memset(&w, 0, sizeof w);
+    CHECK(kw_turn(&w, 0u, -1) == 0 &&
+          kw_turn(&w, 25u, 1) == 0 &&
+          w.pending_steps == 0u && !w.awake,
+          "wake: a quick -1/+1 pair is rejected too");
+
+    /* A 3-step burst still wakes and releases all three detents, and the
+     * awake reversal rule is unchanged: same direction passes, a single
+     * reversal inside 60 ms is chatter, one after 60 ms passes. */
+    memset(&w, 0, sizeof w);
+    CHECK(kw_turn(&w, 0u, 1) == 0 &&
+          kw_turn(&w, 100u, 1) == 0,
+          "wake: burst detents are armed");
+    CHECK(kw_turn(&w, 200u, 1) == 3,
+          "wake: a 3-step burst still releases all three");
+    CHECK(w.awake && w.woke == 1u && w.last_dir == 1,
+          "wake: the 3-step burst wakes the knob");
+    CHECK(kw_turn(&w, 250u, 1) == 1,
+          "wake: an awake same-direction detent passes");
+    CHECK(kw_turn(&w, 260u, -1) == 0,
+          "wake: an awake single reversal inside 60 ms is rejected");
+    CHECK(kw_turn(&w, 330u, -1) == -1,
+          "wake: an awake single reversal after 60 ms passes");
+    CHECK(kw_turn(&w, 340u, 2) == 2,
+          "wake: a 2-step reversal passes at once");
+
+    /* A burst delivered as one delta wakes immediately. */
+    memset(&w, 0, sizeof w);
+    CHECK(kw_turn(&w, 0u, 3) == 3 && w.awake && w.woke == 1u,
+          "wake: a single 3-step event wakes at once");
+
+    /* Two slow detents inside the wake window are both applied when the
+     * knob goes quiet; reversing that pending pair is still chatter. */
+    memset(&w, 0, sizeof w);
+    CHECK(kw_turn(&w, 0u, 1) == 0 &&
+          kw_turn(&w, 300u, 1) == 0,
+          "wake: two slow detents stay armed");
+    CHECK(kw_turn(&w, 360u, 0) == 2,
+          "wake: a quiet 2-step move applies both detents");
+    memset(&w, 0, sizeof w);
+    CHECK(kw_turn(&w, 0u, 1) == 0 &&
+          kw_turn(&w, 100u, 1) == 0,
+          "wake: a pending 2-step move is armed");
+    CHECK(kw_turn(&w, 130u, -1) == 0 && w.pending_steps == 0u,
+          "wake: reversing a pending 2-step move is chatter");
+
+    /* Detents separated by more than the 350 ms burst window are still one
+     * slow turn, not a dropped first click. */
+    memset(&w, 0, sizeof w);
+    CHECK(kw_turn(&w, 0u, 1) == 0, "wake: slow turn first detent");
+    CHECK(kw_turn(&w, 500u, 1) == 2,
+          "wake: detents beyond the burst window are all applied");
+
+    /* Real slow tweaks: each single detent after an idle period lands. */
+    memset(&w, 0, sizeof w);
+    for (i = 0; i < 3; i++) {
+        uint32_t t = 1000u + (uint32_t)i * 2000u;
+
+        CHECK(kw_turn(&w, t, 1) == 0,
+              "wake: a slow detent after idle is armed");
+        CHECK(kw_turn(&w, t + 60u, 0) == 1,
+              "wake: a slow detent after idle is applied");
+    }
+}
+
 int main(void)
 {
+    test_knob_wake_filter();
     test_record_snaps_to_res();
     test_twist_bypasses_lane();
     test_rule();
