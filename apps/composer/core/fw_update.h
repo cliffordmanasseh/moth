@@ -30,7 +30,7 @@
 #define FW_FCFG_OFF     0x00000400u
 #define FW_RT1062_BASE  0x60000000u
 #define FW_RT1062_END   0x61000000u
-#define FW_MAX_FILES    16
+#define FW_MAX_FILES    32
 
 typedef enum {
     FW_OK = 0,

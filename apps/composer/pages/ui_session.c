@@ -194,7 +194,8 @@ static int is_song_arrange(const ui_ctx_t *c)
 static int session_knob_count(const ui_ctx_t *c)
 {
     if (is_song_arrange(c)) return 1;
-    return is_song(c) ? 6 : 4;
+    if (is_song(c)) return 6;
+    return page_of(c) == UI_SESSION_PAGE_PATTERNS ? 5 : 4;
 }
 
 /* ------------------------------------------------- graphic view geometry --- */
@@ -325,7 +326,8 @@ static void song_pad(ui_ctx_t *c, int idx)
     if (c->shift || v->slot_pat[idx] == s.brush_pat)
         send_cmd(SESSION_CMD_SONG_CLEAR, idx, 0, 0);
     else
-        send_cmd(SESSION_CMD_SONG_STAMP, idx, s.brush_pat, 1);
+        send_cmd(SESSION_CMD_SONG_STAMP, idx, s.brush_pat,
+                 (uint8_t)s.slot_reps);
 }
 
 void ui_session_pad(ui_ctx_t *c, int row, int col, int vel, bool down)
@@ -588,9 +590,16 @@ int ui_session_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
         ui_frame_knob_fill(c, shift, frame);
         out[0] = frame[0];
         out[0].field = 0;
-        fmt_pat(val, sizeof val, s.brush_pat, 0);
-        ui_knob_slot_set_range(&out[1], "BRUSH PAT", val, (float)s.brush_pat,
-                               0.0f, (float)(SESSION_PATTERNS - 1), 1);
+        if (shift) {
+            fmt_reps(val, sizeof val, s.slot_reps);
+            ui_knob_slot_set_range(&out[1], "SLOT REPS", val,
+                                   (float)s.slot_reps, 1.0f, 32.0f, 1);
+        } else {
+            fmt_pat(val, sizeof val, s.brush_pat, 0);
+            ui_knob_slot_set_range(&out[1], "BRUSH PAT", val,
+                                   (float)s.brush_pat, 0.0f,
+                                   (float)(SESSION_PATTERNS - 1), 1);
+        }
         ui_snprintf(val, sizeof val, "%s",
                     v->play_mode == SESSION_PLAY_LOOP ? "ON" : "OFF");
         ui_knob_slot_set_range(&out[2], "LOOP", val,
@@ -624,6 +633,9 @@ int ui_session_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
         ui_snprintf(val, sizeof val, "%s", pat_quant_name(v->pat_quant));
         ui_knob_slot_set_range(&out[3], "PAT QNT", val, (float)v->pat_quant,
                                0.0f, 3.0f, 3);
+        fmt_reps(val, sizeof val, s.slot_reps);
+        ui_knob_slot_set_range(&out[4], "SLOT REPS", val,
+                               (float)s.slot_reps, 1.0f, 32.0f, 4);
         return 1;
     }
 
@@ -675,8 +687,13 @@ int ui_session_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
             return 0;
         }
         if (knob == 1) {
-            s.brush_pat = (int8_t)step_index(s.brush_pat, d, 0,
-                                             SESSION_PATTERNS - 1);
+            if (shift) {
+                s.slot_reps = (int8_t)step_index(s.slot_reps, delta_steps,
+                                                 1, 32);
+            } else {
+                s.brush_pat = (int8_t)step_index(s.brush_pat, d, 0,
+                                                 SESSION_PATTERNS - 1);
+            }
             return SESSION_KNOB_OK();
         }
         if (knob == 2) {
@@ -729,6 +746,10 @@ int ui_session_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
             send_cmd(SESSION_CMD_PAT_QUANT,
                      step_index(v->pat_quant, delta_steps, 0,
                                 SESSION_PATQ_END), 0, 0);
+            return SESSION_KNOB_OK();
+        }
+        if (knob == 4) {
+            s.slot_reps = (int8_t)step_index(s.slot_reps, delta_steps, 1, 32);
             return SESSION_KNOB_OK();
         }
         return 0;

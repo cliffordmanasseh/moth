@@ -56,6 +56,7 @@ typedef struct {
     void  (*push_undo_pat)(int track, proj_pattern_t *pat,
                            uint32_t gid, const char *label);
     void  (*sync_pattern)(int track);
+    void  (*live_shape)(int track);
     void  (*record_autom)(int track, int kind, uint16_t addr, float norm_01);
 } ui_knob_env_t;
 

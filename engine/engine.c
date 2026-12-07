@@ -926,12 +926,18 @@ void engine_note_off(engine_t *e, int track, int note)
 
 void engine_track_all_notes_off(engine_t *e, int track)
 {
+    engine_track_t *tr;
     int i;
     if (!e || !track_ok(track)) return;
-    memset(e->tracks[track].filt_held, 0,
-           sizeof e->tracks[track].filt_held);
-    e->tracks[track].filt_key_notes = 0;
-    dsp_filter_set_gate(&e->tracks[track].filt, 0);
+    tr = &e->tracks[track];
+    memset(tr->filt_held, 0, sizeof tr->filt_held);
+    tr->filt_key_notes = 0;
+    dsp_filter_set_gate(&tr->filt, 0);
+    /* A stopped transport's reset sends ALL_OFF to every track.  When the
+     * track has no voice there is nothing to release, so skip the 48-slot
+     * scan; this keeps the first PLAY block's reset away from the voice
+     * pool. */
+    if (tr->active == 0u && tr->render_active == 0u) return;
 
     for (i = 0; i < (int)e->max_voices; i++) {
         engine_voice_t *v = &e->voices[i];

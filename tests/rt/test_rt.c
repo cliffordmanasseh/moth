@@ -425,6 +425,99 @@ static void test_lookahead_drop_rules(void)
     check(out[0].flags & SEQ_EVF_ALL_OFF, "drain has ALL_OFF");
 }
 
+static void test_lookahead_start_ramp(void)
+{
+    seq_la_t la;
+    seq_config_t cfg;
+    seq_event_t ev, out[16];
+    uint32_t late = 0;
+    int b, i, n;
+    int ons;
+
+    seq_config_defaults(&cfg);
+    cfg.track_count = 4;
+    check(seq_la_init(&la, &cfg) == 0, "ramp lookahead initialises");
+
+    /* Eight downbeat notes, all due in block 0. */
+    for (i = 0; i < 8; i++) {
+        memset(&ev, 0, sizeof ev);
+        ev.track = (uint8_t)(i & 3);
+        ev.note = (uint8_t)(60 + i);
+        ev.velocity = 100;
+        ev.flags = SEQ_EVF_ON;
+        check(seq_la_push_event(&la, 0, &ev) == 0, "ramp event queued");
+    }
+    seq_la_start_ramp(&la, 2, 8);
+    /* The producer is far ahead: only the ramp can hold an event back. */
+    atomic_store_explicit(&la.produced, 1000u, memory_order_relaxed);
+
+    /* The first block lets two notes through, the next blocks two more,
+     * in FIFO order, so no single block carries the whole downbeat. */
+    for (b = 0; b < 4; b++) {
+        ons = 0;
+        seq_la_audio_block(&la, (uint32_t)b);
+        n = seq_la_drain(&la, (uint32_t)b, out, 16, &late);
+        for (i = 0; i < n; i++) {
+            if (out[i].flags & SEQ_EVF_ON) {
+                check(out[i].note == (uint8_t)(60 + b * 2 + ons),
+                      "ramp preserves note-on order");
+                ons++;
+            }
+        }
+        check(ons == 2, "ramp delivers two note-ons per block");
+    }
+    check(late == 0, "ramp deferral is not counted as a producer late");
+
+    /* The ramp window is bounded: after it expires the queue drains at the
+     * normal rate again. */
+    for (b = 4; b < 8; b++) {
+        seq_la_audio_block(&la, (uint32_t)b);
+        n = seq_la_drain(&la, (uint32_t)b, out, 16, &late);
+        for (i = 0; i < n; i++)
+            if ((out[i].flags & SEQ_EVF_ON) &&
+                out[i].note == 60) check(0, "no old note left");
+    }
+    for (i = 0; i < 3; i++) {
+        memset(&ev, 0, sizeof ev);
+        ev.track = 0;
+        ev.note = (uint8_t)(80 + i);
+        ev.velocity = 100;
+        ev.flags = SEQ_EVF_ON;
+        check(seq_la_push_event(&la, 8, &ev) == 0, "post-ramp event queued");
+    }
+    seq_la_audio_block(&la, 8);
+    n = seq_la_drain(&la, 8, out, 16, &late);
+    ons = 0;
+    for (i = 0; i < n; i++)
+        if (out[i].flags & SEQ_EVF_ON) ons++;
+    check(ons == 3, "ramp window ends and note-ons drain at full rate");
+
+    /* STOP/LOCATE cancel an armed ramp and its queued notes. */
+    seq_la_start_ramp(&la, 2, 8);
+    for (i = 0; i < 4; i++) {
+        memset(&ev, 0, sizeof ev);
+        ev.track = 0;
+        ev.note = (uint8_t)(70 + i);
+        ev.flags = SEQ_EVF_ON;
+        check(seq_la_push_event(&la, 9, &ev) == 0, "reset event queued");
+    }
+    seq_la_cancel_ramp(&la);
+    check(seq_la_reset(&la, 9) == 0, "ramp reset succeeds");
+    for (i = 0; i < 4; i++) {
+        memset(&ev, 0, sizeof ev);
+        ev.track = 0;
+        ev.note = (uint8_t)(90 + i);
+        ev.flags = SEQ_EVF_ON;
+        check(seq_la_push_event(&la, 9, &ev) == 0, "post-reset event queued");
+    }
+    seq_la_audio_block(&la, 9);
+    ons = 0;
+    n = seq_la_drain(&la, 9, out, 16, &late);
+    for (i = 0; i < n; i++)
+        if (out[i].flags & SEQ_EVF_ON) ons++;
+    check(ons == 4, "cancel clears the ramp");
+}
+
 int main(void)
 {
     test_ring();
@@ -433,6 +526,7 @@ int main(void)
     test_lookahead_threads();
     test_lookahead_reset_threads();
     test_lookahead_drop_rules();
+    test_lookahead_start_ramp();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

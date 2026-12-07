@@ -302,13 +302,14 @@ static void test_song(void)
     session_view_test_reset();
     session_view_test_seed();
     fresh(&c, UI_MODE_SONG);
+    ui_session_set_selection(0, 0, 0, 2);
     ui_session_enter(&c);
     c.page = UI_SONG_PAGE_KNOBS;   /* the knob board is page 2 */
 
     ui_session_set_selection(0, 0, 5, 4);
     ui_session_pad(&c, 0, 10, 100, true);
-    check(sv()->slot_pat[10] == 5 && sv()->slot_reps[10] == 1,
-          "SONG tap stamps Brush Pat with 1 rep");
+    check(sv()->slot_pat[10] == 5 && sv()->slot_reps[10] == 4,
+          "SONG tap stamps Brush Pat with the selected reps");
 
     /* Tapping the same Brush Pat clears the slot. */
     ui_session_pad(&c, 0, 10, 100, true);
@@ -405,6 +406,7 @@ static void test_knobs(void)
     session_view_test_seed();
     fresh_page(&c, UI_SESSION_PAGE_PATTERNS);
     ui_session_enter(&c);
+    ui_session_set_selection(0, 0, 0, 2);
     c.page = UI_SESSION_PAGE_PATTERNS;
     check(ui_session_knob_map(&c, 0, slots) == 1, "PATTERNS has a dial board");
     check(strcmp(slots[0].value, "P001*") == 0,
@@ -412,18 +414,25 @@ static void test_knobs(void)
     check(strcmp(slots[1].value, "LONGEST") == 0, "PATTERNS Len Mode LONGEST");
     check(strcmp(slots[2].value, "T01") == 0, "PATTERNS Anchor Trk T01");
     check(strcmp(slots[3].value, "PAT END") == 0, "PATTERNS Pat Quant PAT END");
-    for (k = 0; k < 4; k++)
+    check(strcmp(slots[4].label, "SLOT REPS") == 0 &&
+          strcmp(slots[4].value, "2x") == 0,
+          "PATTERNS K5 Slot Reps");
+    for (k = 0; k < 5; k++)
         check(ui_session_knob(&c, k, 1, 0) == 1, "PATTERNS populated knob edits");
     check(strcmp(slots[1].value, "LONGEST") == 0 ||
           strcmp(slots[1].value, "ANCHOR") == 0,
           "PATTERNS Len Mode value is a name");
-    for (k = 4; k < 15; k++)
+    check(ui_session_knob_map(&c, 0, slots) == 1 &&
+          strcmp(slots[4].value, "3x") == 0,
+          "PATTERNS K5 edits Slot Reps");
+    for (k = 5; k < 15; k++)
         check(ui_session_knob(&c, k, 1, 0) == 0, "PATTERNS dimmed knob ignores");
     (void)pat_on;
 
     session_view_test_reset();
     session_view_test_seed();
     fresh(&c, UI_MODE_SONG);
+    ui_session_set_selection(0, 0, 0, 2);
     ui_session_enter(&c);
     c.page = UI_SONG_PAGE_KNOBS;   /* the knob board is page 2 */
     check(ui_session_knob_map(&c, 0, slots) == 1, "SONG has a dial board");
@@ -432,6 +441,14 @@ static void test_knobs(void)
           "SONG K1 Master Vol shows percent");
     check(strcmp(slots[1].label, "BRUSH PAT") == 0 &&
           strcmp(slots[1].value, "P001") == 0, "SONG K2 Brush Pat P001");
+    check(ui_session_knob_map(&c, 1, slots) == 1 &&
+          strcmp(slots[1].label, "SLOT REPS") == 0 &&
+          strcmp(slots[1].value, "2x") == 0,
+          "SONG Shift+K2 shows slot reps");
+    check(ui_session_knob(&c, 1, 1, 1) == 1 &&
+          ui_session_knob_map(&c, 1, slots) == 1 &&
+          strcmp(slots[1].value, "3x") == 0,
+          "SONG Shift+K2 edits slot reps");
     check(strcmp(slots[2].label, "LOOP") == 0 &&
           strcmp(slots[2].value, "OFF") == 0, "SONG K3 Loop OFF");
     check(strcmp(slots[3].label, "SWAP QNT") == 0 &&
@@ -656,6 +673,7 @@ static void test_copy_paste_clear(void)
     session_view_test_reset();
     session_view_test_seed();
     fresh(&c, UI_MODE_SONG);
+    ui_session_set_selection(0, 0, 0, 2);
     ui_session_enter(&c);
     c.page = UI_SONG_PAGE_KNOBS;   /* the knob board is page 2 */
     c.hl = 0;
@@ -710,7 +728,7 @@ static void test_ab_nav(void)
     ui_session_button(&c, UI_BTN_A, true);
     check(c.hl == 0, "PATTERNS A steps highlight 1->0");
     ui_session_button(&c, UI_BTN_A, true);
-    check(c.hl == 3, "PATTERNS A wraps highlight 0->3");
+    check(c.hl == 4, "PATTERNS A wraps highlight 0->4");
     ui_session_button(&c, UI_BTN_ENC, true);
     check(sv()->pattern_used[4] == 1,
           "PATTERNS A/B left pat_sel at P005 for encoder capture");
@@ -853,9 +871,9 @@ static void test_graphic_views(void)
     a1 = ui_session_anim_sig(&c);
     check(a0 != 0u && a1 != a0,
           "the PATTERNS playhead redraws as it moves");
-    c.hl = 3;
+    c.hl = 4;
     ui_session_button(&c, UI_BTN_B, true);
-    check(ui_session_pattern_row() == 0 && c.hl == 3,
+    check(ui_session_pattern_row() == 0 && c.hl == 4,
           "B past PAT QNT enters the track list at T01");
     for (i = 0; i < 12; i++) ui_session_button(&c, UI_BTN_B, true);
     check(ui_session_pattern_row() == 12, "B walks down the list");
@@ -865,7 +883,7 @@ static void test_graphic_views(void)
     ui_session_encoder(&c, 1);
     check(ui_session_pattern_row() == 13, "the encoder scrolls the list");
     for (i = 0; i < 14; i++) ui_session_button(&c, UI_BTN_A, true);
-    check(ui_session_pattern_row() == -1 && c.hl == 3,
+    check(ui_session_pattern_row() == -1 && c.hl == 4,
           "A above T01 returns to the last knob");
     ui_session_button(&c, UI_BTN_B, true);
     ui_session_page_changed(&c);

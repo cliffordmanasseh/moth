@@ -109,6 +109,8 @@ static proj_pattern_t *mirror_of(proj_project_t *p, int track)
     return &p->track[track].pattern[active_pattern(p, track)];
 }
 
+static int stopped_live_clip(const ses_t *s, const ses_bank_t *b, int t);
+
 /* ---------------------------------------------------------------- setup --- */
 
 /* Copy one project pattern's lane grid into the track's C001. */
@@ -179,6 +181,34 @@ void ses_attach_project(ses_t *s, proj_project_t *p)
     init_bank(s);
     seq_lane_set_source(live_source, s);
     ses_live_sync(s);
+}
+
+void ses_live_adopt_shape(ses_t *s, int track)
+{
+    ses_bank_t *b;
+    ses_live_track_t *lt;
+    proj_pattern_t *m;
+    int live, steps, zoom;
+
+    if (!s || track < 0 || track >= SES_TRACKS) return;
+    if (!s->live.attached || !s->live.p) return;
+    b = ses_active(s);
+    lt = &s->live.tr[track];
+    m = pat_of(lt->mirror);
+    if (!m) return;
+    live = lt->clip >= 0 ? lt->clip : stopped_live_clip(s, b, track);
+    if (live < 0 || live >= SES_CLIPS || !b->clip[live].used) return;
+    steps = clamp_i((int)m->lanes.steps, 1, SES_MAX_STEPS);
+    zoom = m->lanes.zoom < SEQ_LANE_ZOOM_COUNT ? m->lanes.zoom
+                                               : SEQ_LANE_ZOOM_16;
+    if (ses_clip_resize(b, live, steps, zoom) != SES_OK) return;
+    b->clip[live].seed = m->lanes.seed;
+    if (m->lanes.playhead < SEQ_PH_COUNT)
+        b->clip[live].playhead = m->lanes.playhead;
+    lt->shape1 = (uint16_t)(live + 1);
+    lt->steps = (uint16_t)steps;
+    lt->zoom = (uint8_t)zoom;
+    b->rev++;
 }
 
 const seq_lane_pattern_t *ses_live_mirror(const ses_t *s, int track)

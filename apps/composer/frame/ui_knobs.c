@@ -493,6 +493,7 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
                                  (void *)(intptr_t)(tr + 1));
         if (!changed) return 0;
         if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
+        if (s_env && s_env->live_shape) s_env->live_shape(tr);
         if (st) step_lane_publish(st, tr, -1);
         return 1;
     }
@@ -523,6 +524,7 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
     (void)step;
     if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
     if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
+    if (s_env && s_env->live_shape) s_env->live_shape(tr);
     if (st) step_lane_publish(st, tr, -1);
     return 1;
 }

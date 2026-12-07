@@ -107,7 +107,7 @@ enum {
     FW_UI_MSG
 };
 
-#define FW_UI_MAX_FILES 16
+#define FW_UI_MAX_FILES 32
 
 typedef struct {
     uint8_t choice_open;

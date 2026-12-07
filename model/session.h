@@ -395,6 +395,11 @@ void ses_attach_project(ses_t *s, struct proj_project_s *p);
 /* Re-resolve the live combination into the mirror patterns.  Called by the
  * transport tick and by ses_attach_project(); safe to call repeatedly. */
 void ses_live_sync(ses_t *s);
+/* The STEP view changed the pattern's shape (STEPS/ZOOM).  While stopped the
+ * live clip is the edit target, so grow/shrink it to the new shape before the
+ * next cell write; without this, cells past the clip's old length were
+ * silently dropped (32-step tom fill read back as 16 empty steps). */
+void ses_live_adopt_shape(ses_t *s, int track);
 /* UI context: 1 once after the control side grew a generator track's clip
  * from a STEPS edit.  The fill ran before the clip had the new steps, so the
  * UI fills again (seq_ugen_fill is not safe in the control interrupt). */

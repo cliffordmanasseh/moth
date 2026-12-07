@@ -83,9 +83,40 @@ int seq_la_init(seq_la_t *la, const seq_config_t *cfg)
     return 0;
 }
 
+/* Startup-ramp helpers stay in flash: the audio drain calls them only while
+ * a transport-start ramp is armed, so the steady block path is unchanged and
+ * .ramfunc_hi (SRAM_L) does not have to hold the bookkeeping. */
+static void la_ramp_block(seq_la_t *la)
+{
+    la->ramp_used = 0u;
+    la->ramp_deferred = 0u;
+    if (la->ramp_blocks > 0u) la->ramp_blocks--;
+    else la->ramp_on = 0u;
+}
+
+/* 1 when this note-on must wait for the next block (and the event is left in
+ * the FIFO).  Otherwise it takes one slot of this block's budget. */
+static int la_ramp_full(seq_la_t *la, uint32_t tail)
+{
+    if (la->ramp_used < la->ramp_ons) {
+        la->ramp_used++;
+        return 0;
+    }
+    la->ramp_deferred = 1u;
+    la->ramp_from = tail;
+    la->ramp_has_from = 1u;
+    return 1;
+}
+
+static int la_ramp_parked(const seq_la_t *la, uint32_t tail)
+{
+    return la->ramp_has_from && (int32_t)(tail - la->ramp_from) >= 0;
+}
+
 LA_RAMFUNC_HI void seq_la_audio_block(seq_la_t *la, uint32_t block)
 {
     if (!la) return;
+    if (la->ramp_on) la_ramp_block(la);
     atomic_store_explicit(&la->audio, block, memory_order_release);
 }
 
@@ -200,8 +231,17 @@ static LA_RAMFUNC_HI int drain_loop(seq_la_t *la, uint32_t block,
                 continue;
             }
             if ((int32_t)(e->block - block) > 0) break;
+            /* Startup ramp: stop before a note-on that would exceed the
+             * block budget.  The FIFO tail is not advanced, so this event
+             * and everything behind it keep their order for the next block. */
+            if (la->ramp_on && (e->flags & SEQ_EVF_ON) &&
+                la_ramp_full(la, tail))
+                break;
             if ((int32_t)(e->block - block) < 0) {
-                if (late) (*late)++;
+                /* Events parked behind a ramp-deferred note-on are late
+                 * because of the ramp, not because the producer fell behind. */
+                if (late && !(la->ramp_on && la_ramp_parked(la, tail)))
+                    (*late)++;
             }
             la_expand(e, &ev);
             if (out) out[n] = ev;
@@ -211,6 +251,7 @@ static LA_RAMFUNC_HI int drain_loop(seq_la_t *la, uint32_t block,
         }
         if (tail != start_tail)
             atomic_store_explicit(&la->tail, tail, memory_order_release);
+        if (la->ramp_has_from && !la->ramp_deferred) la->ramp_has_from = 0u;
     }
 
     if (__builtin_expect(
@@ -243,6 +284,8 @@ int seq_la_reset(seq_la_t *la, uint32_t block)
     /* 1. Advance epoch so old events in FIFO are discarded on drain */
     epoch = atomic_fetch_add_explicit(&la->epoch, 1u, memory_order_acq_rel) + 1u;
     (void)epoch;
+    /* The startup ramp is deliberately not touched here: START arms it
+     * before this reset, and STOP/LOCATE cancel it explicitly. */
     memset(la->dropped_notes, 0, sizeof(la->dropped_notes));
     for (i = 0; i < SEQ_LA_SNAPSHOTS; i++)
         la->tick_at_block[i] = 0;
@@ -276,6 +319,39 @@ uint32_t seq_la_produced(const seq_la_t *la)
 {
     if (!la) return 0;
     return atomic_load_explicit(&la->produced, memory_order_acquire);
+}
+
+void seq_la_cancel_ramp(seq_la_t *la)
+{
+    if (!la) return;
+    la->ramp_on = 0u;
+    la->ramp_used = 0u;
+    la->ramp_deferred = 0u;
+    la->ramp_blocks = 0u;
+    la->ramp_has_from = 0u;
+    la->ramp_from = 0u;
+}
+
+void seq_la_start_ramp(seq_la_t *la, uint32_t ons_per_block, uint32_t blocks)
+{
+    if (!la) return;
+    if (ons_per_block == 0u || blocks == 0u) {
+        seq_la_cancel_ramp(la);
+        return;
+    }
+    if (ons_per_block > 0xFFFFu) ons_per_block = 0xFFFFu;
+    if (blocks > 0xFFFFu) blocks = 0xFFFFu;
+    /* Unpublish first, fill every field, publish last: the audio callback
+     * may preempt this control-context arm at any instruction. */
+    la->ramp_on = 0u;
+    la->ramp_ons = (uint16_t)ons_per_block;
+    la->ramp_blocks = (uint16_t)blocks;
+    la->ramp_used = 0u;
+    la->ramp_deferred = 0u;
+    la->ramp_has_from = 0u;
+    la->ramp_from = 0u;
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    la->ramp_on = 1u;
 }
 
 LA_RAMFUNC_HI uint32_t seq_la_block_tick(const seq_la_t *la, uint32_t block)
