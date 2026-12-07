@@ -2,6 +2,7 @@
 #include "composer_internal.h"
 #include "midi_port.h"
 #include "rt/soak_stage.h"
+#include "ui_sound.h"
 
 #include <string.h>
 #if SOAK
@@ -10,6 +11,7 @@
 #include "dsp_comb2.h"
 #include "mod_audio.h"
 #include "seq/mod/mod.h"
+#include "step_lane.h"
 
 extern mod_audio_t g_mod_audio;
 #include "hal_usb_midi.h"
@@ -316,6 +318,137 @@ static int soak_num(const char **p, int *out)
     return any;
 }
 
+static void soak_bulk_status(char *out, size_t cap);
+
+static int sync_clamp(int v, int lo, int hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static int s_ls_count;
+static void soak_ls_cb(void *ctx, const fat32_entry_t *e)
+{
+    const char *n;
+    char line[SYSLOG_LINE];
+
+    (void)ctx;
+    if (!e || (e->attr & 0x10u)) return;
+    n = (const char *)e->name;
+    s_ls_count++;
+    if (!strstr(n, "UNDO") && !strstr(n, ".UND") && !strstr(n, ".BAK") &&
+        !strstr(n, ".TMP") && !strstr(n, "AUTO"))
+        return;
+    ui_snprintf(line, sizeof line, "F %s %u", n, (unsigned)e->size);
+    usb_syslog_emit(line);
+}
+
+/* --------------------------------------------------------- SES dump ---- *
+ * SES is a multi-line dump: 64 ON cells are 66 SysEx messages, more than the
+ * USB-MIDI TX ring (128 small packets) can hold at once.  Sending the whole
+ * clip inside the command made midi_send() reject lines once the ring filled
+ * up, so the host saw 63/64 or 62/64 cells.
+ *
+ * Instead the command only snapshots the clip descriptor and the poll emits
+ * one line per main-loop USB pass.  A line is committed only after
+ * send_sysex_line() accepted it; midi_send() rejects a message atomically
+ * (no partial write), so a full ring simply retries the same line on the
+ * next 1 ms pass.  Nothing here blocks, waits or spins, and every line
+ * (header, cells, SE) is delivered in order. */
+enum { SES_DUMP_IDLE = 0, SES_DUMP_HEAD, SES_DUMP_CELLS, SES_DUMP_END };
+
+typedef struct {
+    const ses_bank_t *bank;     /* bank captured at command time (resident) */
+    int16_t track;
+    int16_t col;
+    int16_t clip;               /* clip index, -1 = no clip                 */
+    int16_t steps;              /* clip length at start, -1 = no clip       */
+    int16_t zoom;
+    int16_t lane;               /* next cell to inspect                     */
+    int16_t step;
+    uint8_t used;
+    uint8_t state;
+} ses_dump_t;
+
+static ses_dump_t s_ses_dump;
+
+static void ses_dump_start(void)
+{
+    const ses_bank_t *b = ses_active_const(&g_ses);
+    int col = b ? (int)b->live[g_track] : -1;
+    int ci = ses_clip_index(g_track, col);
+    const ses_clip_t *c = (b && ci >= 0) ? &b->clip[ci] : NULL;
+
+    s_ses_dump.bank = b;
+    s_ses_dump.track = (int16_t)g_track;
+    s_ses_dump.col = (int16_t)col;
+    s_ses_dump.clip = (c && ci >= 0) ? (int16_t)ci : -1;
+    s_ses_dump.steps = c ? (int16_t)c->steps : -1;
+    /* A corrupt descriptor must not make one poll pass scan 8 x 65535
+     * cells; the model's real maximum is SES_MAX_STEPS. */
+    if (s_ses_dump.steps > SES_MAX_STEPS) s_ses_dump.steps = SES_MAX_STEPS;
+    s_ses_dump.zoom = c ? (int16_t)c->zoom : -1;
+    s_ses_dump.used = c ? c->used : 0u;
+    s_ses_dump.lane = 0;
+    s_ses_dump.step = 0;
+    s_ses_dump.state = SES_DUMP_HEAD;
+}
+
+static int ses_dump_send_end(void)
+{
+    if (send_sysex_line(SYSLOG_KIND_LOG, "SE") != 0) return 0;
+    s_ses_dump.state = SES_DUMP_IDLE;
+    return 1;
+}
+
+/* Try to emit exactly one line.  Returns 1 when one line was accepted, 0 when
+ * the TX ring is full (nothing was consumed; call again next pass). */
+static int ses_dump_step(void)
+{
+    char line[SYSLOG_LINE];
+
+    if (s_ses_dump.state == SES_DUMP_HEAD) {
+        ui_snprintf(line, sizeof line, "SES %d %d %d %d %d",
+                    (int)s_ses_dump.track, (int)s_ses_dump.col,
+                    (int)s_ses_dump.steps, (int)s_ses_dump.zoom,
+                    (int)s_ses_dump.used);
+        if (send_sysex_line(SYSLOG_KIND_LOG, line) != 0) return 0;
+        s_ses_dump.state = (s_ses_dump.used && s_ses_dump.clip >= 0 &&
+                            s_ses_dump.steps > 0)
+                           ? SES_DUMP_CELLS : SES_DUMP_END;
+        return 1;
+    }
+    if (s_ses_dump.state == SES_DUMP_CELLS) {
+        const ses_bank_t *b = s_ses_dump.bank;
+        int lane = s_ses_dump.lane;
+        int step = s_ses_dump.step;
+
+        while (lane < SEQ_LANE_COUNT) {
+            const seq_lane_step_t *s;
+
+            if (step >= (int)s_ses_dump.steps) {
+                lane++;
+                step = 0;
+                continue;
+            }
+            s = ses_clip_cell_const(b, s_ses_dump.clip, lane, step);
+            if (s && (s->flags & SEQ_LANE_FLAG_ON)) {
+                ui_snprintf(line, sizeof line, "S %d %d %d %d %d",
+                            lane, step, (int)s->note, (int)s->velocity,
+                            (int)s->length);
+                if (send_sysex_line(SYSLOG_KIND_LOG, line) != 0)
+                    return 0;                /* retry this cell next pass */
+                s_ses_dump.lane = (int16_t)lane;
+                s_ses_dump.step = (int16_t)(step + 1);
+                return 1;
+            }
+            step++;
+        }
+        s_ses_dump.state = SES_DUMP_END;
+    }
+    if (s_ses_dump.state == SES_DUMP_END) return ses_dump_send_end();
+    return 0;
+}
+
 static int soak_cmd(const char *cmd)
 {
     const char *p = cmd + 2;
@@ -340,6 +473,263 @@ static int soak_cmd(const char *cmd)
             s_soak_kq[a][s_soak_kt[a]] = (int16_t)b;
             s_soak_kt[a] = nt;
         }
+        return 1;
+    }
+    if (strncmp(cmd, "KNOB ", 5) == 0) {
+        /* Read back one contextual knob: normalised 0..1000 and the exact
+         * value string the tile draws.  The gate closes its knob loop on
+         * this instead of guessing accelerated detents. */
+        ui_knob_slot_t slots[15];
+        const char *q = cmd + 5;
+        int i = 0;
+
+        if (soak_num(&q, &i) && i >= 0 && i < 15) {
+            char line[SYSLOG_LINE];
+
+            u1_knob_mode_slots(g_shift ? 1 : 0, slots);
+            ui_snprintf(line, sizeof line, "NK %d %d %s", i,
+                        (int)(slots[i].norm * 1000.0f + 0.5f),
+                        slots[i].value[0] ? slots[i].value : "-");
+            usb_syslog_emit(line);
+            return 1;
+        }
+    }
+    if (strcmp(cmd, "UI") == 0) {
+        const step_lane_track_t *st = step_lane_track(g_track);
+        char line[SYSLOG_LINE];
+
+        ui_snprintf(line, sizeof line,
+                    "UI %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+                    (int)g_u1.mode, (int)g_ui_ctx.page, g_track,
+                    (int)u4_active_overlay(), g_shift ? 1 : 0,
+                    g_playing ? 1 : 0,
+                    st ? (int)st->zoom : -1, st ? (int)st->rate : -1,
+                    st ? (int)st->steps : -1,
+                    st ? (int)st->sel_lane : -2, st ? (int)st->sel_step : -1,
+                    st ? (int)st->brush.v[STEP_PARAM_NOTE] : -1,
+                    st ? (int)st->brush.v[STEP_PARAM_VEL] : -1,
+                    st ? (int)st->brush.v[STEP_PARAM_LEN] : -1,
+                    (int)g_engine.tracks[g_track & 15].type,
+                    ui_sound_engine_chosen(g_track) ? 1 : 0);
+        usb_syslog_emit(line);
+        return 1;
+    }
+    if (strcmp(cmd, "CLIP") == 0) {
+        const step_lane_track_t *st = step_lane_track(g_track);
+        char line[SYSLOG_LINE];
+        int lane, step;
+
+        if (!st) return 1;
+        ui_snprintf(line, sizeof line, "CLIP %d %d %d %d", g_track,
+                    (int)st->steps, (int)st->zoom, (int)st->rate);
+        (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+        for (lane = 0; lane < STEP_LANES; lane++) {
+            for (step = 0; step < (int)st->steps && step < STEP_MAX_STEPS;
+                 step++) {
+                const step_lane_cell_t *c = &st->cell[lane][step];
+
+                if (!c->on) continue;
+                ui_snprintf(line, sizeof line, "C %d %d %d %d %d %04x",
+                            lane, step, (int)c->v[STEP_PARAM_NOTE],
+                            (int)c->v[STEP_PARAM_VEL],
+                            (int)c->v[STEP_PARAM_LEN],
+                            (unsigned)c->lock);
+                (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+            }
+        }
+        (void)send_sysex_line(SYSLOG_KIND_LOG, "CE");
+        return 1;
+    }
+    if (strcmp(cmd, "SES") == 0) {
+        /* Start the paced dump; usb_syslog_poll() emits header, one line per
+         * ON cell and SE as the USB TX ring accepts them. */
+        ses_dump_start();
+        return 1;
+    }
+    if (strcmp(cmd, "SESN") == 0) {
+        /* One-line clip summary: the gate's authoritative count and content
+         * hash (FNV-1a over each ON cell), independent of the paced SES
+         * dump. */
+        const ses_bank_t *b = ses_active_const(&g_ses);
+        int col = b ? (int)b->live[g_track] : -1;
+        int ci = ses_clip_index(g_track, col);
+        const ses_clip_t *c = (b && ci >= 0) ? &b->clip[ci] : NULL;
+        uint32_t h = 2166136261u;
+        int n = 0, lane, step;
+        char line[SYSLOG_LINE];
+
+        if (c && c->used) {
+            for (lane = 0; lane < SEQ_LANE_COUNT; lane++) {
+                for (step = 0; step < (int)c->steps; step++) {
+                    const seq_lane_step_t *s =
+                        ses_clip_cell_const(b, ci, lane, step);
+                    const uint8_t *p = (const uint8_t *)s;
+                    uint32_t i;
+
+                    if (!s || !(s->flags & SEQ_LANE_FLAG_ON)) continue;
+                    n++;
+                    for (i = 0; i < sizeof *s; i++)
+                        h = (h ^ p[i]) * 16777619u;
+                    h = (h ^ (uint32_t)(lane * 257 + step)) * 16777619u;
+                }
+            }
+        }
+        ui_snprintf(line, sizeof line, "SESN %d %d %d %d %08x", g_track,
+                    col, c ? (int)c->steps : -1, n, (unsigned)h);
+        (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+        return 1;
+    }
+    if (strcmp(cmd, "SYNC") == 0) {
+        const step_lane_track_t *st = step_lane_track(g_track);
+        proj_pattern_t *pat = u2_active_pattern(g_track);
+        ses_bank_t *b = ses_active(&g_ses);
+        int ci = ses_clip_index(g_track, 0);
+        int is_sample = composer_is_sample_track(track_type());
+        int steps = st ? (int)st->steps : (pat ? (int)pat->lanes.steps : 0);
+        int zoom = st ? (int)st->rate
+                      : (pat ? (int)pat->lanes.zoom : SEQ_LANE_ZOOM_16);
+        int lane, step;
+
+        if (!pat || !b || !st || ci < 0 || steps < 1 ||
+            steps > SES_MAX_STEPS ||
+            ses_clip_resize(b, ci, steps, zoom) != 0) {
+            usb_syslog_emit("SYNC FAIL");
+            return 1;
+        }
+        (void)seq_lane_pattern_resize(&pat->lanes, steps);
+        pat->lanes.zoom = (uint8_t)zoom;
+        pat->used = 1u;
+        (void)proj_pattern_set_length(
+            pat, (uint32_t)steps * seq_lane_zoom_ticks((uint8_t)zoom));
+        for (lane = 0; lane < SEQ_LANE_COUNT; lane++) {
+            for (step = 0; step < steps; step++) {
+                const step_lane_cell_t *c = &st->cell[lane][step];
+                seq_lane_step_t *d = ses_clip_cell(b, ci, lane, step);
+                int glide;
+
+                if (!d) continue;
+                seq_lane_defaults(d);
+                if (!c->on) {
+                    if (c->lock & STEP_LANE_USER_LOCK)
+                        d->flags = SEQ_LANE_FLAG_LOCKED;
+                    continue;
+                }
+                d->flags = (uint8_t)(SEQ_LANE_FLAG_ON |
+                    ((c->lock & STEP_LANE_USER_LOCK)
+                         ? SEQ_LANE_FLAG_LOCKED : 0u) |
+                    (is_sample ? SEQ_LANE_FLAG_SAMPLE : 0u));
+                if (!is_sample && (c->link & STEP_LINK_ON) &&
+                    (c->link & 7u) != (unsigned)lane)
+                    d->flags |= (uint8_t)(SEQ_LANE_FLAG_LINK |
+                        ((c->link & 7u) << SEQ_LANE_LINK_SHIFT));
+                glide = c->v[STEP_PARAM_GLIDE];
+                d->note = (uint8_t)sync_clamp(c->v[STEP_PARAM_NOTE],
+                                           SEQ_LANE_NOTE_MIN,
+                                           SEQ_LANE_NOTE_MAX);
+                d->velocity = (uint8_t)sync_clamp(c->v[STEP_PARAM_VEL], 1, 127);
+                d->length = (uint8_t)sync_clamp(c->v[STEP_PARAM_LEN], 3, 255);
+                d->glide = is_sample
+                    ? (uint8_t)(sync_clamp(glide, 1, 64) - 1)
+                    : (uint8_t)sync_clamp(glide, 0, 100);
+                d->ratchet = seq_lane_ratchet_pack(
+                    c->v[STEP_PARAM_RATCH], c->v[STEP_PARAM_RRATE]);
+                d->rslope = (int8_t)sync_clamp(c->v[STEP_PARAM_RSLOPE],
+                                            -100, 100);
+                d->rpitch = (int8_t)sync_clamp(c->v[STEP_PARAM_RPITCH],
+                                            -12, 12);
+                d->nudge = (int8_t)sync_clamp(c->v[STEP_PARAM_NUDGE],
+                                           -50, 50);
+                d->chance = (uint8_t)sync_clamp(c->v[STEP_PARAM_CHANCE],
+                                             0, 100);
+                d->action = (uint8_t)sync_clamp(c->v[STEP_PARAM_ACTION], 0,
+                                             SEQ_LANE_ACT_COUNT - 1);
+            }
+        }
+        b->live[g_track] = 0;
+        b->pat[0].clip[g_track] = 0;
+        b->pat[0].used = 1u;
+        ses_view_publish(&g_ses);
+        usb_syslog_emit("SYNC OK");
+        return 1;
+    }
+    if (strcmp(cmd, "PAT") == 0) {
+        const ses_bank_t *b = ses_active_const(&g_ses);
+        char line[SYSLOG_LINE];
+        int i, t;
+
+        if (!b) return 1;
+        for (i = 0; i < SES_PATTERNS; i++) {
+            const ses_pattern_t *p = &b->pat[i];
+
+            if (!p->used) continue;
+            ui_snprintf(line, sizeof line, "P %d", i);
+            for (t = 0; t < SES_TRACKS; t++) {
+                size_t l = strlen(line);
+
+                if (l + 5u >= sizeof line) break;
+                ui_snprintf(line + l, sizeof line - l, " %d",
+                            (int)p->clip[t]);
+            }
+            (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+        }
+        (void)send_sysex_line(SYSLOG_KIND_LOG, "PE");
+        return 1;
+    }
+    if (strcmp(cmd, "SLOTS") == 0) {
+        const ses_bank_t *b = ses_active_const(&g_ses);
+        char line[SYSLOG_LINE];
+        int i;
+
+        if (!b) return 1;
+        for (i = 0; i < SES_SLOTS; i++) {
+            if (b->slot[i].pat < 0) continue;
+            ui_snprintf(line, sizeof line, "L %d %d %d", i,
+                        (int)b->slot[i].pat, (int)b->slot[i].reps);
+            (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+        }
+        (void)send_sysex_line(SYSLOG_KIND_LOG, "LE");
+        return 1;
+    }
+    if (strcmp(cmd, "LS") == 0) {
+        char line[SYSLOG_LINE];
+        int rc;
+
+        s_ls_count = 0;
+        rc = fat32_list(&g_fs, "/", soak_ls_cb, NULL);
+        ui_snprintf(line, sizeof line, "LS rc=%d n=%d", rc, s_ls_count);
+        usb_syslog_emit(line);
+        return 1;
+    }
+    if (strcmp(cmd, "SWAPU") == 0) {
+        char line[SYSLOG_LINE];
+        int rc = proj_swap_apply(0);
+
+        ui_snprintf(line, sizeof line, "SWAPU rc=%d", rc);
+        usb_syslog_emit(line);
+        return 1;
+    }
+    if (strcmp(cmd, "REN") == 0) {
+        char line[SYSLOG_LINE];
+        int a = fat32_rename(&g_fs, "/UNDO_A.UND", "RECOVER.PS2");
+        int b = fat32_rename(&g_fs, "/UNDO_B.UND", "RECOVER2.PS2");
+
+        ui_snprintf(line, sizeof line, "REN a=%d b=%d", a, b);
+        usb_syslog_emit(line);
+        return 1;
+    }
+    if (strcmp(cmd, "SDRM") == 0) {
+        char line[SYSLOG_LINE];
+        int rc = mount_sd();
+
+        ui_snprintf(line, sizeof line, "SDRM rc=%d", rc);
+        usb_syslog_emit(line);
+        return 1;
+    }
+    if (strcmp(cmd, "BULK") == 0) {
+        char line[SYSLOG_LINE];
+
+        soak_bulk_status(line, sizeof line);
+        usb_syslog_emit(line);
         return 1;
     }
     if (strcmp(cmd, "UPD") == 0) {
@@ -395,19 +785,68 @@ static int soak_cmd(const char *cmd)
 static fat32_file_t s_put_f;
 static char s_put_name[16];
 static uint32_t s_put_size, s_put_got, s_put_crc, s_put_fill;
-static uint8_t s_put_buf[512];
+static uint32_t s_put_t0, s_put_sd_us;
+static uint8_t s_put_buf[512] UI_SDRAM;
 static uint8_t s_put_st;                       /* 0 idle, 1 name, 2 data */
+
+/* Bulk file data arrives on the vendor OUT endpoint (EP2) through the
+ * libplay midi_sink hook.  The USB ISR only copies into this ring; the
+ * main loop drains it into put_byte(), so SD writes stay off the ISR. */
+#define SOAK_BULK_RING 8192u
+static volatile uint8_t s_bulk_ring[SOAK_BULK_RING] UI_SDRAM;
+static volatile uint16_t s_bulk_head, s_bulk_tail;
+static volatile uint8_t s_bulk_ready;
+static volatile uint32_t s_bulk_drop;
+
+static uint32_t soak_bulk_free(void)
+{
+    uint16_t h = s_bulk_head, t = s_bulk_tail;
+
+    return (uint32_t)((t - h - 1u) & (SOAK_BULK_RING - 1u));
+}
+
+static void soak_bulk_status(char *out, size_t cap)
+{
+    ui_snprintf(out, cap, "BK free=%u got=%u drop=%u st=%d",
+                (unsigned)soak_bulk_free(), (unsigned)s_put_got,
+                (unsigned)s_bulk_drop, s_put_st == 2u ? 0 : (int)s_put_st);
+}
 
 static void put_flush(void)
 {
     uint32_t put = 0;
+    uint32_t t0;
 
     if (s_put_fill && s_put_st == 2) {
+        t0 = hal_micros();
         if (fat32_file_write(&s_put_f, s_put_buf, s_put_fill, &put) != 0 ||
             put != s_put_fill)
             s_put_st = 0xFFu;
+        s_put_sd_us += hal_micros() - t0;
     }
     s_put_fill = 0u;
+}
+
+static void put_finish(void)
+{
+    char line[SYSLOG_LINE];
+
+    put_flush();
+    if (s_put_st == 2u) {
+        if (fat32_file_close(&s_put_f) != 0) s_put_st = 0xFFu;
+        else (void)fat32_sync(&g_fs);
+    }
+    ui_snprintf(line, sizeof line, "PUT %s st=%d got=%u crc=%08x",
+                s_put_name, s_put_st == 2u ? 0 : -1, (unsigned)s_put_got,
+                (unsigned)~s_put_crc);
+    usb_syslog_emit(line);
+    ui_snprintf(line, sizeof line, "PUTT ms=%u sd=%u drop=%u",
+                (unsigned)((hal_micros() - s_put_t0) / 1000u),
+                (unsigned)(s_put_sd_us / 1000u), (unsigned)s_bulk_drop);
+    usb_syslog_emit(line);
+    s_put_st = 0u;
+    s_bulk_ready = 0u;
+    s_bulk_head = s_bulk_tail = 0u;
 }
 
 static void put_byte(uint8_t b)
@@ -424,14 +863,41 @@ static void put_byte(uint8_t b)
     if (s_put_fill == sizeof s_put_buf) put_flush();
 }
 
+static void soak_bulk_sink(uint8_t b)
+{
+    uint16_t next;
+
+    if (!s_bulk_ready) return;
+    next = (uint16_t)((s_bulk_head + 1u) & (SOAK_BULK_RING - 1u));
+    if (next == s_bulk_tail) {
+        s_bulk_drop++;
+        return;
+    }
+    s_bulk_ring[s_bulk_head] = b;
+    s_bulk_head = next;
+}
+
+static void soak_bulk_drain(void)
+{
+    while (s_bulk_tail != s_bulk_head) {
+        uint8_t b = s_bulk_ring[s_bulk_tail];
+
+        s_bulk_tail = (uint16_t)((s_bulk_tail + 1u) & (SOAK_BULK_RING - 1u));
+        put_byte(b);
+    }
+    if (s_bulk_ready && s_put_st == 2u && s_put_got >= s_put_size)
+        put_finish();
+}
+
 static void put_inject(int kind, int a, int b)
 {
-    char line[SYSLOG_LINE];
-
     switch (kind) {
     case 10:
         s_put_size = ((uint32_t)a << 16) | (uint16_t)b;
-        s_put_got = 0u; s_put_fill = 0u; s_put_crc = 0xFFFFFFFFu; s_put_name[0] = '\0'; s_put_st = 1u;
+        s_put_got = 0u; s_put_fill = 0u; s_put_crc = 0xFFFFFFFFu;
+        s_put_name[0] = '\0'; s_put_st = 1u;
+        s_put_t0 = hal_micros(); s_put_sd_us = 0u;
+        s_bulk_head = s_bulk_tail = 0u; s_bulk_ready = 0u; s_bulk_drop = 0u;
         break;
     case 11:
         if (s_put_st != 1u) break;
@@ -445,22 +911,19 @@ static void put_inject(int kind, int a, int b)
             ui_snprintf(path, sizeof path, "/%s", s_put_name);
             s_put_st = (fat32_open_write_size(&g_fs, path, s_put_size,
                                               &s_put_f) == 0) ? 2u : 0xFFu;
+            if (s_put_st == 2u) {
+                s_bulk_ready = 1u;
+                usb_syslog_emit("BULK READY");
+            } else {
+                usb_syslog_emit("BULK FAIL");
+            }
         }
         break;
     case 12:
         put_byte((uint8_t)a); put_byte((uint8_t)b); put_byte((uint8_t)(b >> 8));
         break;
     case 13:
-        put_flush();
-        if (s_put_st == 2u) {
-            if (fat32_file_close(&s_put_f) != 0) s_put_st = 0xFFu;
-            else (void)fat32_sync(&g_fs);
-        }
-        ui_snprintf(line, sizeof line, "PUT %s st=%d got=%u crc=%08x",
-                    s_put_name, s_put_st == 2u ? 0 : -1, (unsigned)s_put_got,
-                    (unsigned)~s_put_crc);
-        usb_syslog_emit(line);
-        s_put_st = 0u;
+        put_finish();
         break;
     }
 }
@@ -486,6 +949,46 @@ static void soak_drain_inject(void)
         case 9:
             if (a < 1 || a > 7) continue;
             ui_snprintf(c, sizeof c, "%s", text[a]);
+            break;
+        case 14:
+            ui_snprintf(c, sizeof c, "UI");
+            break;
+        case 15:
+            if (a >= 15) continue;
+            ui_snprintf(c, sizeof c, "KNOB %d", a);
+            break;
+        case 16:
+            ui_snprintf(c, sizeof c, "BULK");
+            break;
+        case 17:
+            ui_snprintf(c, sizeof c, "CLIP");
+            break;
+        case 18:
+            ui_snprintf(c, sizeof c, "SES");
+            break;
+        case 19:
+            ui_snprintf(c, sizeof c, "SYNC");
+            break;
+        case 20:
+            ui_snprintf(c, sizeof c, "PAT");
+            break;
+        case 21:
+            ui_snprintf(c, sizeof c, "SLOTS");
+            break;
+        case 22:
+            ui_snprintf(c, sizeof c, "SESN");
+            break;
+        case 23:
+            ui_snprintf(c, sizeof c, "LS");
+            break;
+        case 24:
+            ui_snprintf(c, sizeof c, "SWAPU");
+            break;
+        case 25:
+            ui_snprintf(c, sizeof c, "REN");
+            break;
+        case 26:
+            ui_snprintf(c, sizeof c, "SDRM");
             break;
         case 10: case 11: case 12: case 13:
             put_inject(kind, a, (int)ix);
@@ -557,6 +1060,18 @@ static void soak_line(uint32_t now_ms)
                 (unsigned)ms.rx_dropped, (unsigned)g_soak_st_cyc,
                 (unsigned)g_eng_prof[1], (unsigned)g_eng_prof[2], (unsigned)g_eng_prof[3]);
     (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+    /* Real glitch/control counters (the old SOAK "und" is g_drops). */
+    {
+        uint32_t pc = g_control_count ? g_control_count : 1u;
+
+        ui_snprintf(line, sizeof line,
+                    "PERF und=%u late=%u drop=%u pv=%u lm=%u cm=%u",
+                    (unsigned)hal_audio_underruns, (unsigned)g_seq_late,
+                    (unsigned)g_drops, (unsigned)g_pendsv_last_cycles,
+                    (unsigned)(g_loop_max / 180000u),
+                    (unsigned)((uint64_t)g_control_sum / pc / 180000u));
+        (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+    }
     {
         uint32_t d[6];
 
@@ -585,9 +1100,16 @@ void usb_syslog_poll(uint32_t now_ms)
     uint32_t drops = g_drops;
 
 #if SOAK
+    static uint8_t s_bulk_init;
+
+    if (!s_bulk_init) {
+        hal_usb_set_midi_sink(soak_bulk_sink);
+        s_bulk_init = 1u;
+    }
     s_soak_hb++;
     (void)soak_wdog_service;     /* hardware watchdog removed: it boot-looped the board */
     soak_drain_inject();
+    soak_bulk_drain();
 #endif
 
     if (drops != s_last_drops) {
@@ -600,6 +1122,14 @@ void usb_syslog_poll(uint32_t now_ms)
         if (send_sysex_line(SYSLOG_KIND_LOG, s_q[s_q_head]) == 0)
             s_q_head = (uint8_t)((s_q_head + 1u) % SYSLOG_Q_CAP);
     }
+#if SOAK
+    else if (s_ses_dump.state != SES_DUMP_IDLE) {
+        /* One syslog line per USB pass.  The dump yields to queued logs so
+         * ordinary telemetry keeps flowing, and retries on the next pass if
+         * the USB TX ring was full. */
+        (void)ses_dump_step();
+    }
+#endif
     if (s_force_stat || (uint32_t)(now_ms - s_last_stat_ms) >= 1000u) {
         s_force_stat = 0u;
         s_last_stat_ms = now_ms;

@@ -40,6 +40,12 @@
 #define SEQ_LA_BLOCKS 4
 #define SEQ_LA_FIFO 1536
 #define SEQ_LA_OFF_HEADROOM 256
+/* First-play ramp: two note-ons per 64-frame block for ~186 ms.  The first
+ * callback therefore starts at most four voices instead of every track's
+ * downbeat at once; the rest follow within 3-15 ms.  Long enough to cover a
+ * transport whose first event lands after the initial control pump. */
+#define SEQ_LA_START_RAMP_ONS 2u
+#define SEQ_LA_START_RAMP_BLOCKS 128u
 #if PLAY
 #define SEQ_LA_BLOCK_FRAMES 64
 #else
@@ -85,6 +91,21 @@ typedef struct seq_la_s {
     _Atomic uint32_t epoch;         /* bumped by seq_la_reset()           */
     uint32_t late;                  /* audio-owned underrun count         */
     uint32_t dropped_notes[SEQ_MAX_TRACKS][4]; /* 128 bits per track       */
+    /* Startup note ramp (audio-owned): after a transport start, at most
+     * `ramp_ons` note-ons enter the engine per block for `ramp_blocks`
+     * blocks.  The rest stay in the FIFO and drain on later blocks, so the
+     * first rendered callback does not allocate the whole arrangement's
+     * voices in one block.  Event order is preserved: once the budget is
+     * spent, the remaining events of the block (including note-offs) wait
+     * for the next block instead of overtaking a deferred note-on. */
+    volatile uint16_t ramp_ons;
+    volatile uint16_t ramp_blocks;
+    volatile uint16_t ramp_used;
+    volatile uint8_t ramp_on;
+    volatile uint8_t ramp_deferred;
+    volatile uint8_t ramp_has_from;
+    uint8_t ramp_pad;
+    volatile uint32_t ramp_from;    /* absolute tail of the deferred run */
     /* Control-context hook run once per produced block, before the clock
      * advances.  The step-sequencer lane player uses it to advance its own
      * clock and push lane events with the same block numbers, so the audio
@@ -132,6 +153,15 @@ int seq_la_drain_cb(seq_la_t *la, uint32_t block, seq_la_drain_fn fn,
  * sets produced = block and re-pumps.  Called on START, STOP, SPP.
  * Runs ONLY in the control (producer) context. */
 int seq_la_reset(seq_la_t *la, uint32_t block);
+
+/* Arm the startup note ramp: at most `ons_per_block` note-ons are delivered
+ * per block for `blocks` blocks; the rest stay queued in order.  A reset or
+ * another arm replaces it.  Called by the control context on transport
+ * start, before seq_la_reset(); the fields it sets are read in the audio
+ * context. */
+void seq_la_start_ramp(seq_la_t *la, uint32_t ons_per_block, uint32_t blocks);
+/* Disarm it (STOP, LOCATE, a clip handoff). */
+void seq_la_cancel_ramp(seq_la_t *la);
 
 uint32_t seq_la_produced(const seq_la_t *la);
 

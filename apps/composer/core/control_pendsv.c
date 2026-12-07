@@ -130,6 +130,13 @@ void control_pendsv(void)
             play_set_running(&g_play, 1);
             (void)ses_transport_start(&g_ses, g_la.seq.tick);
             step_play_stop(g_step_play, &g_la, audio);
+            /* Spread the downbeat's voice allocations over the first few
+             * blocks: the first callback then stays inside the CPU budget
+             * instead of starting every track's first note in one block.
+             * Arm before the reset so an audio preemption cannot drain the
+             * first events unthrottled. */
+            seq_la_start_ramp(&g_la, SEQ_LA_START_RAMP_ONS,
+                              SEQ_LA_START_RAMP_BLOCKS);
             (void)seq_la_reset(&g_la, audio);
             step_play_start(g_step_play, &g_la, proj_get(),
                             seq_la_audio_block_now(&g_la));
@@ -141,6 +148,7 @@ void control_pendsv(void)
             play_set_running(&g_play, 0);
             ses_transport_stop(&g_ses, g_la.seq.tick);
             step_play_stop(g_step_play, &g_la, audio);
+            seq_la_cancel_ramp(&g_la);
             (void)seq_la_reset(&g_la, audio);
             break;
         case CMD_SEQ_TEMPO: {
@@ -255,6 +263,7 @@ void control_pendsv(void)
         }
         case CMD_SEQ_LOCATE:
             seq_locate(&g_la.seq, ((uint32_t)c.b << 16) | c.a);
+            seq_la_cancel_ramp(&g_la);
             (void)seq_la_reset(&g_la, audio);
             break;
         case CMD_PARAM_SET:
@@ -550,6 +559,7 @@ void control_pendsv(void)
                         seq_set_tempo(&g_la.seq, np->tempo);
                     }
                     step_play_stop(g_step_play, &g_la, audio);
+                    seq_la_cancel_ramp(&g_la);
                     (void)seq_la_reset(&g_la, audio);
                     step_play_start(g_step_play, &g_la, np,
                                     seq_la_audio_block_now(&g_la));
