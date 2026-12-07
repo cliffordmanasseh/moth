@@ -681,6 +681,7 @@ static void test_plumbing(proj_project_t *p, play_t *pl)
     int other = engine_type_find("fm");
 
     fresh(&c, p, pl);
+    ui_sound_set_engine_chosen(0, 1);
     CHECK(ui_sound_page_count(&c) == 5,
           "the sample engine window is START/RACK/PLAY/LOOP/SHAPE (x/5)");
     c.page = 1;
@@ -700,6 +701,7 @@ static void test_plumbing(proj_project_t *p, play_t *pl)
     }
     p->track[0].engine = (uint8_t)other;
     p->track[0].type = (uint8_t)other;
+    ui_sound_set_engine_chosen(0, 1);
     CHECK(ui_sound_page_count(&c) == 4, "the FM window is START/PRESETS/CORE/ENV");
 }
 

@@ -227,12 +227,14 @@ static void test_settings(ui_ctx_t *c)
     ui_system_enter(c);
     ui_system_knob_map(c, 0, slots);
     verify_slot_invariants("SYSTEM board", slots, 0);
-    CHECK(slots[0].field == 0 && slots[3].field == 3,
-          "SYSTEM maps its four controls");
-    CHECK(slots[4].field == -1 && !slots[4].mapped,
+    CHECK(slots[0].field == 0 && slots[3].field == 3 &&
+          slots[4].field == 4 && slots[4].mapped,
+          "SYSTEM maps its five controls");
+    CHECK(!slots[5].mapped && !slots[6].mapped,
           "the read-only information is text, not a dial");
-    CHECK(ui_system_knob(c, 3, 1, 0) == 0,
-          "the factory-reset row is an action, not a dial value");
+    CHECK(ui_system_knob(c, 3, 1, 0) == 0 &&
+          ui_system_knob(c, 4, 1, 0) == 0,
+          "the action rows are actions, not dial values");
     ui_settings_reset();
 }
 

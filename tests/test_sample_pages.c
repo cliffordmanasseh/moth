@@ -18,6 +18,17 @@
 
 #include "ui_sound.h"
 #include "ui_knobs.h"
+
+/* The board steps discrete selectors and also semitone-tuned parameters
+ * ("st"), which snap to a musical grid like a stepped control.  Keep the
+ * test predicate in step with ui_sound_knob_discrete(). */
+static int selector_steps(const engine_param_info_t *pi)
+{
+    if (!pi) return 0;
+    if (pi->kind == ENGINE_PARAM_DISCRETE) return 1;
+    return pi->unit && (strcmp(pi->unit, "st") == 0 ||
+                        strcmp(pi->unit, "semitone") == 0);
+}
 #include "frame_nav.h"
 #include "engine/engine.h"
 #include "engine/engine_ui.h"
@@ -373,8 +384,7 @@ static void test_plan(int engine)
             want >= 0 ? engine_param_info(engine, want) : NULL;
 
         if (!pi) continue;
-        CHECK(ui_sound_knob_discrete(&c, k) ==
-                  (pi->kind == ENGINE_PARAM_DISCRETE),
+        CHECK(ui_sound_knob_discrete(&c, k) == selector_steps(pi),
               "a selector cell is discrete, a continuous one is not");
     }
     c.page = 3;
@@ -384,8 +394,7 @@ static void test_plan(int engine)
             want >= 0 ? engine_param_info(engine, want) : NULL;
 
         if (!pi) continue;
-        CHECK(ui_sound_knob_discrete(&c, k) ==
-                  (pi->kind == ENGINE_PARAM_DISCRETE),
+        CHECK(ui_sound_knob_discrete(&c, k) == selector_steps(pi),
               "a LOOP & GRAIN selector cell is discrete");
     }
     c.page = 4;
