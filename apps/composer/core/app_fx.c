@@ -556,7 +556,7 @@ UI_SIZE void u8_sound_param_sink(void *user, int track, int id, float value)
 {
     (void)user;
     if (track < 0 || track >= PROJ_TRACKS) return;
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     push_param(track, id, value);
     if (id >= 0) {
         const engine_vtable_t *vt = engine_type(g_engine.tracks[track].type);
@@ -586,7 +586,7 @@ UI_SIZE void u10_filter_set(void *user, int track, int id, float value)
         id < 0 || id >= PROJ_FILTER_PARAMS) return;
     composer_undo_push_track(track, 0u, "FILTER");
     p->filter[track].v[id] = value;
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     memset(&c, 0, sizeof c);
     c.type = CMD_PARAM_SET;
     c.domain = CMD_DOMAIN_FILTER;
@@ -643,7 +643,7 @@ UI_SIZE static void u8_ch_filter_set(void *user, int track,
         c.value = in[i];
         if (cmd_push(&g_cmd, &c) != 0) g_drops++;
     }
-    g_proj_dirty = 1;
+    proj_mark_dirty();
 }
 
 UI_SIZE static void u8_ch_mod_get(void *user, int track,
@@ -659,7 +659,7 @@ UI_SIZE static void u8_ch_mod_set(void *user, int track,
     (void)user;
     if (!in || track < 0 || track >= PROJ_TRACKS) return;
     (void)mod_track_import(track, in);
-    g_proj_dirty = 1;
+    proj_mark_dirty();
 }
 
 UI_SIZE static void u8_ch_ins_get(void *user, int track, uint8_t *type,
@@ -691,7 +691,7 @@ UI_SIZE static int u8_ch_ins_set(void *user, int track, uint8_t type,
     u11_fx_push(track, FX_PARAM_TRK_INS_BYPASS, bypass ? 1.0f : 0.0f);
     for (int i = 0; i < FX_INS_PARAM_MAX; i++)
         u11_fx_push(track, FX_PARAM_TRK_INS_P1 + i, p[i]);
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     return FX_CMD_OK;
 }
 
@@ -720,7 +720,7 @@ UI_SIZE void u8_sound_voice_sink(void *user, int track, int mode)
 
     (void)user;
     if (track < 0 || track >= PROJ_TRACKS) return;
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     memset(&c, 0, sizeof c);
     c.type = CMD_VOICE_MODE;
     c.scope = (uint8_t)track;
@@ -734,7 +734,7 @@ UI_SIZE void u8_sound_engine_sink(void *user, int track, int type)
 
     (void)user;
     if (track < 0 || track >= PROJ_TRACKS) return;
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     memset(&c, 0, sizeof c);
     c.type = CMD_ENGINE;
     c.scope = (uint8_t)track;

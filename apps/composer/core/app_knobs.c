@@ -690,7 +690,7 @@ UI_SIZE static void k2_set_master(float vol)
 UI_SIZE static void k2_set_eng_param(int track, int id, float val)
 {
     if (track < 0 || track >= 16) return;
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     push_param(track, id, val);
     if (id >= 0 && id < 16) {
         const engine_vtable_t *vt = engine_type(g_engine.tracks[track].type);
@@ -706,7 +706,7 @@ UI_SIZE static void k2_set_eng_param(int track, int id, float val)
 UI_SIZE static void k2_set_mix(int track, uint8_t domain, float val)
 {
     if (track < 0 || track >= 16) return;
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     u1_push_fx_domain(track, domain, val);
     if (domain == 1)
         midi_io_send_cc(track, 7, (int)(u1_clamp01(val / MIX_LEVEL_FULL) * 127.0f + 0.5f));

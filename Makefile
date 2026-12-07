@@ -86,6 +86,7 @@ help:
 	@echo "  walk-matrix   the same walk across the screen matrix"
 	@echo "  buttons-test  the six right-hand buttons on every screen"
 	@echo "  project-test  PROJECT page: SAVE AS, NEW, LOAD, DELETE in the sim"
+	@echo "  resume-test   the next boot reopens the last session (not a forced one)"
 	@echo ""
 	@echo "Board (ARM toolchain):"
 	@echo "  make -C apps/composer PLAY=1 IMAGE_NAME=<tag> image"
@@ -980,6 +981,13 @@ project-test: sim
 	    echo "project-test: the sim could not be built" >&2; exit 1; fi
 	python3 tools/project_walk.py
 
+# Boot resume: the next start reopens the last saved/loaded project (and a
+# NEW project stays empty), instead of forcing COMPOSER.SYN or a blank state.
+resume-test: sim
+	@if [ ! -x apps/composer/build/sim/composer ]; then \
+	    echo "resume-test: the sim could not be built" >&2; exit 1; fi
+	python3 tools/resume_walk.py
+
 # From the REC ARMED overlay every screen pad lands on its screen.
 rec-overlay-test: sim
 	@if [ ! -x apps/composer/build/sim/composer ]; then \
@@ -1028,7 +1036,7 @@ clean:
 
 .PHONY: all help test dead-ui golden invariants layering render wavs \
         bench-host play play-smoke tsan fuzz seq-demo fx-test fx-liquid-test \
-        loopstat ui-fonts sim walk walk-matrix buttons-test project-test font-check \
+        loopstat ui-fonts sim walk walk-matrix buttons-test project-test resume-test font-check \
         font-check-bt p2-demo p2-gain-test e6-2-demos e7-demos asm-test \
         ui-mode-test text-fit clean
 

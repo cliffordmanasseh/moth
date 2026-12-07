@@ -386,7 +386,8 @@ int g_u1_master_overlay;
 uint8_t g_u1_project_overlay;
 uint8_t g_u1_mod_overlay UI_SDRAM;
 uint8_t g_proj_dirty;
-char g_proj_path[32] UI_SDRAM = PROJECT_PATH;
+uint32_t g_proj_edit_gen;
+char g_proj_path[32] UI_SDRAM;   /* main() sets PROJECT_PATH: NOLOAD */
 /* Project-operation undo: one snapshot of the whole session before the
  * last NEW/LOAD.  Two slots let undo and redo swap without a 500 KB entry in
  * the 32-step edit ring. */
@@ -1333,6 +1334,10 @@ int main(void)
     cpu_meters_init();
     boot_order_record(BOOT_SDRAM);
     sdram_pool_zero();
+    /* .sdram_bss is NOLOAD and startup zeroes it, so the C initializer on
+     * g_proj_path never reaches the board.  Set the fresh-project name at
+     * runtime before mount_sd() / load_project() use it. */
+    ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", PROJECT_PATH);
     boot_order_record(BOOT_POOLS);
     hal_leds_init();                 /* LEDs dark before the slow display/font init */
     hal_leds_clear();
@@ -1437,6 +1442,9 @@ int main(void)
         ui_filter_set_sinks(&fs, NULL);
     }
     ui_project_set_io(&s_u4_proj_io);
+    /* The boot load ran before the page existed; name it now so the resumed
+     * project is highlighted and SAVE AS starts from its name. */
+    ui_project_set_current(g_proj_path);
     u4_rack_backend_install();
     ui_cmd_set_sink(u4_ui_cmd_sink, &g_seq_cmd);
     ui_settings_set_sink(u4_settings_tempo_sink, NULL);

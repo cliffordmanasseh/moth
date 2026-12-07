@@ -135,12 +135,36 @@ static int io_dirty(void *user)
     return s_dirty;
 }
 
+static uint32_t s_gen;
+static int s_save_active;
+static int s_autosave_result;
+
+static uint32_t io_change_gen(void *user)
+{
+    (void)user;
+    return s_gen;
+}
+
 static int io_autosave(void *user)
 {
     (void)user;
     if (s_autosave_fail) return -1;
     s_autosaves++;
+    s_save_active = 1;
+    s_autosave_result = 0;
     return 0;
+}
+
+static int io_save_active(void *user)
+{
+    (void)user;
+    return s_save_active;
+}
+
+static int io_autosave_result(void *user)
+{
+    (void)user;
+    return s_autosave_result;
 }
 
 static void io_saved(void *user, const char *name)
@@ -150,7 +174,7 @@ static void io_saved(void *user, const char *name)
     snprintf(s_saved_name, sizeof s_saved_name, "%s", name ? name : "");
 }
 
-static void io_install(void)
+static void io_install(int live)
 {
     ui_project_io_t io;
 
@@ -163,6 +187,11 @@ static void io_install(void)
     io.dirty = io_dirty;
     io.saved = io_saved;
     io.autosave = io_autosave;
+    if (live) {
+        io.change_gen = io_change_gen;
+        io.save_active = io_save_active;
+        io.autosave_result = io_autosave_result;
+    }
     ui_project_set_io(&io);
 }
 
@@ -187,13 +216,16 @@ static void fresh(ui_ctx_t *c, proj_project_t *p, play_t *pl)
     s_save_async = 0;
     s_autosaves = 0;
     s_autosave_fail = 0;
+    s_gen = 0;
+    s_save_active = 0;
+    s_autosave_result = 0;
     ui_autosave_reset_timer();
     s_last_op[0] = '\0';
     s_saved_name[0] = '\0';
     s_last_a[0] = '\0';
     s_last_b[0] = '\0';
     ui_project_reset();
-    io_install();
+    io_install(0);
     ctx_init(c, p, pl);
     ui_project_enter(c);
 }
@@ -654,6 +686,95 @@ static void test_autosave(proj_project_t *p, play_t *pl)
     CHECK(s_autosaves == 4, "the timer survives the 32-bit wrap");
 }
 
+/* Live autosave: token-driven, idle-debounced, saves while playing, checkpoints
+ * on STOP, skips unchanged state, and retries quietly after a failure. */
+static void test_autosave_live(proj_project_t *p, play_t *pl)
+{
+    ui_ctx_t c;
+    uint32_t now = 1000u;
+
+    fresh(&c, p, pl);
+    io_install(1);
+
+    s_dirty = 1;
+    ui_autosave_tick(&c, now);                  /* arms the token */
+    CHECK(s_autosaves == 0, "live: the first tick only observes");
+
+    s_gen = 1;
+    ui_autosave_tick(&c, now + 1u);
+    now += 1u;
+    CHECK(s_autosaves == 0, "live: waits after an edit");
+    ui_autosave_tick(&c, now + UI_AUTOSAVE_IDLE_MS - 1u);
+    CHECK(s_autosaves == 0, "live: nothing before the idle window");
+    now += UI_AUTOSAVE_IDLE_MS;
+    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 1, "live: one snapshot after the idle window");
+    s_save_active = 0;
+    s_autosave_result = 1;
+    ui_autosave_tick(&c, now);                  /* observe the commit */
+    ui_autosave_tick(&c, now + UI_AUTOSAVE_IDLE_MS * 4u);
+    CHECK(s_autosaves == 1, "live: an unchanged token never rewrites");
+
+    s_gen = 2;
+    c.playing = 1;
+    now += 1u;
+    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 1, "live: playing does not stop the edit timer");
+    now += UI_AUTOSAVE_IDLE_MS;
+    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 2, "live: playback is snapshotted without a STOP");
+    s_save_active = 0;
+    s_autosave_result = 1;
+    ui_autosave_tick(&c, now);
+
+    s_gen = 3;
+    now += 1u;
+    ui_autosave_tick(&c, now);                  /* playing, just changed */
+    CHECK(s_autosaves == 2, "live: STOP checkpoint is still pending");
+    c.playing = 0;
+    ui_autosave_tick(&c, now + 1u);
+    CHECK(s_autosaves == 3, "live: STOP makes the snapshot due at once");
+    s_save_active = 0;
+    s_autosave_result = 1;
+    ui_autosave_tick(&c, now + 1u);
+
+    s_gen = 4;
+    s_autosave_fail = 1;
+    now += 1u;
+    ui_autosave_tick(&c, now);
+    now += UI_AUTOSAVE_IDLE_MS;
+    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 3, "live: a failed snapshot is silent");
+    s_autosave_fail = 0;
+    ui_autosave_tick(&c, now + UI_AUTOSAVE_FAST_RETRY_MS - 1u);
+    CHECK(s_autosaves == 3, "live: retry waits the short interval");
+    ui_autosave_tick(&c, now + UI_AUTOSAVE_FAST_RETRY_MS);
+    CHECK(s_autosaves == 4, "live: the quiet retry lands");
+    s_save_active = 0;
+    s_autosave_result = 1;
+    ui_autosave_tick(&c, now + UI_AUTOSAVE_FAST_RETRY_MS);
+
+    /* A write that fails after it started must retry by itself: no new edit
+     * is needed and the previous good snapshot is still on the card. */
+    s_gen = 5;
+    now += 1u;
+    ui_autosave_tick(&c, now);
+    now += UI_AUTOSAVE_IDLE_MS;
+    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 5, "live: the next edit starts a snapshot");
+    s_save_active = 0;
+    s_autosave_result = -1;
+    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 5, "live: a late write failure is silent");
+    ui_autosave_tick(&c, now + UI_AUTOSAVE_FAST_RETRY_MS - 1u);
+    CHECK(s_autosaves == 5, "live: late failure waits the retry interval");
+    ui_autosave_tick(&c, now + UI_AUTOSAVE_FAST_RETRY_MS);
+    CHECK(s_autosaves == 6, "live: the token retries without an edit");
+    s_save_active = 0;
+    s_autosave_result = 1;
+    ui_autosave_tick(&c, now + UI_AUTOSAVE_FAST_RETRY_MS);
+}
+
 static int dl_count_text(const ui_dl_t *dl, const char *needle);
 
 /* The yes/no questions stay on the carousel.  They used to replace the
@@ -909,6 +1030,7 @@ int main(int argc, char **argv)
     test_pads(p, &pl);
     test_states(p, &pl);
     test_autosave(p, &pl);
+    test_autosave_live(p, &pl);
     test_knobs(p, &pl);
     test_cue_ui(p, &pl);
     test_no_duplicate_labels(p, &pl);

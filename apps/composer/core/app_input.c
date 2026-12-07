@@ -734,7 +734,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             if (tv < 0) tv = 0;
             if (tv > 127) tv = 127;
             composer_undo_push_track(g_track, 0u, "LEVEL");
-            g_proj_dirty = 1;
+            proj_mark_dirty();
             g_u1_trk_base_vol[g_track] = vol;
             g_u1.track_vol[g_track] = (uint8_t)tv;
             proj_get()->track[g_track].level = vol;
@@ -745,7 +745,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             pan = (pact == UI_PUSH_RESET_DEFAULT) ? 0.5f
                 : u1_clamp01(pan + delta);
             composer_undo_push_track(g_track, 0u, "PAN");
-            g_proj_dirty = 1;
+            proj_mark_dirty();
             proj_get()->track[g_track].pan = pan * 2.0f - 1.0f;
             u1_push_fx_domain(g_track, CMD_DOMAIN_PAN, pan * 2.0f - 1.0f);
             u3_record_autom(g_track, PROJ_DEST_PAN, 0, pan);
@@ -754,7 +754,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
                 ? ((g_track < 4) ? 0.20f : 0.0f)
                 : u1_clamp01(g_fx.trk_sends[g_track].send_a + delta);
             composer_undo_push_track(g_track, 0u, "SEND A");
-            g_proj_dirty = 1;
+            proj_mark_dirty();
             proj_get()->track[g_track].send_a = sa;
             u1_push_fx_domain(g_track, CMD_DOMAIN_SEND_A, sa);
             u3_record_autom(g_track, PROJ_DEST_SEND_A, 0, sa);
@@ -763,7 +763,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
                 ? ((g_track < 2) ? 0.14f : 0.0f)
                 : u1_clamp01(g_fx.trk_sends[g_track].send_b + delta);
             composer_undo_push_track(g_track, 0u, "SEND B");
-            g_proj_dirty = 1;
+            proj_mark_dirty();
             proj_get()->track[g_track].send_b = sb;
             u1_push_fx_domain(g_track, CMD_DOMAIN_SEND_B, sb);
             u3_record_autom(g_track, PROJ_DEST_SEND_B, 0, sb);
@@ -1043,7 +1043,7 @@ UI_SIZE static void u1_mix_toggle_mute(int track)
     bt_takeover_fire("MUTE", val, ctx,
                      (g_u1.mix_mute_mask & (1u << track)) ? 1.0f : 0.0f);
     ui_snprintf(g_status, sizeof g_status, "MUTE T%02d %s", track + 1, val);
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     g_ui_sent_sig = 0;
 }
 
@@ -1061,7 +1061,7 @@ UI_SIZE static void u1_mix_toggle_solo(int track)
     bt_takeover_fire("SOLO", val, ctx,
                      (g_u1.mix_solo_mask & (1u << track)) ? 1.0f : 0.0f);
     ui_snprintf(g_status, sizeof g_status, "SOLO T%02d %s", track + 1, val);
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     g_ui_sent_sig = 0;
 }
 
@@ -1274,6 +1274,11 @@ UI_SIZE void pad_event(const hal_event *ev)
             rc = step_lane_pad(&g_u2_step_gesture, g_track, pat, row,
                                abs_step, down != 0, hal_millis(), g_shift,
                                is_sample, u1_step_undo, NULL);
+        /* Placing/removing a note or changing a glide link edits the
+         * pattern: mark it so AUTOSAVE and the UNSAVED warning see it. */
+        if (rc == 1 || rc == 2 ||
+            (rc >= STEP_PAD_LINKED && rc <= STEP_PAD_RELINKED))
+            proj_mark_dirty();
         if (rc >= STEP_PAD_LINKED) {
             static const char *const k_link_msg[][2] = {
                 { "LINKED", "GLIDE ON" },        /* STEP_PAD_LINKED    */
@@ -1429,7 +1434,7 @@ UI_SIZE void pad_event(const hal_event *ev)
             bt_takeover_fire("LEVEL", lv, ctx, lvl);
             ui_snprintf(g_status, sizeof g_status, "LEVEL T%02d %s",
                         col + 1, lv);
-            g_proj_dirty = 1;
+            proj_mark_dirty();
         }
         g_ui_sent_sig = 0;
     }
@@ -1640,6 +1645,7 @@ UI_SIZE static int u1_clear_page(const u4_mode_ops_t *mops, int has_mops)
         g_u1.rec_looper_active = 0u;
         memset(g_u3_live_notes, 0, sizeof g_u3_live_notes);
         proj_pattern_clear_steps(pat);
+        proj_mark_dirty();
         u2_request_pat_sync(g_track);
         step_lane_invalidate();
         step_lane_enter(g_track, pat);
@@ -1852,6 +1858,7 @@ UI_SIZE void button_event(const hal_event *ev)
                                              u1_step_undo, NULL);
 
                     if (rc > 0) {
+                        proj_mark_dirty();
                         u2_request_pat_sync(g_track);
                         step_lane_publish(&g_u1, g_track, -1);
                         led_frame_invalidate();
@@ -1936,8 +1943,8 @@ UI_SIZE void button_event(const hal_event *ev)
             return;
         }
         if (down && ov != U4_OV_PROJECT) {
-            save_project();
-            u3_toast("SAVED", g_proj_path);
+            if (save_project() == 0)
+                u3_toast("SAVED", g_proj_path);
         }
         if (has_mops && mops.button && !g_shift) {
             u4_sync_ui_ctx(0);

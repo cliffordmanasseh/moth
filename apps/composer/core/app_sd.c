@@ -180,10 +180,11 @@ static int seq_stop_for_io(void)
     return 0;
 }
 
-/* Saving/loading stops the sequencer through the ring so the control
- * context is not writing seq_t while the main context snapshots it.  The
- * instrument must start playing again afterwards: the old path left it
- * stopped and F5 looked like a mute button. */
+/* Load/new/swap capture stops the sequencer through the ring so the
+ * control context is not writing seq_t while the main context rewrites the
+ * whole session.  Saves only mask PendSV for the snapshot now, so a SAVE
+ * never interrupts playback.  The instrument must start playing again
+ * afterwards: the old path left it stopped and F5 looked like a mute. */
 static void seq_resume(int was_playing)
 {
     if (!was_playing) return;
@@ -312,9 +313,13 @@ void project_v2_apply(void)
  * buffer calls save_drain() first. */
 enum { SAVE_IDLE = 0, SAVE_WRITE = 1 };
 #define SAVE_CHUNK 8192u
+/* A live autosave runs while the instrument keeps playing: a smaller slice
+ * per main-loop pass keeps input and the display responsive. */
+#define AUTOSAVE_CHUNK 4096u
 static struct {
     uint8_t state;
     uint8_t mark;
+    uint8_t quiet;              /* live autosave: no status, no failure noise */
     int8_t rc;
     fat32_file_t f;
     uint32_t pos;
@@ -324,6 +329,10 @@ static struct {
     char bak[48];
 } g_save UI_SDRAM;
 static uint32_t g_save_snap_cycles;   /* snapshot build, DWT cycles */
+/* Live autosave completion: 1 = last background snapshot committed,
+ * -1 = it failed (the UI retries without waiting for another edit),
+ * 0 = none yet / one is running. */
+static int8_t s_autosave_result;
 
 static const char *save_basename(const char *p)
 {
@@ -331,14 +340,141 @@ static const char *save_basename(const char *p)
     return s ? s + 1 : p;
 }
 
+/* ----------------------------------------------------------- resume ------ */
+
+/* The small card record that makes the next power-on open the session the
+ * user was last on.  It lives beside the projects (RESUME.CFG), so the
+ * project browser never lists it.  `project` is the file SAVE writes to;
+ * AUTOSAVE means the newest state is the automatic copy taken after the
+ * last SAVE (the boot then reports the session as unsaved); FRESH means the
+ * last project operation was NEW PROJECT / FACTORY RESET, so the next boot
+ * starts empty instead of reopening an older file. */
+#define RESUME_PATH "RESUME.CFG"
+/* The live snapshot is internal: the .LIV extension keeps it out of the
+ * project browser.  AUTOSAVE.SYN is the older visible name, still accepted
+ * when booting a card written by the previous firmware. */
+#define AUTOSAVE_PATH "AUTOSAVE.LIV"
+#define AUTOSAVE_LEGACY "AUTOSAVE.SYN"
+#define RESUME_MAGIC 0x3153524Du     /* "MRS1" */
+#define RESUME_VERSION 1u
+#define RESUME_F_AUTOSAVE 0x0001u
+#define RESUME_F_FRESH    0x0002u
+#define RESUME_NAME_MAX   16u
+#define RESUME_BYTES      32u
+#define RESUME_BOOT_MAX   5
+
+/* The record already on the card, so a live autosave that keeps the same
+ * project/flags does not rewrite the directory every two seconds. */
+static char s_resume_name[RESUME_NAME_MAX];
+static uint16_t s_resume_flags;
+static uint8_t s_resume_valid;
+
+static uint32_t resume_sum(const uint8_t *b, uint32_t n)
+{
+    uint32_t h = 2166136261u;
+
+    while (n--) {
+        h ^= *b++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static uint32_t resume_rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void resume_wr32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+/* Record where the live session came from.  `project` is the 8.3 name SAVE
+ * writes to; flags says whether the live snapshot holds the newest state or
+ * the project is a deliberate NEW.  A failed write is not fatal: the next
+ * boot then falls back to COMPOSER.SYN / AUTOSAVE.SYN. */
+UI_SIZE static void resume_note(const char *project, uint16_t flags)
+{
+    uint8_t b[RESUME_BYTES];
+    const char *name = (project && project[0]) ? save_basename(project)
+                                               : PROJECT_PATH;
+    size_t n;
+
+    if (!hal_sd_ready()) return;
+    if (s_resume_valid && s_resume_flags == flags &&
+        strcmp(s_resume_name, name) == 0)
+        return;
+    memset(b, 0, sizeof b);
+    resume_wr32(b, RESUME_MAGIC);
+    b[4] = (uint8_t)RESUME_VERSION;
+    b[5] = (uint8_t)(RESUME_VERSION >> 8);
+    b[6] = (uint8_t)flags;
+    b[7] = (uint8_t)(flags >> 8);
+    n = strlen(name);
+    if (n > RESUME_NAME_MAX - 1u) n = RESUME_NAME_MAX - 1u;
+    memcpy(b + 8, name, n);
+    resume_wr32(b + 24, resume_sum(b, 24u));
+    /* The state file is already committed; this is the tiny pointer that
+     * tells the next boot which state is newest.  A transient card error
+     * must not make the pointer lag behind, so retry a few times before the
+     * next autosave gets another chance. */
+    for (int i = 0; i < 3; i++) {
+        if (fat32_write_file_atomic(&g_fs, RESUME_PATH, b, sizeof b) != 0)
+            continue;
+        s_resume_valid = 1;
+        s_resume_flags = flags;
+        ui_snprintf(s_resume_name, sizeof s_resume_name, "%s", name);
+        return;
+    }
+}
+
+UI_SIZE static int resume_read(char *project, size_t cap, uint16_t *flags)
+{
+    uint8_t b[RESUME_BYTES];
+    uint16_t version, fl;
+    uint32_t len = 0;
+
+    if (!hal_sd_ready()) return 0;
+    if (fat32_read_file(&g_fs, RESUME_PATH, b, sizeof b, &len) != 0 ||
+        len < 28u)
+        return 0;
+    version = (uint16_t)((uint16_t)b[4] | ((uint16_t)b[5] << 8));
+    if (resume_rd32(b) != RESUME_MAGIC || version != RESUME_VERSION)
+        return 0;
+    if (resume_rd32(b + 24) != resume_sum(b, 24u)) return 0;
+    fl = (uint16_t)((uint16_t)b[6] | ((uint16_t)b[7] << 8));
+    if (project && cap) {
+        size_t n = 0;
+
+        while (n + 1u < cap && n < RESUME_NAME_MAX && b[8 + n]) {
+            project[n] = (char)b[8 + n];
+            n++;
+        }
+        project[n] = '\0';
+    }
+    if (flags) *flags = fl;
+    s_resume_valid = 1;
+    s_resume_flags = fl;
+    if (project)
+        ui_snprintf(s_resume_name, sizeof s_resume_name, "%s", project);
+    return 1;
+}
+
 static void save_fail(const char *msg)
 {
     (void)fat32_file_close(&g_save.f);
     (void)fat32_unlink(&g_fs, g_save.tmp);
-    if (g_save.mark) g_proj_dirty = 1;
+    if (g_save.mark) proj_mark_dirty();
+    if (g_save.quiet) s_autosave_result = -1;
     g_save.state = SAVE_IDLE;
     g_save.rc = -1;
-    ui_snprintf(g_status, sizeof g_status, "%s", msg);
+    if (!g_save.quiet)
+        ui_snprintf(g_status, sizeof g_status, "%s", msg);
 }
 
 static void save_commit(void)
@@ -371,16 +507,20 @@ static void save_commit(void)
             ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", g_save.target);
         ui_snprintf(g_status, sizeof g_status, "SAVED %u B",
                     (unsigned)g_save.len);
-    } else {
+    } else if (!g_save.quiet) {
         ui_snprintf(g_status, sizeof g_status, "AUTOSAVE %u B",
                     (unsigned)g_save.len);
     }
     g_save.state = SAVE_IDLE;
     g_save.rc = 0;
+    if (g_save.quiet) s_autosave_result = 1;
+    /* The next start resumes this state: the named file after SAVE / SAVE
+     * AS, or the live snapshot after an automatic copy. */
+    resume_note(g_proj_path, g_save.mark ? 0u : RESUME_F_AUTOSAVE);
     /* The file only exists now: the PROJECT list scanned the card when the
      * save started, so it must look again. */
     ui_project_files_changed();
-    g_ui_sent_sig = 0;
+    if (!g_save.quiet) g_ui_sent_sig = 0;
 }
 
 int save_active(void) { return g_save.state != SAVE_IDLE; }
@@ -392,7 +532,8 @@ void save_service(void)
 
     if (g_save.state != SAVE_WRITE) return;
     n = g_save.len - g_save.pos;
-    if (n > SAVE_CHUNK) n = SAVE_CHUNK;
+    if (n > (uint32_t)(g_save.quiet ? AUTOSAVE_CHUNK : SAVE_CHUNK))
+        n = (uint32_t)(g_save.quiet ? AUTOSAVE_CHUNK : SAVE_CHUNK);
     if (n) {
         if (fat32_file_write(&g_save.f, g_project + g_save.pos, n, &put) != 0 ||
             put == 0) {
@@ -401,7 +542,7 @@ void save_service(void)
         }
         g_save.pos += put;
     }
-    if (g_save.len)
+    if (g_save.len && !g_save.quiet)
         ui_snprintf(g_status, sizeof g_status, "SAVING %u%%",
                     (unsigned)(g_save.pos * 100u / g_save.len));
     if (g_save.pos >= g_save.len) save_commit();
@@ -413,35 +554,53 @@ static void save_drain(void)
 }
 
 /* Build the snapshot and open the temp file; the write is left to
- * save_service().  Returns 0 when the job started. */
-static int save_begin(const char *path, int mark)
+ * save_service().  Returns 0 when the job started.
+ *
+ * `quiet` is the live autosave: no status line, no failure noise.  A save
+ * never stops the sequencer; the audio callback keeps draining its lookahead
+ * FIFO.  The snapshot is normally taken with PendSV masked (the control pump
+ * pauses for the few milliseconds the 768 KB build takes, so the file is
+ * coherent).  A quiet snapshot while the transport runs leaves PendSV alone:
+ * a live crash copy may mix an edit that lands mid-copy, which is harmless
+ * and is superseded by the next snapshot; the foreground never pauses. */
+static int save_begin(const char *path, int mark, int quiet)
 {
     const char *target = (path && path[0]) ? path : g_proj_path;
     size_t len;
     int was_playing;
+    int was_quiet = g_save.quiet;
+    int mask_pendsv;
 
     if (!hal_sd_ready()) {
-        ui_snprintf(g_status, sizeof g_status, "NO SD CARD");
+        if (!quiet) ui_snprintf(g_status, sizeof g_status, "NO SD CARD");
         return -1;
     }
     /* Never drain a running save here: that wrote the rest of the file in
-     * one main-loop pass (the PROJECT freeze).  Refuse; autosave retries. */
+     * one main-loop pass (the PROJECT freeze).  A user SAVE may cancel a
+     * background autosave (its snapshot is superseded by this one); a
+     * second user save still waits, and an autosave retries later. */
     if (g_save.state != SAVE_IDLE) {
-        ui_snprintf(g_status, sizeof g_status, "SAVE BUSY");
-        return -1;
+        if (!quiet && was_quiet) {
+            (void)fat32_file_close(&g_save.f);
+            (void)fat32_unlink(&g_fs, g_save.tmp);
+            g_save.state = SAVE_IDLE;
+            g_save.rc = -1;
+            s_autosave_result = -1;
+        } else {
+            if (!quiet) ui_snprintf(g_status, sizeof g_status, "SAVE BUSY");
+            return -1;
+        }
     }
+    g_save.quiet = (uint8_t)(quiet != 0);
     if (strlen(target) >= sizeof g_save.target ||
         fat32_sibling_name(target, "TMP", g_save.tmp, sizeof g_save.tmp) != 0 ||
         fat32_sibling_name(target, "BAK", g_save.bak, sizeof g_save.bak) != 0) {
-        ui_snprintf(g_status, sizeof g_status, "SAVE NAME ERR");
+        if (!quiet) ui_snprintf(g_status, sizeof g_status, "SAVE NAME ERR");
         return -1;
     }
     was_playing = g_playing;
-    if (seq_stop_for_io() != 0) {
-        seq_resume(was_playing);
-        return -1;
-    }
-    pendsv_mask();
+    mask_pendsv = !(quiet && was_playing);
+    if (mask_pendsv) pendsv_mask();
     g_loop_op = mark ? "SAVE-SNAP" : "AUTOSAVE-SNAP";
     {
         uint32_t t_snap = DWT_CYCCNT;
@@ -451,17 +610,15 @@ static int save_begin(const char *path, int mark)
                                 sizeof g_project);
         g_save_snap_cycles = DWT_CYCCNT - t_snap;
     }
-    pendsv_unmask();
-    /* The sequencer runs again before the slow card write. */
-    seq_resume(was_playing);
+    if (mask_pendsv) pendsv_unmask();
     if (len == 0) {
-        ui_snprintf(g_status, sizeof g_status, "SAVE BUILD FAIL");
+        if (!quiet) ui_snprintf(g_status, sizeof g_status, "SAVE BUILD FAIL");
         return -1;
     }
     if (fat32_recover_atomic(&g_fs, target) != 0 ||
         fat32_open_write_size(&g_fs, g_save.tmp, (uint32_t)len,
                               &g_save.f) != 0) {
-        ui_snprintf(g_status, sizeof g_status, "SAVE OPEN ERR");
+        if (!quiet) ui_snprintf(g_status, sizeof g_status, "SAVE OPEN ERR");
         return -1;
     }
     ui_snprintf(g_save.target, sizeof g_save.target, "%s", target);
@@ -471,15 +628,15 @@ static int save_begin(const char *path, int mark)
     g_save.rc = 0;
     /* Edits made while the card is written must stay "unsaved". */
     if (mark) g_proj_dirty = 0;
+    if (quiet) s_autosave_result = 0;
     g_save.state = SAVE_WRITE;
-    ui_snprintf(g_status, sizeof g_status, "SAVING...");
+    if (!quiet) ui_snprintf(g_status, sizeof g_status, "SAVING...");
     return 0;
 }
 
-void save_project(void)
+int save_project(void)
 {
-    if (g_save.state != SAVE_IDLE) return;     /* a save is already running */
-    (void)save_begin(g_proj_path, 1);
+    return save_begin(g_proj_path, 1, 0);
 }
 
 static int load_project_read_path(const char *path, uint32_t *len_out)
@@ -656,6 +813,10 @@ UI_SIZE static int proj_swap_restore(int target)
                 g_proj_swap_path[target]);
     g_proj_dirty = g_proj_swap_dirty[target];
     g_proj_swap_cur = (int8_t)target;
+    /* Project undo/redo back to a clean snapshot names the file the state
+     * came from; an unsaved snapshot has no exact card copy, so leave the
+     * record for AUTOSAVE to refresh. */
+    if (!g_proj_dirty) resume_note(g_proj_path, 0u);
     composer_undo_init();
     return 0;
 }
@@ -675,15 +836,86 @@ UI_SIZE int proj_swap_apply(int is_redo)
     return proj_swap_restore(target);
 }
 
+typedef struct {
+    char path[32];
+    char shown[RESUME_NAME_MAX];
+    uint8_t autosave;
+} resume_candidate_t;
+
+UI_SIZE static void resume_candidate(resume_candidate_t *c, int *n,
+                                    const char *path, const char *shown,
+                                    int autosave)
+{
+    int i;
+
+    if (!c || !n || *n >= RESUME_BOOT_MAX || !path || !path[0]) return;
+    for (i = 0; i < *n; i++)
+        if (strcmp(c[i].path, path) == 0) return;
+    if (fat32_recover_atomic(&g_fs, path) != 0) return;
+    if (!fat32_exists(&g_fs, path)) return;
+    ui_snprintf(c[*n].path, sizeof c[*n].path, "%s", path);
+    ui_snprintf(c[*n].shown, sizeof c[*n].shown, "%s",
+             (shown && shown[0]) ? shown : path);
+    c[*n].autosave = (uint8_t)(autosave != 0);
+    (*n)++;
+}
+
+/* Boot project load.  The last session wins: the resume record names the
+ * project file and says whether the live snapshot has a newer state; without
+ * a record the old behaviour (COMPOSER.SYN, then the autosave) still applies.
+ * A FRESH record means NEW PROJECT / FACTORY RESET was the last operation,
+ * so no older file is forced back on the user. */
 int load_project(void)
 {
-    uint32_t len;
-    int rc;
+    resume_candidate_t cand[RESUME_BOOT_MAX];
+    char name[RESUME_NAME_MAX] = "";
+    uint16_t flags = 0;
+    int have, n = 0, i;
 
-    if (load_project_read_path(PROJECT_PATH, &len) != 0) return -1;
-    rc = load_project_apply(len);
-    if (rc == 0) project_load_finish();
-    return rc;
+    (void)fat32_recover_atomic(&g_fs, RESUME_PATH);
+    have = resume_read(name, sizeof name, &flags);
+    if (have && (flags & RESUME_F_FRESH)) return -1;
+    if (have) {
+        if (flags & RESUME_F_AUTOSAVE)
+            resume_candidate(cand, &n, AUTOSAVE_PATH,
+                             name[0] ? name : PROJECT_PATH, 1);
+        if (name[0])
+            resume_candidate(cand, &n, name, name, 0);
+        /* The named file was deleted outside Moth: its live snapshot is
+         * still closer to the last session than the untouched COMPOSER.SYN. */
+        resume_candidate(cand, &n, AUTOSAVE_PATH, name, 1);
+    }
+    /* Legacy cards (no resume record have no live snapshot yet) keep the
+     * old COMPOSER.SYN order; AUTOSAVE.SYN is the old visible name. */
+    resume_candidate(cand, &n, PROJECT_PATH, PROJECT_PATH, 0);
+    resume_candidate(cand, &n, AUTOSAVE_PATH,
+                     have && name[0] ? name : PROJECT_PATH, 1);
+    resume_candidate(cand, &n, AUTOSAVE_LEGACY,
+                     have && name[0] ? name : PROJECT_PATH, 1);
+
+    for (i = 0; i < n; i++) {
+        uint32_t len = 0;
+
+        if (load_project_read_path(cand[i].path, &len) != 0) continue;
+        if (load_project_apply(len) != 0) continue;
+        project_load_finish();
+        if (cand[i].autosave) {
+            ui_snprintf(g_proj_path, sizeof g_proj_path, "%s",
+                        cand[i].shown);
+            g_proj_dirty = 1;
+            ui_snprintf(g_status, sizeof g_status, "RESUMED AUTOSAVE");
+        } else {
+            ui_snprintf(g_proj_path, sizeof g_proj_path, "%s",
+                        cand[i].path);
+            g_proj_dirty = 0;
+            ui_snprintf(g_status, sizeof g_status, "RESUMED %.24s",
+                        cand[i].path);
+        }
+        resume_note(g_proj_path,
+                    cand[i].autosave ? RESUME_F_AUTOSAVE : 0u);
+        return 0;
+    }
+    return -1;
 }
 
 /* Runtime load: read the SD file with audio and PendSV still running, then
@@ -726,6 +958,7 @@ UI_SIZE static int load_project_path_runtime(const char *path)
         if (target != g_proj_path)
             ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", target);
         g_proj_dirty = 0;
+        resume_note(g_proj_path, 0u);
         composer_undo_init();
         {
             proj_project_t *p = proj_get();
@@ -1084,6 +1317,7 @@ void cue_finish_main(void)
     g_fx_reload_pending = 1;
     ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", g_cue.path);
     g_proj_dirty = 0;
+    resume_note(g_proj_path, 0u);
     composer_undo_init();
     step_lane_invalidate();
     ses_view_publish(&g_ses);
@@ -1213,7 +1447,7 @@ UI_SIZE static int u4_proj_io_save_as(void *user, const char *name)
 {
     (void)user;
     g_loop_op = "SAVE";
-    return save_begin(name, 1);
+    return save_begin(name, 1, 0);
 }
 
 UI_SIZE static int u4_proj_io_remove(void *user, const char *name)
@@ -1296,6 +1530,10 @@ UI_SIZE static int u4_proj_io_new(void *user)
     g_engine_hold = 0;
     ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", PROJECT_PATH);
     g_proj_dirty = 0;
+    /* A power cut before the first save of a NEW project must open the new
+     * empty state, not bring an older file back.  An AUTOSAVE taken after
+     * this point replaces the record (resume_note in save_commit). */
+    resume_note(g_proj_path, RESUME_F_FRESH);
     select_track(0);
     u1_sync_project_state();
     u1_apply_track_audibility();
@@ -1316,6 +1554,7 @@ UI_SIZE void composer_factory_reset(void)
     g_engine_hold = 0;
     ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", PROJECT_PATH);
     g_proj_dirty = 0;
+    resume_note(g_proj_path, RESUME_F_FRESH);
     select_track(0);
     u1_sync_project_state();
     u1_apply_track_audibility();
@@ -1327,10 +1566,30 @@ UI_SIZE static int u4_proj_io_dirty(void *user)
     return g_proj_dirty != 0;
 }
 
+/* The live autosave's change token: every edit bumps it, so the writer can
+ * skip the card entirely while the instrument sits idle. */
+UI_SIZE static uint32_t u4_proj_io_change_gen(void *user)
+{
+    (void)user;
+    return g_proj_edit_gen;
+}
+
+UI_SIZE static int u4_proj_io_save_active(void *user)
+{
+    (void)user;
+    return save_active();
+}
+
+UI_SIZE static int u4_proj_io_autosave_result(void *user)
+{
+    (void)user;
+    return s_autosave_result;
+}
+
 UI_SIZE static int u4_proj_io_autosave(void *user)
 {
     (void)user;
-    return save_begin("AUTOSAVE.SYN", 0);
+    return save_begin(AUTOSAVE_PATH, 0, 1);
 }
 
 UI_SIZE static void u4_proj_io_saved(void *user, const char *name)
@@ -1369,7 +1628,10 @@ const ui_project_io_t s_u4_proj_io = {
     .remove = u4_proj_io_remove,
     .new_project = u4_proj_io_new,
     .dirty = u4_proj_io_dirty,
+    .change_gen = u4_proj_io_change_gen,
     .autosave = u4_proj_io_autosave,
+    .save_active = u4_proj_io_save_active,
+    .autosave_result = u4_proj_io_autosave_result,
     .saved = u4_proj_io_saved,
     .cue = u4_proj_io_cue,
     .cue_cancel = u4_proj_io_cue_cancel,

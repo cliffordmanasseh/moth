@@ -74,6 +74,7 @@ const char *g_loop_op = "IDLE";
 const char *g_loop_max_op = "IDLE";
 uint32_t g_loop_last, g_loop_max, g_loop_sum;
 uint8_t g_proj_dirty;
+uint32_t g_proj_edit_gen;
 char g_proj_path[32] = "COMPOSER.SYN";
 uint8_t g_project[PROJECT_CAP];
 uint32_t g_loop_ms;
@@ -127,7 +128,7 @@ static uint32_t s_undo_now_ms;
 
 static uint32_t undo_clock(void) { return s_undo_now_ms; }
 
-void save_project(void) { s_save_calls++; }
+int save_project(void) { s_save_calls++; return 0; }
 
 void u3_toast(const char *headline, const char *detail)
 {

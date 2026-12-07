@@ -75,7 +75,8 @@ Flashing is done from a computer with the tools in the `sdk/` folder of the Moth
 | `SAMPLES/` | your WAV files (and one level of sub-folders) |
 | `*.PS2` | projects you saved with a name (SAVE AS) |
 | `COMPOSER.SYN` | the default project file that plain SAVE writes |
-| `AUTOSAVE.SYN` | the automatic safety copy (every two minutes while stopped, if something changed) |
+| `AUTOSAVE.LIV` | the live background snapshot (hidden from the project list) |
+| `RESUME.CFG` | remembers the last session, so the next start reopens it |
 
 ## 3. The panel
 
@@ -1240,7 +1241,7 @@ See [section 18.3](#183-the-rec-set-page).
 |---|---|
 | K1 **ROOT** | the project's root note (C to B): the one root for the scale keyboard, STEP and the generators |
 | K2 **SCALE** | the project's one scale (chromatic is the default). Each track's SCALE knob only chooses to LOCK to it or play CHROM. |
-| K3 **AUTOSAVE** | ON or OFF: save an `AUTOSAVE.SYN` copy every two minutes while stopped and the project has changed |
+| K3 **AUTOSAVE** | ON or OFF: keep the live background snapshot current after changes |
 | K4 **RESET** | **factory reset**. Push once to arm (the tile reads `CONFIRM?`), push again to run. |
 
 Below the four dials, the page shows read-only information as text:
@@ -1268,7 +1269,11 @@ Press **SAVE**. The screen shows `SAVED` and the file name.
 
 A fresh Moth saves to `COMPOSER.SYN`. Once you have used **SAVE AS** (below), SAVE writes to that named file. Saves are written safely: if the power goes out mid-save, Moth recovers the previous file at the next start.
 
-With **AUTOSAVE** on (SYSTEM page), Moth also writes `AUTOSAVE.SYN` every two minutes, but only while the transport is stopped and the project is flagged as changed (see the warning in [20.5](#205-good-habits)).
+At the next start Moth reopens the last session: the project you last saved or loaded, or `AUTOSAVE.LIV` when it holds newer work. It no longer forces `COMPOSER.SYN` or an empty project back on you. A project made with **NEW PROJECT** and not saved yet also comes back empty, as you left it. If there is no resume record yet (an older card), Moth uses `COMPOSER.SYN` as before; an older `AUTOSAVE.SYN` is still read if no live snapshot exists.
+
+With **AUTOSAVE** on (SYSTEM page), Moth keeps a live background snapshot. It starts about 1.5 seconds after the last change, immediately when you press STOP, and it also runs while the transport plays: the snapshot is built without stopping or muting the song, and the card write is sliced into the main loop. The snapshot is hidden from the PROJECTS list. It is not your named project file; press SAVE to write that.
+
+If the card is missing or full, Moth keeps the last good snapshot and retries quietly; autosave never blocks the instrument or reports a failure over the screen.
 
 ### 20.2 The PROJECTS page
 
@@ -1333,7 +1338,7 @@ When Moth asks a yes/no question (`LOAD?`, `DELETE?`, `NEW PROJECT?`, `OVERWRITE
 
 ### 20.5 Good habits
 
-- **Press SAVE yourself, often.** The `SAVED` / `UNSAVED` flag does not notice every kind of edit: in testing on the simulator, placing and removing steps left the header at `SAVED`, while a sound or filter knob turned it to `UNSAVED`. NEW PROJECT and LOAD only warn when the flag says `UNSAVED`, and AUTOSAVE only writes when it does, so step-only work can be lost.
+- **Press SAVE to name a version.** AUTOSAVE is the power-cut safety net: it snapshots shortly after you stop editing and on STOP, so an ordinary power-off comes back with the latest work. Work restored from the live snapshot still shows `UNSAVED`; press SAVE when you are happy with it. A continuous performance with no pause can leave the last moment in RAM only, and a missing or full card keeps the previous good snapshot — autosave never blocks the instrument.
 - **Name your versions** (`SONG1`, `SONG2`) with SAVE AS before big changes.
 - Keep the **SD card** FAT32 with 8.3 names.
 - A project is built for the firmware version that saved it. After updating the firmware, open your important projects and check them before you rely on them.
@@ -2064,10 +2069,10 @@ Short messages appear at the bottom of the screen or in the header context. Some
 | `SAVE FAILED`, `SAVE BUSY`, `SAVE UNAVAILABLE` | the save could not run (no card, card full, busy); try again |
 | `NO SD CARD` / `SD MOUNT FAIL` | there is no usable card |
 | `PROJECT LOADED`, `NEW PROJECT`, `EMPTY PROJECT` | project actions finished |
+| `RESUMED <file>`, `RESUMED AUTOSAVE` | the last session reopened at start |
 | `LOAD?`, `DELETE?`, `NEW PROJECT?`, `OVERWRITE?` | a question: NEXT = yes, PREV = no |
 | `PICK A PROJECT` | choose a project in the list first |
 | `CUE: LOADING`, `CUED: <name>`, `CUE CANCELLED` | a background project switch |
-| `AUTOSAVE <n> B` | an automatic save ran |
 | `CLEARED  <page>` | VIEW cleared something |
 | `UNDO`, `REDO` | a change was reverted or restored |
 | `RANDOMIZED`, `MUTATED` | PATTERNS acted on the page |

@@ -188,7 +188,7 @@ UI_SIZE void ui_randomize_page(ui_ctx_t *c, int mutate)
             composer_autom_sync_view(&g_u1, pat, g_la.seq.tick);
         led_frame_invalidate();
     }
-    g_proj_dirty = 1;
+    proj_mark_dirty();
     g_ui_sent_sig = 0;
     u3_toast(mutate ? "MUTATED" : "RANDOMIZED", page_name(page));
 }
