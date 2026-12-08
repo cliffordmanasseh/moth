@@ -684,19 +684,24 @@ static void run_line(char *line, uint32_t now)
              * parameters and of the master FX globals. */
             const float *fx = fx_global_values();
             double snd = 0.0, fxs = 0.0;
+            float mixmin = 2.0f;
 
+            /* The lowest MIX level on screen (all 16 tracks). */
+            for (l = 0; l < 16; l++)
+                if (g_u1_trk_base_vol[l] < mixmin) mixmin = g_u1_trk_base_vol[l];
             for (l = 0; l < ENGINE_MAX_PARAMS; l++)
                 snd += (double)g_engine.tracks[2].params_target[l];
             for (l = 0; fx && l < FX_PARAM_GLOB_COUNT; l++)
                 fxs += (double)fx[l];
             hlog("projsum path=%s dirty=%d tempo=%.1f clips=%u pats=%u "
                  "slots=%u on=%u pool=%u eng0=%d eng2=%d lvl2=%.3f "
-                 "vol2=%.3f snd2=%.4f fx=%.4f",
+                 "vol2=%.3f snd2=%.4f fx=%.4f mixmin=%.3f",
                  g_proj_path, (int)g_proj_dirty, (double)p->tempo, clips,
                  pats, slots, on, bk ? (unsigned)bk->pool_used : 0u,
                  (int)g_engine.tracks[0].type, (int)g_engine.tracks[2].type,
                  (double)p->track[2].level,
-                 (double)g_engine.tracks[2].volume, snd, fxs);
+                 (double)g_engine.tracks[2].volume, snd, fxs,
+                 (double)mixmin);
         }
     } else if (!strcmp(cmd, "echo")) {
         const char *t = line + 4;

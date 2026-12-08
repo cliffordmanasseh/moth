@@ -727,7 +727,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
 
         if (hl == 0) {
             float n = (pact == UI_PUSH_RESET_DEFAULT)
-                ? 0.48f / MIX_LEVEL_FULL   /* reset keeps the old 0.48 gain */
+                ? PROJ_LEVEL_DEFAULT / MIX_LEVEL_FULL
                 : u1_clamp01(g_u1_trk_base_vol[g_track] / MIX_LEVEL_FULL + delta);
             float vol = n * MIX_LEVEL_FULL;
             int tv = (int)(n * 127.0f + 0.5f);

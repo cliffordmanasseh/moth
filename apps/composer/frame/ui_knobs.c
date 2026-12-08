@@ -308,6 +308,8 @@ static void step_mix_param(ui_ctx_t *c, int tr, int which, int delta_steps,
         float vol = n * MIX_LEVEL_FULL;
         int tv = clamp_int((int)(n * 127.0f + 0.5f), 0, 127);
         composer_undo_push_track(tr, 0u, "LEVEL");
+        /* apply_audibility() does not mark the project like set_mix(). */
+        if (s_env && s_env->mark_dirty) s_env->mark_dirty();
         if (s_env && s_env->trk_base_vol) s_env->trk_base_vol[tr] = vol;
         if (st) st->track_vol[tr] = (uint8_t)tv;
         if (c && c->p) c->p->track[tr].level = vol;

@@ -405,6 +405,7 @@ uint32_t g_u1_key_rep_ms[2];
 int8_t g_u1_hl_knob = -1;
 uint8_t g_u1_hl_knob_shift;
 composer_knob_wake_t g_u1_knob_wake[15] UI_SDRAM;
+uint32_t g_user_input_ms;
 composer_knob_wake_stats_t g_u1_wake_stats UI_SDRAM;
 uint8_t g_u1_shift_map_block UI_SDRAM;
 ui_knob_slot_t g_u1_knob_slots[15] UI_SDRAM;
@@ -1169,7 +1170,7 @@ UI_SIZE void load_demo(void)
         ui_sound_set_engine_chosen(i, 0);
     }
     for (i = 0; i < 16; i++)
-        engine_set_volume(&g_engine, i, g_engine.tracks[i].volume * 0.6f);
+        engine_set_volume(&g_engine, i, PROJ_LEVEL_DEFAULT);
     /* Build the per-track coefficient caches before audio starts, so the
      * first note-on copies them instead of running expf/powf. */
     engine_flush_params(&g_engine);
@@ -1608,6 +1609,7 @@ int main(void)
                     cmd_pending(&g_cmd) != 0u) {
                     s_last_input_ms = hal_millis();
                     if (had_input) {
+                        g_user_input_ms = s_last_input_ms;
                         led_frame_invalidate();
                         main_sched_force(&s_sched, MAIN_DUE_LED, now_ms);
                     }
@@ -1752,6 +1754,11 @@ int main(void)
                 ui_project_service();
                 cue_service();
             }
+
+            /* The main encoder is GPIO sampled here, not in an interrupt:
+             * catch the edges again after this pass's heavy task so a long
+             * UI build or card write does not lose half a detent. */
+            (void)hal_encoder_poll();
 
             g_loop_last = DWT_CYCCNT - t0;
             if (g_loop_last > g_loop_max) {

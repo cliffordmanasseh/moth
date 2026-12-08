@@ -145,11 +145,18 @@ UI_SIZE void u1_sync_project_state(void)
             ? p->rec_quantise : 0u;
     }
     for (int t = 0; t < 16; t++) {
-        /* The level just set, not the one still ramping towards it: a
-         * NEW or load sets the targets right before this runs. */
-        float v = g_engine.tracks[t].volume_target;
-        int tv = (int)(v / MIX_LEVEL_FULL * 127.0f + 0.5f);
+        /* The mix level is the project's, never the engine volume: an
+         * unassigned, muted or solo-silenced track has its engine volume
+         * gated to 0, and reading that back zeroed every MIX level after
+         * NEW (then autosave kept the zeros).  u1_apply_track_audibility()
+         * pushes this level to the engine afterwards. */
         proj_track_t *pt = proj_track(p, t);
+        float v = pt ? pt->level : PROJ_LEVEL_DEFAULT;
+        int tv;
+
+        if (!(v >= 0.0f)) v = 0.0f;              /* also catches NaN */
+        if (v > MIX_LEVEL_FULL) v = MIX_LEVEL_FULL;
+        tv = (int)(v / MIX_LEVEL_FULL * 127.0f + 0.5f);
 
         g_u1_trk_base_vol[t] = v;
         if (tv < 0) tv = 0;
@@ -176,7 +183,7 @@ UI_SIZE void u1_sync_project_state(void)
                     pt->param[i] = g_engine.tracks[t].params_target[i];
                 pt->param_count = (uint16_t)n;
             }
-            pt->level = v;
+            pt->level = v;      /* clamped copy of its own level */
             pt->pan = g_engine.tracks[t].pan;
             pt->send_a = g_fx.trk_sends[t].send_a;
             pt->send_b = g_fx.trk_sends[t].send_b;
@@ -718,6 +725,11 @@ UI_SIZE static void k2_set_mix(int track, uint8_t domain, float val)
         midi_io_send_cc(track, 93, (int)(u1_clamp01(val) * 127.0f + 0.5f));
 }
 
+UI_SIZE static void k2_mark_dirty(void)
+{
+    proj_mark_dirty();
+}
+
 UI_SIZE static void k2_apply_audibility(void)
 {
     u1_apply_track_audibility();
@@ -890,6 +902,7 @@ const ui_knob_env_t s_k2_env = {
     .push_undo_pat = k2_push_undo_pat,
     .sync_pattern = k2_sync_pattern,
     .live_shape = k2_live_shape,
+    .mark_dirty = k2_mark_dirty,
     .record_autom = u3_record_autom
 };
 
@@ -1569,7 +1582,12 @@ UI_SIZE void knob_poll(void)
             continue;
         u1_knob_mode_slots(sh, g_u1_knob_slots);
         if (!g_u1_knob_slots[i].mapped) {
-            u1_apply_knob_turn(i, sh, 0, 1, 0, 0.0f);
+            /* A knob with nothing on this page edits nothing and shows
+             * nothing: its "UNMAPPED" bar popped up empty on its own
+             * whenever a resting knob's single noise step was accepted.
+             * Shift+turn still counts as a combo, so the Shift map stays
+             * closed. */
+            if (sh) g_u1_shift_map_block = 1;
             continue;
         }
         accepted = u1_knob_shape_delta(i, sh, &g_u1_knob_slots[i], accepted);

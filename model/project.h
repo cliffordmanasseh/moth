@@ -18,6 +18,9 @@
  * A file without a current P2HD header is rejected.
  */
 
+/* Every track's mix level on boot, NEW and factory reset (linear gain). */
+#define PROJ_LEVEL_DEFAULT 0.8f
+
 #include <stdint.h>
 #include <stddef.h>
 #include <stdatomic.h>
@@ -151,7 +154,7 @@ typedef struct proj_track_s {
     uint8_t muted;
     uint8_t soloed;
     uint8_t drum_lanes;     /* 8 or 16 for drum tracks */
-    float level, pan, send_a, send_b, send_c;
+    float level, pan, send_a, send_b, send_c;   /* level: 0..1 gain */
     uint8_t send_post;      /* 0 = sends taken before the fader, 1 = after (W-16) */
     /* Unified STEP+GEN state: source, armed
      * source, the seven Algo knobs, Root/Scale/Voices/SEED/OCT RANGE and the
