@@ -186,7 +186,7 @@
       <span class="pill" id="chip-status">Not identified</span>
     </div>
     <p class="note" id="chip-why" style="margin-top:10px; display:none;"></p>
-    <label id="ack-row" class="note" style="display:flex; gap:8px; align-items:flex-start; margin-top:10px;">
+    <label id="ack-row" class="note" style="display:none; gap:8px; align-items:flex-start; margin-top:10px;">
       <input type="checkbox" id="ack">
       <span>I can't identify it here, but I'm sure this is a Play <strong>Rev 1 (MK66)</strong>. Flashing a Rev 2 may leave it unbootable.</span>
     </label>
@@ -295,7 +295,7 @@
     else chipStatus.textContent = "Not identified";
     chipWhy.textContent = result ? result.why : "";
     chipWhy.style.display = result ? "block" : "none";
-    ackRow.style.display = (chip === "k66" || chip === "imx") ? "none" : "flex";
+    ackRow.style.display = (chip === "unknown") ? "flex" : "none";
     if (chip !== null && chip !== "unknown") ackBox.checked = false;
     updateButtons();
   }
@@ -314,9 +314,10 @@
 
   ackBox.addEventListener("change", updateButtons);
 
+  // The "I'm sure it's Rev 1" box only appears once identifying has been
+  // tried and failed, so step 1 can't be skipped by accident.
   if (!("usb" in navigator)) {
-    chipWhy.textContent = "This browser has no WebUSB, so the chip can't be checked here.";
-    chipWhy.style.display = "block";
+    setChip({ chip: "unknown", why: "This browser has no WebUSB, so the chip can't be checked here." });
   }
 
   btnIdentify.addEventListener("click", async () => {
@@ -341,6 +342,11 @@
       setChip(r);
     } catch (err) {
       if (err.name !== "NotFoundError") log(`Identify error: ${err.message}`);
+      if (chip === null) {
+        setChip({ chip: "unknown", why: (err.name === "NotFoundError")
+          ? "No Play picked. If your Play didn't appear in the list (common on Windows), the chip can't be checked here."
+          : `Identify failed: ${err.message}` });
+      }
     }
   });
 
