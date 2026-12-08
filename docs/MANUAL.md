@@ -62,6 +62,7 @@ Everything is played and edited from the pads, buttons, knobs, encoder and scree
 
 - A Polyend Play running Moth.
 - A FAT32 SD card. Without a card the instrument still plays, but you cannot save projects or load samples (the PROJECT page then says *NO SD CARD*).
+- The **factory presets** for the SOUND page. Copy the three bank files from the repository's `presets/banks/` folder (`PRESET_W.BNK`, `PRESET_F.BNK`, `PRESET_D.BNK`) to the top level of the card. Do this before you save presets of your own: your presets are stored in the same files, so copying the factory banks over them later replaces them. Without these files the preset list holds only INIT and your own presets.
 - For samples: WAV files (PCM, 16- or 24-bit, mono or stereo, 44.1 or 48 kHz) in a folder called `SAMPLES` on the card. File names are 8.3 style (up to 8 letters or digits, then `.WAV`). One level of sub-folders is allowed, for example `SAMPLES/LOOPS` and `SAMPLES/KITS`.
 
 **Installing or updating the firmware**
@@ -77,6 +78,7 @@ Flashing is done from a computer with the tools in the `sdk/` folder of the Moth
 | `COMPOSER.SYN` | the default project file that plain SAVE writes |
 | `AUTOSAVE.LIV` | the live background snapshot (hidden from the project list) |
 | `RESUME.CFG` | remembers the last session, so the next start reopens it |
+| `PRESET_W.BNK`, `PRESET_F.BNK`, `PRESET_D.BNK` | the preset banks for Wavetable, FM and Drums: 64 factory presets each, plus the presets you save yourself |
 
 ## 3. The panel
 

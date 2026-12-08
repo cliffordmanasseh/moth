@@ -73,6 +73,7 @@
 <ul>
 <li>A Polyend Play running Moth.</li>
 <li>A FAT32 SD card. Without a card the instrument still plays, but you cannot save projects or load samples (the PROJECT page then says <em>NO SD CARD</em>).</li>
+<li>The <strong>factory presets</strong> for the SOUND page. Copy the three bank files from the repository's <code>presets/banks/</code> folder (<code>PRESET_W.BNK</code>, <code>PRESET_F.BNK</code>, <code>PRESET_D.BNK</code>) to the top level of the card. Do this before you save presets of your own: your presets are stored in the same files, so copying the factory banks over them later replaces them. Without these files the preset list holds only INIT and your own presets.</li>
 <li>For samples: WAV files (PCM, 16- or 24-bit, mono or stereo, 44.1 or 48 kHz) in a folder called <code>SAMPLES</code> on the card. File names are 8.3 style (up to 8 letters or digits, then <code>.WAV</code>). One level of sub-folders is allowed, for example <code>SAMPLES/LOOPS</code> and <code>SAMPLES/KITS</code>.</li>
 </ul>
 <p><strong>Installing or updating the firmware</strong></p>
@@ -99,8 +100,16 @@
 <td>the default project file that plain SAVE writes</td>
 </tr>
 <tr>
-<td><code>AUTOSAVE.SYN</code></td>
-<td>the automatic safety copy (every two minutes while stopped, if something changed)</td>
+<td><code>AUTOSAVE.LIV</code></td>
+<td>the live background snapshot (hidden from the project list)</td>
+</tr>
+<tr>
+<td><code>RESUME.CFG</code></td>
+<td>remembers the last session, so the next start reopens it</td>
+</tr>
+<tr>
+<td><code>PRESET_W.BNK</code>, <code>PRESET_F.BNK</code>, <code>PRESET_D.BNK</code></td>
+<td>the preset banks for Wavetable, FM and Drums: 64 factory presets each, plus the presets you save yourself</td>
 </tr>
 </tbody>
 </table>
@@ -2081,7 +2090,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 </tr>
 <tr>
 <td>K3 <strong>AUTOSAVE</strong></td>
-<td>ON or OFF: save an <code>AUTOSAVE.SYN</code> copy every two minutes while stopped and the project has changed</td>
+<td>ON or OFF: keep the live background snapshot current after changes</td>
 </tr>
 <tr>
 <td>K4 <strong>RESET</strong></td>
@@ -2126,7 +2135,9 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <p>Press <strong>SAVE</strong>. The screen shows <code>SAVED</code> and the file name.</p>
 <p><img alt="SAVE" src="manual/img/save_toast.png" /></p>
 <p>A fresh Moth saves to <code>COMPOSER.SYN</code>. Once you have used <strong>SAVE AS</strong> (below), SAVE writes to that named file. Saves are written safely: if the power goes out mid-save, Moth recovers the previous file at the next start.</p>
-<p>With <strong>AUTOSAVE</strong> on (SYSTEM page), Moth also writes <code>AUTOSAVE.SYN</code> every two minutes, but only while the transport is stopped and the project is flagged as changed (see the warning in <a href="#205-good-habits">20.5</a>).</p>
+<p>At the next start Moth reopens the last session: the project you last saved or loaded, or <code>AUTOSAVE.LIV</code> when it holds newer work. It no longer forces <code>COMPOSER.SYN</code> or an empty project back on you. A project made with <strong>NEW PROJECT</strong> and not saved yet also comes back empty, as you left it. If there is no resume record yet (an older card), Moth uses <code>COMPOSER.SYN</code> as before; an older <code>AUTOSAVE.SYN</code> is still read if no live snapshot exists.</p>
+<p>With <strong>AUTOSAVE</strong> on (SYSTEM page), Moth keeps a live background snapshot. It starts about 1.5 seconds after the last change, immediately when you press STOP, and it also runs while the transport plays: the snapshot is built without stopping or muting the song, and the card write is sliced into the main loop. The snapshot is hidden from the PROJECTS list. It is not your named project file; press SAVE to write that.</p>
+<p>If the card is missing or full, Moth keeps the last good snapshot and retries quietly; autosave never blocks the instrument or reports a failure over the screen.</p>
 <h3 id="202-the-projects-page">20.2 The PROJECTS page</h3>
 <p>Press <strong>Shift + SAVE</strong>.</p>
 <p><img alt="PROJECT: the action carousel" src="manual/img/proj_open.png" /></p>
@@ -2227,7 +2238,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <p><img alt="Answered with PREV: CANCELLED" src="manual/img/proj_new_no.png" /></p>
 <h3 id="205-good-habits">20.5 Good habits</h3>
 <ul>
-<li><strong>Press SAVE yourself, often.</strong> The <code>SAVED</code> / <code>UNSAVED</code> flag does not notice every kind of edit: in testing on the simulator, placing and removing steps left the header at <code>SAVED</code>, while a sound or filter knob turned it to <code>UNSAVED</code>. NEW PROJECT and LOAD only warn when the flag says <code>UNSAVED</code>, and AUTOSAVE only writes when it does, so step-only work can be lost.</li>
+<li><strong>Press SAVE to name a version.</strong> AUTOSAVE is the power-cut safety net: it snapshots shortly after you stop editing and on STOP, so an ordinary power-off comes back with the latest work. Work restored from the live snapshot still shows <code>UNSAVED</code>; press SAVE when you are happy with it. A continuous performance with no pause can leave the last moment in RAM only, and a missing or full card keeps the previous good snapshot — autosave never blocks the instrument.</li>
 <li><strong>Name your versions</strong> (<code>SONG1</code>, <code>SONG2</code>) with SAVE AS before big changes.</li>
 <li>Keep the <strong>SD card</strong> FAT32 with 8.3 names.</li>
 <li>A project is built for the firmware version that saved it. After updating the firmware, open your important projects and check them before you rely on them.</li>
@@ -5379,6 +5390,10 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <td>project actions finished</td>
 </tr>
 <tr>
+<td><code>RESUMED &lt;file&gt;</code>, <code>RESUMED AUTOSAVE</code></td>
+<td>the last session reopened at start</td>
+</tr>
+<tr>
 <td><code>LOAD?</code>, <code>DELETE?</code>, <code>NEW PROJECT?</code>, <code>OVERWRITE?</code></td>
 <td>a question: NEXT = yes, PREV = no</td>
 </tr>
@@ -5389,10 +5404,6 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <tr>
 <td><code>CUE: LOADING</code>, <code>CUED: &lt;name&gt;</code>, <code>CUE CANCELLED</code></td>
 <td>a background project switch</td>
-</tr>
-<tr>
-<td><code>AUTOSAVE &lt;n&gt; B</code></td>
-<td>an automatic save ran</td>
 </tr>
 <tr>
 <td><code>CLEARED  &lt;page&gt;</code></td>
