@@ -168,7 +168,8 @@
   </header>
 
   <div class="banner">
-    <strong>1st-gen Polyend Play only</strong> (NXP MK66, 180 MHz — not Play+). Use Chrome, Edge, or Brave.
+    <strong>Polyend Play Rev 1 only</strong> (NXP MK66, 180 MHz) — <strong>not</strong> Play Rev 2 (NXP i.MX RT) or Play+.
+    Step 1 checks which chip your Play has. Use Chrome, Edge, or Brave.
     Bootloader is never touched; flash official firmware back anytime.
   </div>
 
@@ -177,7 +178,22 @@
   </div>
 
   <section class="card">
-    <h2><span class="step-num">1</span> Select <code>.ppf</code> firmware</h2>
+    <h2><span class="step-num">1</span> Identify your Play</h2>
+    <p class="note">Power the Play on normally (not in update mode), connect USB, click Identify and pick the Play.
+      This only reads the USB descriptor the Play already reports; nothing is sent to it.</p>
+    <div class="row">
+      <button id="btn-identify" class="secondary">Identify Play</button>
+      <span class="pill" id="chip-status">Not identified</span>
+    </div>
+    <p class="note" id="chip-why" style="margin-top:10px; display:none;"></p>
+    <label id="ack-row" class="note" style="display:none; gap:8px; align-items:flex-start; margin-top:10px;">
+      <input type="checkbox" id="ack">
+      <span>I can't identify it here, but I'm sure this is a Play <strong>Rev 1 (MK66)</strong>. Flashing a Rev 2 may leave it unbootable.</span>
+    </label>
+  </section>
+
+  <section class="card">
+    <h2><span class="step-num">2</span> Select <code>.ppf</code> firmware</h2>
     <label class="drop" id="drop">
       <input type="file" id="file-in" accept=".ppf">
       <p><strong>Click to choose</strong> or drop a Moth or official Play <code>.ppf</code> file here</p>
@@ -189,7 +205,7 @@
   </section>
 
   <section class="card">
-    <h2><span class="step-num">2</span> Connect Play</h2>
+    <h2><span class="step-num">3</span> Connect Play</h2>
     <p class="note">Put your Play into USB update mode (screen dark), then connect.</p>
     <div class="row">
       <button id="btn-connect" class="secondary">Connect Play</button>
@@ -202,7 +218,7 @@
   </section>
 
   <section class="card">
-    <h2><span class="step-num">3</span> Flash</h2>
+    <h2><span class="step-num">4</span> Flash</h2>
     <div class="row">
       <button id="btn-flash" class="danger" disabled>Flash Firmware</button>
       <span class="pill" id="progress-txt">Idle</span>
@@ -223,26 +239,122 @@
   const btnConnect = $("btn-connect"), btnFlash = $("btn-flash"), devStatus = $("dev-status");
   const fileStatusRow = $("file-status-row"), fileStatus = $("file-status");
 
+  const btnIdentify = $("btn-identify"), chipStatus = $("chip-status"), chipWhy = $("chip-why");
+  const ackRow = $("ack-row"), ackBox = $("ack");
+
   let imageRegions = null;
   let device = null;
   let flashing = false;
   let respWaiter = null;
   const respQueue = [];
+  let chip = null;   // null = not identified, "k66", "imx", "unknown"
 
   function log(msg) {
     logEl.textContent += "\n" + msg;
     logEl.scrollTop = logEl.scrollHeight;
   }
 
-  function updateButtons() {
-    btnFlash.disabled = !(imageRegions && device && device.opened && !flashing);
-    btnConnect.disabled = flashing || !("hid" in navigator);
+  // CHIP-CLASSIFY-BEGIN
+  // Classify a Play from its normal-mode USB device descriptor.  Values
+  // come from the official 1.6.0 .ppf, which carries two images: the MK66
+  // image reports USB 1.10, device class 0x00 and CDC + audio + HID
+  // interfaces; the i.MX RT image reports USB 2.00, device class 0xEF.
+  // Both use 16D0:0EA0.  Moth reports 1209:0001/0002, manufacturer
+  // "libplay", and only builds for the MK66.  Anything else is "unknown".
+  function classifyPlay(d) {
+    const bcd = (d.usbVersionMajor << 8) | (d.usbVersionMinor << 4) | d.usbVersionSubminor;
+    const bcdTxt = `${d.usbVersionMajor}.${d.usbVersionMinor}${d.usbVersionSubminor}`;
+    const ifc = d.interfaceClasses || [];
+    if (d.vendorId === 0x1209 && (d.productId === 0x0001 || d.productId === 0x0002) &&
+        d.manufacturerName === "libplay") {
+      return { chip: "k66", why: "Moth is running on it, and Moth only runs on the MK66." };
+    }
+    if (d.vendorId === VID && d.productId === PID) {
+      if (bcd === 0x200 && d.deviceClass === 0xEF) {
+        return { chip: "imx", why: `Official firmware reporting USB ${bcdTxt}, class 0xEF: this is a Play Rev 2 (i.MX RT). Moth does not run on it.` };
+      }
+      const appMode = ifc.includes(0x02) && ifc.includes(0x01);
+      if (bcd === 0x110 && d.deviceClass === 0x00 && appMode) {
+        return { chip: "k66", why: `Official firmware reporting USB ${bcdTxt}, class 0x00: MK66 (Play Rev 1).` };
+      }
+      if (!appMode) {
+        return { chip: "unknown", why: "This looks like update mode. Power-cycle the Play normally and identify again." };
+      }
+      return { chip: "unknown", why: `Unrecognised Play descriptor (USB ${bcdTxt}, class 0x${d.deviceClass.toString(16)}).` };
+    }
+    return { chip: "unknown", why: "That device is not a Play running official firmware or Moth." };
   }
+  // CHIP-CLASSIFY-END
+
+  function setChip(result) {
+    chip = result ? result.chip : null;
+    chipStatus.className = "pill";
+    if (chip === "k66") { chipStatus.textContent = "MK66 (Rev 1) confirmed"; chipStatus.classList.add("ok"); }
+    else if (chip === "imx") { chipStatus.textContent = "i.MX RT (Rev 2): not supported"; chipStatus.classList.add("bad"); }
+    else if (chip === "unknown") { chipStatus.textContent = "Can't confirm"; chipStatus.classList.add("bad"); }
+    else chipStatus.textContent = "Not identified";
+    chipWhy.textContent = result ? result.why : "";
+    chipWhy.style.display = result ? "block" : "none";
+    ackRow.style.display = (chip === "unknown") ? "flex" : "none";
+    if (chip !== null && chip !== "unknown") ackBox.checked = false;
+    updateButtons();
+  }
+
+  function chipAllowsFlash() {
+    if (chip === "k66") return true;
+    if (chip === "imx") return false;
+    return ackBox.checked;
+  }
+
+  function updateButtons() {
+    btnFlash.disabled = !(imageRegions && device && device.opened && !flashing && chipAllowsFlash());
+    btnConnect.disabled = flashing || !("hid" in navigator);
+    btnIdentify.disabled = flashing || !("usb" in navigator);
+  }
+
+  ackBox.addEventListener("change", updateButtons);
+
+  // The "I'm sure it's Rev 1" box only appears once identifying has been
+  // tried and failed, so step 1 can't be skipped by accident.
+  if (!("usb" in navigator)) {
+    setChip({ chip: "unknown", why: "This browser has no WebUSB, so the chip can't be checked here." });
+  }
+
+  btnIdentify.addEventListener("click", async () => {
+    try {
+      const dev = await navigator.usb.requestDevice({ filters: [
+        { vendorId: VID, productId: PID },
+        { vendorId: 0x1209, productId: 0x0001 },
+        { vendorId: 0x1209, productId: 0x0002 },
+      ] });
+      const cfg = dev.configuration || (dev.configurations && dev.configurations[0]);
+      const interfaceClasses = cfg ? cfg.interfaces.map(i => i.alternates[0].interfaceClass) : [];
+      const d = {
+        vendorId: dev.vendorId, productId: dev.productId,
+        usbVersionMajor: dev.usbVersionMajor, usbVersionMinor: dev.usbVersionMinor,
+        usbVersionSubminor: dev.usbVersionSubminor, deviceClass: dev.deviceClass,
+        manufacturerName: dev.manufacturerName, interfaceClasses,
+      };
+      const r = classifyPlay(d);
+      log(`Identify: ${dev.vendorId.toString(16).padStart(4, "0")}:${dev.productId.toString(16).padStart(4, "0")} ` +
+          `USB ${d.usbVersionMajor}.${d.usbVersionMinor}${d.usbVersionSubminor} class 0x${d.deviceClass.toString(16)} ` +
+          `ifaces [${interfaceClasses.map(c => "0x" + c.toString(16)).join(",")}] -> ${r.chip}`);
+      setChip(r);
+    } catch (err) {
+      if (err.name !== "NotFoundError") log(`Identify error: ${err.message}`);
+      if (chip === null) {
+        setChip({ chip: "unknown", why: (err.name === "NotFoundError")
+          ? "No Play picked. If your Play didn't appear in the list (common on Windows), the chip can't be checked here."
+          : `Identify failed: ${err.message}` });
+      }
+    }
+  });
 
   if (!("hid" in navigator)) {
     $("no-hid").style.display = "block";
     btnConnect.disabled = true;
   }
+  updateButtons();
 
   const CRC_TABLE = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -258,7 +370,7 @@
 
   function parsePpf(text) {
     const records = [];
-    let ext = 0, byteCount = 0;
+    let ext = 0, byteCount = 0, extraImage = false;
     const lines = text.split(/\r?\n/);
     for (let ln = 0; ln < lines.length; ln++) {
       const s = lines[ln].trim();
@@ -281,6 +393,9 @@
         records.push({ addr: (ext + addr) >>> 0, bytes: raw.subarray(4, 4 + n) });
         byteCount += n;
       } else if (rectype === 0x01) {
+        // Official .ppf files append a second, i.MX RT image after the
+        // first end-of-file record; only the first (MK66) image is used.
+        extraImage = lines.slice(ln + 1).some(l => /^:[0-9A-Fa-f]{6}00/.test(l.trim()));
         break;
       } else if (rectype === 0x02) {
         ext = (((raw[4] << 8) | raw[5]) << 4) >>> 0;
@@ -326,7 +441,17 @@
       return { base, bytes };
     });
 
-    return { regions, byteCount };
+    // Never write outside the MK66 app window: that rejects i.MX RT or
+    // Play+ images (0x6000_0000 and up) and anything that would reach the
+    // bootloader.
+    for (const r of regions) {
+      if (r.base < APP_BASE || r.base + r.bytes.length > APP_WINDOW) {
+        throw new Error(`Image writes 0x${r.base.toString(16)}..0x${(r.base + r.bytes.length - 1).toString(16)}, ` +
+                        `outside the Play Rev 1 app area (0x0..0x${(APP_WINDOW - 1).toString(16)}); refusing`);
+      }
+    }
+
+    return { regions, byteCount, extraImage };
   }
 
   function detectMothAppId(regions) {
@@ -355,7 +480,8 @@
       return;
     }
     try {
-      const { regions, byteCount } = parsePpf(await file.text());
+      const { regions, byteCount, extraImage } = parsePpf(await file.text());
+      if (extraImage) log(`${file.name} also carries an i.MX RT (Rev 2) image; only the MK66 image is flashed.`);
       imageRegions = regions;
       const appId = detectMothAppId(regions);
       const kb = (byteCount / 1024).toFixed(0);
