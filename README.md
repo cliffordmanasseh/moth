@@ -40,6 +40,7 @@ the offline `MANUAL.html`, and `SHA256SUMS.txt` are published on
 2. Open the **[Moth Web Flasher](https://cliffordmanasseh.github.io/moth/)** in Chrome, Edge, or Brave.
 3. Drop the `.ppf` file, put your Play into USB update mode, click **Connect Play**, and click **Flash Firmware**.
 4. Power-cycle your Play to boot Moth.
+5. For the factory presets, copy `PRESET_W.BNK`, `PRESET_F.BNK` and `PRESET_D.BNK` from [`presets/banks/`](presets/banks/) to the top level of a FAT32 SD card. Do this before saving presets of your own, which go in the same files.
 
 *(Or flash from the command line with `sdk/tools/play_flash.py` — see [Build the firmware](#build-the-firmware) below.)*
 
@@ -194,7 +195,9 @@ docs/            user manual (MANUAL.md, MANUAL.html, simulator screenshots)
 host/            PC tools: renderer, engine benchmark
 tests/           host tests, golden files and render scripts
 tools/           generators, release gates, profilers, simulator walks, moth_mcp.py
-presets/         factory sounds (tools/gen_composer_presets.py builds them in)
+presets/         factory sounds: the .syn starter sounds are built into the
+                 firmware (tools/gen_composer_presets.py); banks/*.BNK are
+                 the preset banks, copy them to the SD card root
 sdk/             moth-sdk submodule (libplay, simulator, flashing tools)
 .mcp.json        MCP client configuration pointing to tools/moth_mcp.py
 ```
