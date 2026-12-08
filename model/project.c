@@ -256,7 +256,7 @@ void proj_init(proj_project_t *p)
         tr->midi_ch = 0xFF;
         tr->colour = (uint8_t)t;
         tr->active = 0;
-        tr->level = 0.8f;
+        tr->level = PROJ_LEVEL_DEFAULT;
         tr->pan = 0.0f;
         tr->send_a = 0.0f;
         tr->send_b = 0.0f;

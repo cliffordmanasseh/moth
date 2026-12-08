@@ -72,6 +72,8 @@ def script() -> m.Script:
         s.enc(-1)                    # to the first action, NEW PROJECT
     s.push(700)
     probe("new")
+    s.raw("gatesync")                # the board's drained-gate order
+    probe("gated")
     s.lines += ["shift 1", "wait 120", "pad 1 1", "wait 3000",
                 "shift 0", "wait 400"]   # Shift+pad 1 = load DEMO.PS2
     probe("load")
@@ -169,6 +171,13 @@ def main() -> int:
     check(g("new", "vol2") in (g("boot", "vol2"), "0.000"),
           "NEW: track 3 plays the fresh level or is gated, not the old level (%s)"
           % g("new", "vol2"))
+    # The MIX levels are the project's, never the gated engine volume: an
+    # unassigned track is silent but still shows (and keeps) its level.
+    for tag in ("boot", "new", "gated"):
+        check(g(tag, "mixmin") == "0.800",
+              "%s: every MIX level starts at 0.800 (lowest %s)" % (tag, g(tag, "mixmin")))
+    check(g("gated", "lvl2") == "0.800",
+          "NEW: a gated track keeps its project level (%s)" % g("gated", "lvl2"))
     check(g("new", "files", []) == ["DEMO.PS2"], "NEW: the saved file stays on the card")
     check(int(g("load", "on", -1)) == 5 and g("load", "path") == "DEMO.PS2",
           "LOAD: DEMO.PS2 brings the 5 steps back (%s)" % g("load", "on"))

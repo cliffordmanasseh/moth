@@ -145,11 +145,17 @@ UI_SIZE void u1_sync_project_state(void)
             ? p->rec_quantise : 0u;
     }
     for (int t = 0; t < 16; t++) {
-        /* The level just set, not the one still ramping towards it: a
-         * NEW or load sets the targets right before this runs. */
-        float v = g_engine.tracks[t].volume_target;
-        int tv = (int)(v / MIX_LEVEL_FULL * 127.0f + 0.5f);
+        /* The mix level is the project's, never the engine volume: an
+         * unassigned, muted or solo-silenced track has its engine volume
+         * gated to 0, and reading that back zeroed every MIX level after
+         * NEW (then autosave kept the zeros).  u1_apply_track_audibility()
+         * pushes this level to the engine afterwards. */
         proj_track_t *pt = proj_track(p, t);
+        float v = pt ? pt->level : PROJ_LEVEL_DEFAULT;
+        int tv;
+
+        if (!(v >= 0.0f)) v = 0.0f;              /* also catches NaN */
+        tv = (int)(v / MIX_LEVEL_FULL * 127.0f + 0.5f);
 
         g_u1_trk_base_vol[t] = v;
         if (tv < 0) tv = 0;
@@ -176,7 +182,7 @@ UI_SIZE void u1_sync_project_state(void)
                     pt->param[i] = g_engine.tracks[t].params_target[i];
                 pt->param_count = (uint16_t)n;
             }
-            pt->level = v;
+            pt->level = v;      /* its own level (NaN/negative -> 0) */
             pt->pan = g_engine.tracks[t].pan;
             pt->send_a = g_fx.trk_sends[t].send_a;
             pt->send_b = g_fx.trk_sends[t].send_b;
@@ -309,9 +315,9 @@ UI_SIZE void u3_apply_undo_redo(int is_redo)
                 else g_u1.mix_mute_mask &= (uint16_t)~(1u << t);
                 if (p->track[t].soloed) g_u1.mix_solo_mask |= (uint16_t)(1u << t);
                 else g_u1.mix_solo_mask &= (uint16_t)~(1u << t);
-                audible = composer_mix_track_audible(g_u1.mix_mute_mask,
-                                                     g_u1.mix_solo_mask,
-                                                     g_u1.mix_mom_mute_mask, t);
+                /* u1_track_audible() also keeps an unassigned track
+                 * (no engine chosen yet) silent. */
+                audible = u1_track_audible(t);
                 engine_set_volume(&g_engine, t, audible ? vol : 0.0f);
                 seq_set_mute(&g_la.seq, t, audible ? 0 : 1);
             }
@@ -718,6 +724,11 @@ UI_SIZE static void k2_set_mix(int track, uint8_t domain, float val)
         midi_io_send_cc(track, 93, (int)(u1_clamp01(val) * 127.0f + 0.5f));
 }
 
+UI_SIZE static void k2_mark_dirty(void)
+{
+    proj_mark_dirty();
+}
+
 UI_SIZE static void k2_apply_audibility(void)
 {
     u1_apply_track_audibility();
@@ -890,6 +901,7 @@ const ui_knob_env_t s_k2_env = {
     .push_undo_pat = k2_push_undo_pat,
     .sync_pattern = k2_sync_pattern,
     .live_shape = k2_live_shape,
+    .mark_dirty = k2_mark_dirty,
     .record_autom = u3_record_autom
 };
 
@@ -1282,14 +1294,16 @@ extern int sim_knob_get(int knob);
  * and after the knob wakes. */
 #define U1_KNOB_REV_MS 60u
 
+/* A resting knob's first click waits this long for a second click the same
+ * way.  One lone step is what ADC noise looks like (a resting knob turned
+ * itself); two clicks the same way are a turn. */
+#define U1_KNOB_PAIR_MS 1500u
+
 /* Live endless-encoder wake filter:
- * - Asleep: >= 3 steps in one call wakes immediately; same-direction steps
- *   adding up to 3 within 350 ms wake and emit all of them (no swallowed
- *   first clicks).
- * - Asleep, quieter: a pending 1- or 2-step move is committed once the knob
- *   has been quiet for 60 ms, so one deliberate detent after an idle period
- *   is applied instead of dropped.  A +1/-1 pair inside that window is
- *   chatter and neither step is applied.
+ * - Asleep: a single step is held; a second step the same way within
+ *   1500 ms wakes the knob and both are applied (no swallowed first
+ *   click).  >= 2 steps in one call wake at once.  A lone step with no
+ *   partner is dropped as noise, and a +1/-1 pair within 60 ms is chatter.
  * - Awake (1200 ms hold): same-direction or >= 2 steps pass at once; a single-
  *   step reversal within 60 ms is rejected as chatter, otherwise accepted. */
 UI_SIZE static int u1_knob_wake_live(composer_knob_wake_t *w, uint32_t now_ms,
@@ -1324,45 +1338,20 @@ UI_SIZE static int u1_knob_wake_live(composer_knob_wake_t *w, uint32_t now_ms,
     }
 
     if (!dir) {
-        /* The knob has gone quiet: a pending detent (or two) was a real
-         * move, not the first half of a chatter pair, so apply it now.  The
-         * caller sees it one poll after the detent, which is imperceptible. */
+        /* A lone step that never got a partner is noise: forget it. */
         if (w->pending_steps > 0 &&
-            (uint32_t)(now_ms - w->last_active_ms) >= U1_KNOB_REV_MS) {
-            int steps = (int)w->pending_steps * (int)w->pending_dir;
-
-            w->awake = 1;
-            w->woke = 1u;
-            w->last_dir = w->pending_dir;
+            (uint32_t)(now_ms - w->first_step_ms) >
+                (uint32_t)U1_KNOB_PAIR_MS) {
             w->pending_dir = 0;
             w->pending_steps = 0;
-            w->rev_seen = 0;
-            /* last_active_ms stays at the detent: the 1200 ms hold and the
-             * awake reversal window are measured from the real step. */
-            return steps;
         }
         return 0;
     }
 
-    if (w->pending_steps > 0 && w->pending_dir == dir) {
-        if ((uint32_t)(now_ms - w->first_step_ms) <=
-                (uint32_t)COMPOSER_KNOB_WAKE_WIN_MS) {
-            sum = (int)w->pending_steps + mag;
-            w->last_active_ms = now_ms;
-            if (sum >= 3) {
-                w->awake = 1;
-                w->woke = 1u;
-                w->last_dir = (int8_t)dir;
-                w->pending_dir = 0;
-                w->pending_steps = 0;
-                w->rev_seen = 0;
-                return dir * sum;
-            }
-            w->pending_steps = (uint8_t)sum;
-            return 0;
-        }
-        /* The 350 ms burst window closed, so these are slow single detents
-         * rather than a burst: apply everything pending plus this step. */
+    if (w->pending_steps > 0 && w->pending_dir == dir &&
+        (uint32_t)(now_ms - w->first_step_ms) <= (uint32_t)U1_KNOB_PAIR_MS) {
+        /* The second click the same way: a real turn.  Apply both, so the
+         * first click is not lost, and stay awake for the rest. */
         sum = (int)w->pending_steps + mag;
         w->awake = 1;
         w->woke = 1u;
@@ -1374,7 +1363,7 @@ UI_SIZE static int u1_knob_wake_live(composer_knob_wake_t *w, uint32_t now_ms,
         return dir * sum;
     }
 
-    if (mag >= 3) {
+    if (mag >= 2) {
         w->awake = 1;
         w->woke = 1u;
         w->last_dir = (int8_t)dir;
@@ -1394,7 +1383,8 @@ UI_SIZE static int u1_knob_wake_live(composer_knob_wake_t *w, uint32_t now_ms,
         return 0;
     }
 
-    /* A new turn (or a stale pending step replaced, as before): arm it. */
+    /* A first click (or a stale/reversed one replaced): hold it until its
+     * partner arrives. */
     w->pending_dir = (int8_t)dir;
     w->first_step_ms = now_ms;
     w->last_active_ms = now_ms;
@@ -1569,9 +1559,15 @@ UI_SIZE void knob_poll(void)
             continue;
         u1_knob_mode_slots(sh, g_u1_knob_slots);
         if (!g_u1_knob_slots[i].mapped) {
-            u1_apply_knob_turn(i, sh, 0, 1, 0, 0.0f);
+            /* A knob with nothing on this page edits nothing and shows
+             * nothing: its "UNMAPPED" bar popped up empty on its own
+             * whenever a resting knob's single noise step was accepted.
+             * Shift+turn still counts as a combo, so the Shift map stays
+             * closed. */
+            if (sh) g_u1_shift_map_block = 1;
             continue;
         }
+        g_user_input_ms = now;     /* the autosave quiet window */
         accepted = u1_knob_shape_delta(i, sh, &g_u1_knob_slots[i], accepted);
         if (accepted == 0) continue;
         g_u1_knob_caught[sh][i] = 1;

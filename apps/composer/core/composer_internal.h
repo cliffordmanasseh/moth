@@ -523,6 +523,8 @@ extern uint8_t g_u1_chord_pad_n[8][16] UI_SDRAM;
 extern int8_t g_u1_transpose[16] UI_SDRAM;
 extern int8_t g_u1_finetune[16] UI_SDRAM;
 extern composer_knob_wake_t g_u1_knob_wake[15] UI_SDRAM;
+/* hal_millis() of the last key, pad, encoder or knob input (not commands). */
+extern uint32_t g_user_input_ms;
 extern composer_knob_wake_stats_t g_u1_wake_stats UI_SDRAM;
 extern uint8_t g_u1_cue_level;
 extern uint8_t g_u1_rand_amt;

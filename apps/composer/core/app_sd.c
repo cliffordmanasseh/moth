@@ -364,6 +364,26 @@ static uint32_t g_save_snap_cycles;   /* snapshot build, DWT cycles */
  * 0 = none yet / one is running. */
 static int8_t s_autosave_result;
 
+/* A live autosave only does its long main-loop passes (snapshot + open,
+ * and the close/rename/sync commit) once the user has left the controls
+ * alone this long.  Each such pass can take tens of ms, and the main
+ * encoder is sampled by the main loop, so a pass mid-twist ate clicks. */
+#define AUTOSAVE_QUIET_MS 2000u
+/* save_drain() finishes the job now, whatever the controls are doing. */
+static uint8_t s_save_force;
+
+static int autosave_input_busy(void)
+{
+    uint32_t now = hal_millis();
+    int i;
+
+    if (s_save_force) return 0;
+    if ((uint32_t)(now - g_user_input_ms) < AUTOSAVE_QUIET_MS) return 1;
+    for (i = 0; i < 15; i++)
+        if (g_u1_knob_wake[i].awake) return 1;
+    return 0;
+}
+
 static const char *save_basename(const char *p)
 {
     const char *s = strrchr(p, '/');
@@ -521,6 +541,7 @@ static void save_commit(void)
 {
     int had;
 
+    g_loop_op = g_save.quiet ? "AUTOSAVE-COMMIT" : "SAVE-COMMIT";
     (void)fat32_file_close(&g_save.f);
     if (fat32_sync(&g_fs) != 0) { save_fail("SAVE SYNC ERR"); return; }
     had = fat32_exists(&g_fs, g_save.target);
@@ -559,8 +580,9 @@ static void save_commit(void)
      * AS, or the live snapshot after an automatic copy. */
     resume_note(g_proj_path, g_save.mark ? 0u : RESUME_F_AUTOSAVE);
     /* The file only exists now: the PROJECT list scanned the card when the
-     * save started, so it must look again. */
-    ui_project_files_changed();
+     * save started, so it must look again.  The live snapshot (.LIV) is
+     * never listed, so it does not cost a full directory scan. */
+    if (!g_save.quiet) ui_project_files_changed();
     if (!g_save.quiet) g_ui_sent_sig = 0;
 }
 
@@ -583,15 +605,23 @@ void save_service(void)
         }
         g_save.pos += put;
     }
+    if (g_save.quiet) g_loop_op = "AUTOSAVE-WRITE";
     if (g_save.len && !g_save.quiet)
         ui_snprintf(g_status, sizeof g_status, "SAVING %u%%",
                     (unsigned)(g_save.pos * 100u / g_save.len));
-    if (g_save.pos >= g_save.len) save_commit();
+    if (g_save.pos >= g_save.len) {
+        /* The data is written; the commit is the long pass.  A live
+         * autosave waits for the controls to be left alone. */
+        if (g_save.quiet && autosave_input_busy()) return;
+        save_commit();
+    }
 }
 
 static void save_drain(void)
 {
+    s_save_force = 1u;
     while (g_save.state != SAVE_IDLE) save_service();
+    s_save_force = 0u;
 }
 
 /* Build the snapshot and open the temp file; the write is left to
@@ -1091,6 +1121,16 @@ void cue_cancel(void)
 
 int cue_begin(const char *path)
 {
+    /* A live autosave (often only waiting for the controls to rest before
+     * its commit) gives way: the old snapshot stays valid on the card and
+     * the next idle takes a new one. */
+    if (g_save.state != SAVE_IDLE && g_save.quiet) {
+        (void)fat32_file_close(&g_save.f);
+        (void)fat32_unlink(&g_fs, g_save.tmp);
+        g_save.state = SAVE_IDLE;
+        g_save.rc = -1;
+        s_autosave_result = -1;
+    }
     if (g_save.state != SAVE_IDLE) {
         ui_snprintf(g_status, sizeof g_status, "SAVE BUSY");
         return -1;
@@ -1660,6 +1700,12 @@ UI_SIZE static int u4_proj_io_autosave(void *user)
     return save_begin(AUTOSAVE_PATH, 0, 1);
 }
 
+UI_SIZE static int u4_proj_io_defer(void *user)
+{
+    (void)user;
+    return autosave_input_busy();
+}
+
 UI_SIZE static void u4_proj_io_saved(void *user, const char *name)
 {
     (void)user;
@@ -1698,6 +1744,7 @@ const ui_project_io_t s_u4_proj_io = {
     .dirty = u4_proj_io_dirty,
     .change_gen = u4_proj_io_change_gen,
     .autosave = u4_proj_io_autosave,
+    .defer = u4_proj_io_defer,
     .save_active = u4_proj_io_save_active,
     .autosave_result = u4_proj_io_autosave_result,
     .saved = u4_proj_io_saved,

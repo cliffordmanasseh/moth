@@ -46,8 +46,9 @@ UI_SIZE void led_frame(void)
     if (proj_get() != g_ui_last_proj) {
         g_ui_last_proj = proj_get();
         project_v2_apply();
+        /* The project's level, not the audibility-gated engine volume. */
         for (i = 0; i < 16; i++)
-            g_u1_trk_base_vol[i] = g_engine.tracks[i].volume_target;
+            g_u1_trk_base_vol[i] = proj_get()->track[i].level;
         g_led_dirty = 1u;
     }
 

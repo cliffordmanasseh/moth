@@ -83,6 +83,12 @@ typedef struct {
      * atomic write; 0 = started.  May be NULL, then autosave is off. */
     int (*autosave)(void *user);
 
+    /* 1 while the user is turning knobs or pressing keys (may be NULL).  A
+     * due live autosave waits until this drops: building the snapshot and
+     * opening the file are long main-loop passes that cost knob and
+     * encoder input. */
+    int (*defer)(void *user);
+
     /* Completion of the background write (may be NULL for simple fakes):
      * save_active() = 1 while any project write is on the card;
      * autosave_result() = 1 last live snapshot committed, -1 failed,

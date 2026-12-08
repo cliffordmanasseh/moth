@@ -240,6 +240,8 @@ static void autosave_live(ui_ctx_t *c, uint32_t now_ms)
     if (s.as_stop_pending) due = 1;
     s.as_was_playing = (uint8_t)playing;
     if (!due) return;
+    /* Still due (and STOP still pending) on the next tick: no backoff. */
+    if (s.io.defer && s.io.defer(s.io.user)) return;
     if (s.io.autosave(s.io.user) == 0) {
         s.as_waiting = 1;
         s.as_waiting_gen = gen;

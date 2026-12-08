@@ -601,6 +601,17 @@ static void run_line(char *line, uint32_t now)
              (unsigned)((sum - last_sum) / (blk - last_blk)) : 0u,
              (unsigned)g_audio_max, (unsigned)(blk - last_blk));
         last_sum = sum; last_blk = blk; g_audio_max = 0u;
+    } else if (!strcmp(cmd, "gatesync")) {
+        /* The board's NEW race: the audio side drains the unassigned
+         * tracks' gate (volume 0) before the UI re-syncs.  The sim's
+         * thread order hides it, so force it, then re-sync as NEW does. */
+        int t;
+
+        for (t = 0; t < PROJ_TRACKS; t++)
+            if (!g_track_armed[t]) engine_set_volume(&g_engine, t, 0.0f);
+        u1_sync_project_state();
+        u1_apply_track_audibility();
+        hlog("gatesync");
     } else if (!strcmp(cmd, "state")) {
         const proj_project_t *p = proj_get();
         const engine_vtable_t *vt = engine_type(g_engine.tracks[g_track & 15].type);
@@ -684,19 +695,24 @@ static void run_line(char *line, uint32_t now)
              * parameters and of the master FX globals. */
             const float *fx = fx_global_values();
             double snd = 0.0, fxs = 0.0;
+            float mixmin = 2.0f;
 
+            /* The lowest MIX level on screen (all 16 tracks). */
+            for (l = 0; l < 16; l++)
+                if (g_u1_trk_base_vol[l] < mixmin) mixmin = g_u1_trk_base_vol[l];
             for (l = 0; l < ENGINE_MAX_PARAMS; l++)
                 snd += (double)g_engine.tracks[2].params_target[l];
             for (l = 0; fx && l < FX_PARAM_GLOB_COUNT; l++)
                 fxs += (double)fx[l];
             hlog("projsum path=%s dirty=%d tempo=%.1f clips=%u pats=%u "
                  "slots=%u on=%u pool=%u eng0=%d eng2=%d lvl2=%.3f "
-                 "vol2=%.3f snd2=%.4f fx=%.4f",
+                 "vol2=%.3f snd2=%.4f fx=%.4f mixmin=%.3f",
                  g_proj_path, (int)g_proj_dirty, (double)p->tempo, clips,
                  pats, slots, on, bk ? (unsigned)bk->pool_used : 0u,
                  (int)g_engine.tracks[0].type, (int)g_engine.tracks[2].type,
                  (double)p->track[2].level,
-                 (double)g_engine.tracks[2].volume, snd, fxs);
+                 (double)g_engine.tracks[2].volume, snd, fxs,
+                 (double)mixmin);
         }
     } else if (!strcmp(cmd, "echo")) {
         const char *t = line + 4;

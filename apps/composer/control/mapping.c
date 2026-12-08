@@ -87,7 +87,8 @@ void composer_ui_state_init(composer_ui_state_t *st)
     st->autom_playhead_col = -1;
     memset(st->autom_col_row, 0xFF, sizeof st->autom_col_row);
     for (int i = 0; i < 16; i++) {
-        st->track_vol[i] = 77;
+        st->track_vol[i] = (uint8_t)(PROJ_LEVEL_DEFAULT / MIX_LEVEL_FULL *
+                                     127.0f + 0.5f);
     }
 }
 
