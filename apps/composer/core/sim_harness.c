@@ -601,6 +601,17 @@ static void run_line(char *line, uint32_t now)
              (unsigned)((sum - last_sum) / (blk - last_blk)) : 0u,
              (unsigned)g_audio_max, (unsigned)(blk - last_blk));
         last_sum = sum; last_blk = blk; g_audio_max = 0u;
+    } else if (!strcmp(cmd, "gatesync")) {
+        /* The board's NEW race: the audio side drains the unassigned
+         * tracks' gate (volume 0) before the UI re-syncs.  The sim's
+         * thread order hides it, so force it, then re-sync as NEW does. */
+        int t;
+
+        for (t = 0; t < PROJ_TRACKS; t++)
+            if (!g_track_armed[t]) engine_set_volume(&g_engine, t, 0.0f);
+        u1_sync_project_state();
+        u1_apply_track_audibility();
+        hlog("gatesync");
     } else if (!strcmp(cmd, "state")) {
         const proj_project_t *p = proj_get();
         const engine_vtable_t *vt = engine_type(g_engine.tracks[g_track & 15].type);

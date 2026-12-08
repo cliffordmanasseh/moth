@@ -1121,6 +1121,16 @@ void cue_cancel(void)
 
 int cue_begin(const char *path)
 {
+    /* A live autosave (often only waiting for the controls to rest before
+     * its commit) gives way: the old snapshot stays valid on the card and
+     * the next idle takes a new one. */
+    if (g_save.state != SAVE_IDLE && g_save.quiet) {
+        (void)fat32_file_close(&g_save.f);
+        (void)fat32_unlink(&g_fs, g_save.tmp);
+        g_save.state = SAVE_IDLE;
+        g_save.rc = -1;
+        s_autosave_result = -1;
+    }
     if (g_save.state != SAVE_IDLE) {
         ui_snprintf(g_status, sizeof g_status, "SAVE BUSY");
         return -1;
