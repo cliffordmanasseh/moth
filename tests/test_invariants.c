@@ -2188,6 +2188,109 @@ static void test_retarget_invariants(void)
             check(engine_active_voices(&eng) == 0, what);
         }
     }
+
+    /* Glide duration accuracy (Issue #2 engine fix): both retarget and
+     * glide_from must scale blocks by ENGINE_BLOCK_FRAMES (32 host / 64 PLAY)
+     * and support long synced glides up to 0xFFFF blocks (e.g. 12,000 ms for
+     * 4 bars at 80 BPM / 48,000 ms for 4 bars at 20 BPM on PLAY). */
+    {
+        static const uint16_t ms_cases[4] = { 100u, 250u, 1000u, 12000u };
+        float gl[ENGINE_BLOCK_FRAMES], gr[ENGINE_BLOCK_FRAMES];
+        engine_config_t cfg;
+
+        engine_config_defaults(&cfg);
+        cfg.sample_rate = SR;
+        cfg.max_voices = 8;
+        cfg.voice_budget = ENGINE_BUDGET_UNLIMITED;
+        cfg.track_type[0] = (uint8_t)engine_type_find("wavetable");
+        cfg.track_polyphony[0] = 8;
+        check(engine_init(&eng, &cfg) == 0, "glide duration: init");
+        engine_flush_params(&eng);
+
+        for (int ci = 0; ci < 4; ci++) {
+            uint16_t target_ms = ms_cases[ci];
+            uint32_t h = engine_note_on_lane_cents(&eng, 0, 48, 0.9f, 0);
+            uint32_t slot = h & 0xFFFFu;
+            uint32_t want_blocks =
+                (uint32_t)(((uint64_t)44100u * (uint64_t)target_ms) /
+                           (uint64_t)ENGINE_BLOCK_FRAMES) / 1000u;
+            uint32_t got_blocks;
+            float actual_ms;
+
+            check(h != ENGINE_VOICE_NONE, "glide duration: retarget handle");
+            check(engine_voice_retarget(&eng, h, 60, 0, target_ms) == 0,
+                  "glide duration: retarget ok");
+            got_blocks = eng.voices[slot].cents_blocks;
+            check(got_blocks == want_blocks,
+                  "glide duration: retarget block count matches ENGINE_BLOCK_FRAMES");
+
+            /* Render short cases to completion and verify elapsed ms. */
+            if (target_ms <= 1000u) {
+                uint32_t rendered = 0u;
+                while (eng.voices[slot].cents_blocks > 0u && rendered < 4000u) {
+                    engine_render(&eng, gl, gr, ENGINE_BLOCK_FRAMES);
+                    rendered++;
+                }
+                actual_ms = (float)(rendered * ENGINE_BLOCK_FRAMES) *
+                            1000.0f / SR;
+                checkf(fabsf(actual_ms - (float)target_ms) <= 2.0f,
+                       "glide duration: retarget elapsed ms within 2 ms",
+                       actual_ms, (float)target_ms);
+                check(eng.voices[slot].pitch_applied == 0,
+                      "glide duration: retarget lands on target cents");
+            }
+            engine_voice_release(&eng, h);
+            engine_all_notes_off(&eng);
+            for (int b = 0; b < 64; b++)
+                engine_render(&eng, gl, gr, ENGINE_BLOCK_FRAMES);
+
+            /* Same check for engine_voice_glide_from(). */
+            h = engine_note_on_lane_cents(&eng, 0, 60, 0.9f, 0);
+            slot = h & 0xFFFFu;
+            check(h != ENGINE_VOICE_NONE, "glide duration: glide_from handle");
+            check(engine_voice_glide_from(&eng, h, 48, 0, target_ms) == 0,
+                  "glide duration: glide_from ok");
+            got_blocks = eng.voices[slot].cents_blocks;
+            check(got_blocks == want_blocks,
+                  "glide duration: glide_from block count matches ENGINE_BLOCK_FRAMES");
+            if (target_ms <= 1000u) {
+                uint32_t rendered = 0u;
+                while (eng.voices[slot].cents_blocks > 0u && rendered < 4000u) {
+                    engine_render(&eng, gl, gr, ENGINE_BLOCK_FRAMES);
+                    rendered++;
+                }
+                actual_ms = (float)(rendered * ENGINE_BLOCK_FRAMES) *
+                            1000.0f / SR;
+                checkf(fabsf(actual_ms - (float)target_ms) <= 2.0f,
+                       "glide duration: glide_from elapsed ms within 2 ms",
+                       actual_ms, (float)target_ms);
+                check(eng.voices[slot].pitch_applied == 0,
+                      "glide duration: glide_from lands on target cents");
+            }
+            engine_voice_release(&eng, h);
+            engine_all_notes_off(&eng);
+            for (int b = 0; b < 64; b++)
+                engine_render(&eng, gl, gr, ENGINE_BLOCK_FRAMES);
+        }
+
+        /* Max uint16_t glide (65535 ms) clamps cleanly to <= 0xFFFF blocks
+         * without 32-bit overflow (> 0x7FFF, exercising widened clamp). */
+        {
+            uint32_t h = engine_note_on_lane_cents(&eng, 0, 48, 0.9f, 0);
+            uint32_t slot = h & 0xFFFFu;
+            uint32_t raw =
+                (uint32_t)(((uint64_t)44100u * 65535ull) /
+                           (uint64_t)ENGINE_BLOCK_FRAMES) / 1000u;
+            uint16_t want = raw > 0xFFFFu ? 0xFFFFu : (uint16_t)raw;
+
+            check(engine_voice_retarget(&eng, h, 60, 0, 65535u) == 0,
+                  "glide duration: 65535 ms retarget ok");
+            check(eng.voices[slot].cents_blocks == want &&
+                  eng.voices[slot].cents_blocks > 0x7FFFu,
+                  "glide duration: widened 0xFFFF clamp active");
+            engine_all_notes_off(&eng);
+        }
+    }
 }
 
 /* MOD: every source and destination stays finite, clamped and denormal-free
