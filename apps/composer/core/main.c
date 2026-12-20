@@ -354,6 +354,7 @@ int g_shift_down;
 int g_shift_used;
 uint32_t g_shift_ms;
 int g_playing;
+_Atomic uint8_t g_song_ended;
 uint8_t g_pad_note[160] UI_SDRAM;
 char g_status[40];
 
@@ -1539,17 +1540,37 @@ int main(void)
             int detents;
             int had_input = 0;
             uint32_t due;
-            main_sched_state_t sched_st;
+            main_sched_state_t sched_st = { 0 };
 
 #ifndef SIM_BUILD
             audio_watchdog();
             control_watchdog(now_ms);
 #endif
+            if (atomic_exchange_explicit(&g_song_ended, 0u,
+                                         memory_order_acq_rel)) {
+                if (g_playing) {
+                    if (g_u1.rec_recording) u3_stop_live_rec_pass();
+                    g_playing = 0;
+                    g_u1.playing = 0;
+                    g_u1.rec_recording = 0;
+                    g_ui_sent_sig = 0;
+                    led_frame_invalidate();
+                    u4_sync_ui_ctx(0);
+                }
+            }
 
             sched_st.ui_streaming = ui_send_active() != 0;
             sched_st.ui_dirty = (g_ui_sent_sig == 0u) || g_bt_toast.active ||
                                 g_bt_takeover.active ||
                                 ((uint32_t)(now_ms - s_last_input_ms) < 50u);
+            sched_st.ui_play = (g_playing != 0) &&
+                               (u4_active_overlay() == U4_OV_NONE) &&
+                               (g_u1.mode == UI_MODE_STEP ||
+                                g_u1.mode == UI_MODE_AUTOM ||
+                                g_u1.mode == UI_MODE_SESSION ||
+                                g_u1.mode == UI_MODE_SONG ||
+                                g_u1.mode == UI_MODE_MIX);
+            sched_st.ui_retry = ui_send_busy() != 0;
             sched_st.led_dirty = (g_led_dirty != 0u) ||
                                  ((uint32_t)(now_ms - s_last_input_ms) < 50u);
             sched_st.bg_active = (g_sample_restore_pending != 0u) ||
@@ -1557,8 +1578,7 @@ int main(void)
                                  (rack_status() == RACK_LOADING) ||
                                  (g_ses.bg_state != 0u) ||
                                  (cue_state() != CUE_IDLE) ||
-                                 save_active() ||
-                                 (g_proj_dirty != 0u);
+                                 save_active();
             sched_st.input_busy = (uint32_t)(now_ms - s_last_input_ms) < 20u;
 
             due = main_sched_poll(&s_sched, now_ms, &sched_st);
@@ -1715,6 +1735,7 @@ int main(void)
                 } else {
                     static uint32_t s_idle_sig_ms;
                     int idle_ui = (!g_playing && !sched_st.ui_dirty &&
+                                   !sched_st.ui_retry &&
                                    !g_bt_takeover.active && !g_bt_toast.active &&
                                    g_ui_sent_sig != 0u &&
                                    u4_active_overlay() != U4_OV_MASTER);
@@ -1725,10 +1746,14 @@ int main(void)
                         s_idle_sig_ms = now_ms;
                         sig = ui_frame_sig(now_ms);
                         if (sig != g_ui_sent_sig) {
-                            if (u4_active_overlay() == U4_OV_PROJECT)
-                                g_loop_op = "PROJECT-DRAW";
-                            ui_build();
-                            ui_send_start(g_ui_sig);
+                            if (ui_send_ready()) {
+                                if (u4_active_overlay() == U4_OV_PROJECT)
+                                    g_loop_op = "PROJECT-DRAW";
+                                ui_build();
+                                ui_send_start(g_ui_sig);
+                            }
+                        } else if (ui_send_busy()) {
+                            (void)ui_send_ready();
                         }
                     }
                 }

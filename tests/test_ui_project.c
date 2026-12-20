@@ -686,8 +686,9 @@ static void test_autosave(proj_project_t *p, play_t *pl)
     CHECK(s_autosaves == 4, "the timer survives the 32-bit wrap");
 }
 
-/* Live autosave: token-driven, idle-debounced, saves while playing, checkpoints
- * on STOP, skips unchanged state, and retries quietly after a failure. */
+/* Live autosave: token-driven, idle-debounced while stopped, defers while
+ * playing so SD writes never stall the playhead, checkpoints immediately on
+ * STOP, skips unchanged state, and retries quietly after a failure. */
 static void test_autosave_live(proj_project_t *p, play_t *pl)
 {
     ui_ctx_t c;
@@ -715,30 +716,45 @@ static void test_autosave_live(proj_project_t *p, play_t *pl)
     ui_autosave_tick(&c, now + UI_AUTOSAVE_IDLE_MS * 4u);
     CHECK(s_autosaves == 1, "live: an unchanged token never rewrites");
 
+    /* Edits while playing must defer until STOP so SD I/O never stalls the
+     * playhead, then checkpoint immediately on STOP. */
     s_gen = 2;
     c.playing = 1;
     now += 1u;
     ui_autosave_tick(&c, now);
-    CHECK(s_autosaves == 1, "live: playing does not stop the edit timer");
-    now += UI_AUTOSAVE_IDLE_MS;
+    CHECK(s_autosaves == 1, "live: playing defers edits");
+    now += UI_AUTOSAVE_IDLE_MS * 4u;
     ui_autosave_tick(&c, now);
-    CHECK(s_autosaves == 2, "live: playback is snapshotted without a STOP");
-    s_save_active = 0;
-    s_autosave_result = 1;
-    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 1, "live: never starts an SD snapshot while playing");
 
     s_gen = 3;
     now += 1u;
-    ui_autosave_tick(&c, now);                  /* playing, just changed */
-    CHECK(s_autosaves == 2, "live: STOP checkpoint is still pending");
+    ui_autosave_tick(&c, now);                  /* playing, another edit */
+    CHECK(s_autosaves == 1, "live: STOP checkpoint stays deferred while playing");
     c.playing = 0;
     ui_autosave_tick(&c, now + 1u);
-    CHECK(s_autosaves == 3, "live: STOP makes the snapshot due at once");
+    CHECK(s_autosaves == 2, "live: STOP makes the deferred snapshot due at once");
     s_save_active = 0;
     s_autosave_result = 1;
     ui_autosave_tick(&c, now + 1u);
 
+    /* Stopped edit interrupted by PLAY also defers until STOP. */
     s_gen = 4;
+    now += 10u;
+    ui_autosave_tick(&c, now);
+    c.playing = 1;
+    now += UI_AUTOSAVE_IDLE_MS * 2u;
+    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 2, "live: PLAY before idle expiry defers snapshot");
+    c.playing = 0;
+    now += 1u;
+    ui_autosave_tick(&c, now);
+    CHECK(s_autosaves == 3, "live: STOP checkpoints interrupted stopped edit");
+    s_save_active = 0;
+    s_autosave_result = 1;
+    ui_autosave_tick(&c, now);
+
+    s_gen = 5;
     s_autosave_fail = 1;
     now += 1u;
     ui_autosave_tick(&c, now);
@@ -756,7 +772,7 @@ static void test_autosave_live(proj_project_t *p, play_t *pl)
 
     /* A write that fails after it started must retry by itself: no new edit
      * is needed and the previous good snapshot is still on the card. */
-    s_gen = 5;
+    s_gen = 6;
     now += 1u;
     ui_autosave_tick(&c, now);
     now += UI_AUTOSAVE_IDLE_MS;

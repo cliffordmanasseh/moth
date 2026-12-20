@@ -154,10 +154,11 @@ static uint32_t autosave_retry_delay(uint8_t fail_n)
     return d;
 }
 
-/* Live snapshot: one quiet write after the edits settle, one immediately
- * when the transport stops, and none at all while the edit token is still.
- * The app's writer takes the snapshot without stopping playback and writes
- * the card in bounded main-loop slices, so this never owns the foreground. */
+/* Live snapshot: one quiet write after stopped edits settle, one immediately
+ * when the transport stops, and none at all while playing or while the edit
+ * token is still.  Deferring SD snapshots during playback keeps the main loop
+ * free for the UI/LED playhead; once stopped, the writer slices card I/O in
+ * bounded passes so the foreground stays responsive. */
 static void autosave_live(ui_ctx_t *c, uint32_t now_ms)
 {
     uint32_t gen = s.io.change_gen(s.io.user);
@@ -228,17 +229,19 @@ static void autosave_live(ui_ctx_t *c, uint32_t now_ms)
         s.as_seen_gen = gen;
         s.as_seen_ms = now_ms;
     }
-    if (s.as_retry_ms && (int32_t)(now_ms - s.as_retry_ms) < 0) {
-        s.as_was_playing = (uint8_t)playing;
+    if (playing) {
+        /* Never start an SD write while playing; checkpoint on STOP. */
+        s.as_was_playing = 1;
         return;
     }
-    due = (int32_t)(now_ms - s.as_seen_ms) >= (int32_t)UI_AUTOSAVE_IDLE_MS;
-    if (s.as_was_playing && !playing) {          /* STOP: checkpoint now */
-        due = 1;
+    if (s.as_was_playing) {                      /* STOP: checkpoint now */
         s.as_stop_pending = 1;
+        s.as_was_playing = 0;
     }
+    if (s.as_retry_ms && (int32_t)(now_ms - s.as_retry_ms) < 0)
+        return;
+    due = (int32_t)(now_ms - s.as_seen_ms) >= (int32_t)UI_AUTOSAVE_IDLE_MS;
     if (s.as_stop_pending) due = 1;
-    s.as_was_playing = (uint8_t)playing;
     if (!due) return;
     /* Still due (and STOP still pending) on the next tick: no backoff. */
     if (s.io.defer && s.io.defer(s.io.user)) return;

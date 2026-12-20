@@ -341,7 +341,16 @@ void project_v2_apply(void)
  * valid until the final rename (temp file + backup swap, as the atomic write).
  * g_project belongs to the job until it ends: anything else that uses the
  * buffer calls save_drain() first. */
-enum { SAVE_IDLE = 0, SAVE_WRITE = 1 };
+enum {
+    SAVE_IDLE = 0,
+    SAVE_WRITE = 1,
+    SAVE_COMMIT_CLOSE = 2,
+    SAVE_COMMIT_SYNC1 = 3,
+    SAVE_COMMIT_BACKUP = 4,
+    SAVE_COMMIT_RENAME = 5,
+    SAVE_COMMIT_UNLINK = 6,
+    SAVE_COMMIT_RESUME = 7
+};
 #define SAVE_CHUNK 8192u
 /* A live autosave runs while the instrument keeps playing: a smaller slice
  * per main-loop pass keeps input and the display responsive. */
@@ -351,6 +360,7 @@ static struct {
     uint8_t mark;
     uint8_t quiet;              /* live autosave: no status, no failure noise */
     int8_t rc;
+    uint8_t had;                /* target existed prior to atomic rename */
     fat32_file_t f;
     uint32_t pos;
     uint32_t len;
@@ -537,63 +547,97 @@ static void save_fail(const char *msg)
         ui_snprintf(g_status, sizeof g_status, "%s", msg);
 }
 
-static void save_commit(void)
+/* Cooperative atomic commit: one bounded card op per main-loop pass so
+ * closing, syncing, renaming and updating RESUME.CFG never stalls the UI or
+ * LED playhead in a single pass. */
+UI_SIZE static void save_commit_step(void)
 {
-    int had;
-
     g_loop_op = g_save.quiet ? "AUTOSAVE-COMMIT" : "SAVE-COMMIT";
-    (void)fat32_file_close(&g_save.f);
-    if (fat32_sync(&g_fs) != 0) { save_fail("SAVE SYNC ERR"); return; }
-    had = fat32_exists(&g_fs, g_save.target);
-    if (had) {
-        if (fat32_rename(&g_fs, g_save.target, save_basename(g_save.bak)) != 0 ||
+    switch (g_save.state) {
+    case SAVE_COMMIT_CLOSE:
+        if (fat32_file_close(&g_save.f) != 0) {
+            save_fail("SAVE CLOSE ERR");
+            return;
+        }
+        g_save.state = SAVE_COMMIT_SYNC1;
+        return;
+    case SAVE_COMMIT_SYNC1:
+        if (fat32_sync(&g_fs) != 0) {
+            save_fail("SAVE SYNC ERR");
+            return;
+        }
+        g_save.had = (uint8_t)(fat32_exists(&g_fs, g_save.target) != 0);
+        g_save.state = g_save.had ? SAVE_COMMIT_BACKUP : SAVE_COMMIT_RENAME;
+        return;
+    case SAVE_COMMIT_BACKUP:
+        if (fat32_rename(&g_fs, g_save.target,
+                         save_basename(g_save.bak)) != 0 ||
             fat32_sync(&g_fs) != 0) {
             save_fail("SAVE SWAP ERR");
             return;
         }
-    }
-    if (fat32_rename(&g_fs, g_save.tmp, save_basename(g_save.target)) != 0) {
-        if (had)
-            (void)fat32_rename(&g_fs, g_save.bak, save_basename(g_save.target));
-        save_fail("SAVE RENAME ERR");
+        g_save.state = SAVE_COMMIT_RENAME;
         return;
-    }
-    (void)fat32_sync(&g_fs);
-    if (had) {
+    case SAVE_COMMIT_RENAME:
+        if (fat32_rename(&g_fs, g_save.tmp,
+                         save_basename(g_save.target)) != 0) {
+            if (g_save.had)
+                (void)fat32_rename(&g_fs, g_save.bak,
+                                   save_basename(g_save.target));
+            save_fail("SAVE RENAME ERR");
+            return;
+        }
+        (void)fat32_sync(&g_fs);
+        g_save.state = g_save.had ? SAVE_COMMIT_UNLINK : SAVE_COMMIT_RESUME;
+        return;
+    case SAVE_COMMIT_UNLINK:
         (void)fat32_unlink(&g_fs, g_save.bak);
         (void)fat32_sync(&g_fs);
+        g_save.state = SAVE_COMMIT_RESUME;
+        return;
+    case SAVE_COMMIT_RESUME:
+        if (g_save.mark) {
+            if (strcmp(g_save.target, g_proj_path) != 0)
+                ui_snprintf(g_proj_path, sizeof g_proj_path, "%s",
+                            g_save.target);
+            s_proj_path_trusted = 1;
+            ui_snprintf(g_status, sizeof g_status, "SAVED %u B",
+                        (unsigned)g_save.len);
+        } else if (!g_save.quiet) {
+            ui_snprintf(g_status, sizeof g_status, "AUTOSAVE %u B",
+                        (unsigned)g_save.len);
+        }
+        g_save.state = SAVE_IDLE;
+        g_save.rc = 0;
+        if (g_save.quiet) s_autosave_result = 1;
+        /* The next start resumes this state: the named file after SAVE / SAVE
+         * AS, or the live snapshot after an automatic copy. */
+        resume_note(g_proj_path, g_save.mark ? 0u : RESUME_F_AUTOSAVE);
+        /* The file only exists now: the PROJECT list scanned the card when
+         * the save started, so it must look again.  The live snapshot (.LIV)
+         * is never listed, so it does not cost a full directory scan. */
+        if (!g_save.quiet) ui_project_files_changed();
+        if (!g_save.quiet) g_ui_sent_sig = 0;
+        return;
+    default:
+        g_save.state = SAVE_IDLE;
+        return;
     }
-    if (g_save.mark) {
-        if (strcmp(g_save.target, g_proj_path) != 0)
-            ui_snprintf(g_proj_path, sizeof g_proj_path, "%s", g_save.target);
-        s_proj_path_trusted = 1;
-        ui_snprintf(g_status, sizeof g_status, "SAVED %u B",
-                    (unsigned)g_save.len);
-    } else if (!g_save.quiet) {
-        ui_snprintf(g_status, sizeof g_status, "AUTOSAVE %u B",
-                    (unsigned)g_save.len);
-    }
-    g_save.state = SAVE_IDLE;
-    g_save.rc = 0;
-    if (g_save.quiet) s_autosave_result = 1;
-    /* The next start resumes this state: the named file after SAVE / SAVE
-     * AS, or the live snapshot after an automatic copy. */
-    resume_note(g_proj_path, g_save.mark ? 0u : RESUME_F_AUTOSAVE);
-    /* The file only exists now: the PROJECT list scanned the card when the
-     * save started, so it must look again.  The live snapshot (.LIV) is
-     * never listed, so it does not cost a full directory scan. */
-    if (!g_save.quiet) ui_project_files_changed();
-    if (!g_save.quiet) g_ui_sent_sig = 0;
 }
 
 int save_active(void) { return g_save.state != SAVE_IDLE; }
 
-/* One bounded step (<= 8 KB of card write).  Safe to call every pass. */
+/* One bounded step (<= 8 KB of card write, or one commit metadata op).
+ * Safe to call every pass. */
 void save_service(void)
 {
     uint32_t n, put = 0;
 
-    if (g_save.state != SAVE_WRITE) return;
+    if (g_save.state == SAVE_IDLE) return;
+    if (g_save.state != SAVE_WRITE) {
+        save_commit_step();
+        return;
+    }
     n = g_save.len - g_save.pos;
     if (n > (uint32_t)(g_save.quiet ? AUTOSAVE_CHUNK : SAVE_CHUNK))
         n = (uint32_t)(g_save.quiet ? AUTOSAVE_CHUNK : SAVE_CHUNK);
@@ -610,10 +654,11 @@ void save_service(void)
         ui_snprintf(g_status, sizeof g_status, "SAVING %u%%",
                     (unsigned)(g_save.pos * 100u / g_save.len));
     if (g_save.pos >= g_save.len) {
-        /* The data is written; the commit is the long pass.  A live
-         * autosave waits for the controls to be left alone. */
+        /* The data is written; a live autosave waits for the controls to rest
+         * before starting the cooperative commit steps. */
         if (g_save.quiet && autosave_input_busy()) return;
-        save_commit();
+        g_save.had = 0u;
+        g_save.state = SAVE_COMMIT_CLOSE;
     }
 }
 
@@ -622,6 +667,23 @@ static void save_drain(void)
     s_save_force = 1u;
     while (g_save.state != SAVE_IDLE) save_service();
     s_save_force = 0u;
+}
+
+/* Yield a background autosave to a foreground SAVE or CUE.  During the write
+ * phase we can cancel immediately; once the atomic rename commit has started,
+ * drain the few remaining metadata steps so target/bak/tmp never stays torn. */
+UI_SIZE static void save_cancel_quiet(void)
+{
+    if (g_save.state == SAVE_IDLE || !g_save.quiet) return;
+    if (g_save.state == SAVE_WRITE) {
+        (void)fat32_file_close(&g_save.f);
+        (void)fat32_unlink(&g_fs, g_save.tmp);
+        g_save.state = SAVE_IDLE;
+        g_save.rc = -1;
+        s_autosave_result = -1;
+    } else {
+        save_drain();
+    }
 }
 
 /* Build the snapshot and open the temp file; the write is left to
@@ -652,11 +714,7 @@ static int save_begin(const char *path, int mark, int quiet)
      * second user save still waits, and an autosave retries later. */
     if (g_save.state != SAVE_IDLE) {
         if (!quiet && was_quiet) {
-            (void)fat32_file_close(&g_save.f);
-            (void)fat32_unlink(&g_fs, g_save.tmp);
-            g_save.state = SAVE_IDLE;
-            g_save.rc = -1;
-            s_autosave_result = -1;
+            save_cancel_quiet();
         } else {
             if (!quiet) ui_snprintf(g_status, sizeof g_status, "SAVE BUSY");
             return -1;
@@ -1124,13 +1182,8 @@ int cue_begin(const char *path)
     /* A live autosave (often only waiting for the controls to rest before
      * its commit) gives way: the old snapshot stays valid on the card and
      * the next idle takes a new one. */
-    if (g_save.state != SAVE_IDLE && g_save.quiet) {
-        (void)fat32_file_close(&g_save.f);
-        (void)fat32_unlink(&g_fs, g_save.tmp);
-        g_save.state = SAVE_IDLE;
-        g_save.rc = -1;
-        s_autosave_result = -1;
-    }
+    if (g_save.state != SAVE_IDLE && g_save.quiet)
+        save_cancel_quiet();
     if (g_save.state != SAVE_IDLE) {
         ui_snprintf(g_status, sizeof g_status, "SAVE BUSY");
         return -1;

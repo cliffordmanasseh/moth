@@ -675,6 +675,7 @@ int ses_transport_start(ses_t *s, uint32_t tick)
 {
     ses_bank_t *b;
     int slot;
+    int rc;
 
     if (!s) return SES_ERR_ARG;
     b = live_bank(s);
@@ -686,8 +687,10 @@ int ses_transport_start(ses_t *s, uint32_t tick)
     s->tr.queued_pat = SES_NONE;
     s->tr.slot_rep_done = 0u;
     if (b->slot[slot].pat < 0) slot = s->tr.cue_slot;
+    rc = activate_slot(s, slot, tick);
+    if (s->live.attached) ses_live_sync(s);
     ses_view_publish(s);
-    return activate_slot(s, slot, tick);
+    return rc;
 }
 
 void ses_transport_stop(ses_t *s, uint32_t tick)

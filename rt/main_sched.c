@@ -61,7 +61,10 @@ uint32_t main_sched_poll(main_sched_t *s, uint32_t now_ms,
     }
 
     led_period = cfg->led_dirty ? MAIN_SCHED_LED_DIRTY_MS : MAIN_SCHED_LED_IDLE_MS;
-    ui_period = cfg->ui_dirty ? MAIN_SCHED_UI_DIRTY_MS : MAIN_SCHED_UI_IDLE_MS;
+    if (cfg->ui_retry) ui_period = MAIN_SCHED_UI_RETRY_MS;
+    else if (cfg->ui_dirty) ui_period = MAIN_SCHED_UI_DIRTY_MS;
+    else if (cfg->ui_play) ui_period = MAIN_SCHED_UI_PLAY_MS;
+    else ui_period = MAIN_SCHED_UI_IDLE_MS;
     bg_elapsed = (uint32_t)(now_ms - s->last_bg_ms);
     if (s->last_heavy_due != 0u && now_ms != s->last_led_ms &&
         now_ms != s->last_ui_ms && bg_elapsed >= 250u) {

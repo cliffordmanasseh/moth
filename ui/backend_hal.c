@@ -266,6 +266,10 @@ void ui_backend_hal_begin(const ui_dl_t *dl) {
     } else {
         hal_ui_begin(0x000000);
     }
+    if (!hal_ui_dl_active()) {
+        s_stream_active = 0;
+        return;
+    }
 
     s_stream_idx = start_idx;
     s_stream_words = 0;

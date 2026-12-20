@@ -48,8 +48,10 @@ step_play_t *step_play_global(void);
 
 void step_play_init(step_play_t *sp);
 
-/* Transport START: bind every track and start the lane clock at the tick of
- * `block` (the audio block the callback is about to render). */
+/* Transport START: bind every track and start the lane clock at the
+ * sequencer's current tick (`la->seq.tick`).  Call before `seq_la_reset()`
+ * so the initial lookahead pre-roll advances from that tick with step 0
+ * already scheduled. */
 void step_play_start(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
                      uint32_t block);
 
@@ -73,5 +75,10 @@ int step_play_scan_track(step_play_t *sp, const proj_project_t *proj,
 /* 1 when the track's active pattern has at least one ON lane cell: the
  * lanes play the track.  Read by the debug telemetry block. */
 int step_play_has_lane(const step_play_t *sp, int track);
+
+/* Current step index (0..steps-1) of `track`'s lane sequencer while playing,
+ * reflecting PLAYHEAD mode (FWD/REV/PP/RND/DRK/JMP) and ZOOM.  Returns -1
+ * when `track` is stopped or has no active lane playback. */
+int step_play_track_step(const step_play_t *sp, int track);
 
 #endif /* COMPOSER_STEP_PLAY_H */

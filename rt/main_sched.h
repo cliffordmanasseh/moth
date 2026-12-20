@@ -29,6 +29,8 @@
 #define MAIN_SCHED_LED_DIRTY_MS  16u
 #define MAIN_SCHED_LED_IDLE_MS   33u
 #define MAIN_SCHED_UI_DIRTY_MS   16u
+#define MAIN_SCHED_UI_PLAY_MS    33u
+#define MAIN_SCHED_UI_RETRY_MS   4u
 #define MAIN_SCHED_UI_IDLE_MS    100u
 #define MAIN_SCHED_UI_STARVE_MS  100u
 #define MAIN_SCHED_TELEM_MS      500u
@@ -50,6 +52,8 @@ typedef struct {
 typedef struct {
     bool ui_streaming;
     bool ui_dirty;
+    bool ui_play;
+    bool ui_retry;
     bool led_dirty;
     bool bg_active;
     bool input_busy;

@@ -76,15 +76,16 @@ def script_save_as() -> m.Script:
 
 
 def script_edit_playing() -> m.Script:
-    """Play, change a step, and let the live autosave commit while the
-    transport keeps running.  The snapshot must not stop the song."""
+    """Play, change a step, stop, and let the deferred autosave commit on STOP
+    so playback is never stalled by SD writes."""
     s = m.Script(card="blank")
     probe(s, "boot2")
     s.tap("PLAY", 800)
     s.page("STEP")
     s.push()
-    s.grid(1, 13)                    # a fourth step, transport still running
-    s.wait(30000)                    # idle debounce + cooperative card write
+    s.grid(1, 13)                    # a fourth step while playing
+    s.tap("PLAY", 600)               # STOP triggers the deferred checkpoint
+    s.wait(30000)                    # cooperative card write + commit
     probe(s, "auto")
     return s
 

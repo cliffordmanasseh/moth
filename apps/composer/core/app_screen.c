@@ -78,6 +78,9 @@ __attribute__((unused)) static void bt_page_nav(int key)
 #if !P2_TEXT_UI
 
 void ui_fonts_load(void);
+#ifndef SIM_BUILD
+static uint32_t s_ui_seen_recoveries;
+#endif
 #endif
 
 UI_SIZE int display_ready(void)
@@ -372,6 +375,9 @@ void ui_fonts_load(void)
 {
     int i;
 
+#ifndef SIM_BUILD
+    s_ui_seen_recoveries = hal_display_recoveries;
+#endif
     g_ui_ok = 1;
     g_font_ok_mask = 0;
     g_font_bad_mask = 0;
@@ -1111,11 +1117,24 @@ UI_SIZE int ui_send_active(void)
     return s_ui_sending_active != 0u;
 }
 
-UI_SIZE void ui_send_start(uint32_t sig)
+UI_SIZE int ui_send_busy(void)
+{
+    return s_ui_busy_since_ms != 0u;
+}
+
+UI_SIZE int ui_send_ready(void)
 {
     int busy;
 
-    if (!g_display_ok || !g_ui_ok) return;
+    if (!g_display_ok || !g_ui_ok) return 0;
+#ifndef SIM_BUILD
+    /* If the SDK escalated an EVE fault to a full PD_N recovery (which
+     * clears RAM_G), re-upload the Big Type fonts before drawing. */
+    if (hal_display_recoveries != s_ui_seen_recoveries) {
+        ui_fonts_load();
+        g_ui_sent_sig = 0u;
+    }
+#endif
 #ifdef SIM_BUILD
     busy = eve_cmd_wait_idle(500u) != 0;
 #else
@@ -1135,10 +1154,20 @@ UI_SIZE void ui_send_start(uint32_t sig)
             hal_eve_cmd_clear_status();
             ui_backend_hal_abort();
             g_ui_sent_sig = 0u;
+#ifndef SIM_BUILD
+            if (hal_display_recoveries != s_ui_seen_recoveries)
+                ui_fonts_load();
+#endif
         }
-        return;
+        return 0;
     }
     s_ui_busy_since_ms = 0u;
+    return 1;
+}
+
+UI_SIZE void ui_send_start(uint32_t sig)
+{
+    if (!ui_send_ready()) return;
 #ifdef SIM_BUILD
     fprintf(stderr, "ui: frame dl_words=%u dl_bytes=%u cmds=%d page=%d\n",
             (unsigned)ui_dl_eve_entries(&g_ui_dl),

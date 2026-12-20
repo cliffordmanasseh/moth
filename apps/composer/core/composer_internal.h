@@ -295,6 +295,7 @@ extern engine_t g_engine;
 extern composer_ui_state_t g_u1;
 extern int g_track;
 extern int g_playing;
+extern _Atomic uint8_t g_song_ended;
 extern char g_status[40];
 extern volatile uint32_t g_drops;
 extern uint8_t g_proj_dirty;
@@ -505,6 +506,8 @@ extern uint32_t ui_frame_sig(uint32_t now_ms);
 extern void ui_send_start(uint32_t sig);
 extern int ui_send_step(int max_cmds);
 extern int ui_send_active(void);
+extern int ui_send_ready(void);
+extern int ui_send_busy(void);
 extern void boot_screen(const char *stage);
 
 extern float u1_clamp01(float x);

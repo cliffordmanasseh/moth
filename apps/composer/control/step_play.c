@@ -158,7 +158,10 @@ void step_play_start(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
     int t;
 
     if (!sp || !la) return;
-    tick = seq_la_block_tick(la, block);
+    /* Use the control-owned sequencer clock directly: reading tick_at_block
+     * for the live audio block races with audio DMA ISR preemption and with
+     * pre-reset snapshots, skipping step 0 whenever the block tick > 0. */
+    tick = la->seq.tick;
     sp->emit_la = la;
     sp->emit_block = block;
     sp->transport = 1;
@@ -215,6 +218,13 @@ int step_play_has_lane(const step_play_t *sp, int track)
 {
     if (!sp || track < 0 || track >= STEP_PLAY_TRACKS) return 0;
     return sp->has_lane[track] != 0;
+}
+
+int step_play_track_step(const step_play_t *sp, int track)
+{
+    if (!sp || track < 0 || track >= STEP_PLAY_TRACKS) return -1;
+    if (!sp->running[track]) return -1;
+    return seq_stepseq_step(&sp->ss[track]);
 }
 
 void step_play_run(step_play_t *sp, seq_la_t *la, proj_project_t *proj,

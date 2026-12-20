@@ -125,6 +125,7 @@ void control_pendsv(void)
 
         switch (c.type) {
         case CMD_SEQ_START:
+            atomic_store_explicit(&g_song_ended, 0u, memory_order_relaxed);
             seq_locate(&g_la.seq, 0u);
             seq_start(&g_la.seq);
             play_set_running(&g_play, 1);
@@ -134,15 +135,17 @@ void control_pendsv(void)
              * blocks: the first callback then stays inside the CPU budget
              * instead of starting every track's first note in one block.
              * Arm before the reset so an audio preemption cannot drain the
-             * first events unthrottled. */
+             * first events unthrottled.  Start step_play at tick 0 BEFORE
+             * seq_la_reset() pumps the initial pre-roll so step 0 lands in
+             * the pre-roll regardless of tempo or audio ISR preemption. */
             seq_la_start_ramp(&g_la, SEQ_LA_START_RAMP_ONS,
                               SEQ_LA_START_RAMP_BLOCKS);
-            (void)seq_la_reset(&g_la, audio);
-            step_play_start(g_step_play, &g_la, proj_get(),
-                            seq_la_audio_block_now(&g_la));
+            step_play_start(g_step_play, &g_la, proj_get(), audio);
+            (void)seq_la_reset(&g_la, seq_la_audio_block_now(&g_la));
             did_reset = 1;
             break;
         case CMD_SEQ_STOP:
+            atomic_store_explicit(&g_song_ended, 0u, memory_order_relaxed);
             seq_stop(&g_la.seq);
             seq_locate(&g_la.seq, 0u);
             play_set_running(&g_play, 0);
@@ -264,7 +267,12 @@ void control_pendsv(void)
         case CMD_SEQ_LOCATE:
             seq_locate(&g_la.seq, ((uint32_t)c.b << 16) | c.a);
             seq_la_cancel_ramp(&g_la);
-            (void)seq_la_reset(&g_la, audio);
+            if (g_la.seq.running) {
+                step_play_stop(g_step_play, &g_la, audio);
+                step_play_start(g_step_play, &g_la, proj_get(), audio);
+            }
+            (void)seq_la_reset(&g_la, seq_la_audio_block_now(&g_la));
+            did_reset = 1;
             break;
         case CMD_PARAM_SET:
             if (c.domain == CMD_DOMAIN_FX) {
@@ -478,10 +486,26 @@ void control_pendsv(void)
         (g_ses.tr.started &&
          (g_ses.tr.ramp_len > 0u || g_ses.tr.xfade_frames > 0u))) {
         uint8_t was_ramping = (g_ses.tr.ramp_len > 0u);
+        uint8_t was_ses_running = g_ses.tr.running;
 
         ses_transport_tick(&g_ses, g_la.seq.tick);
         if (was_ramping || g_ses.tr.ramp_len > 0u)
             seq_set_tempo(&g_la.seq, ses_bpm(&g_ses));
+        if (was_ses_running && !g_ses.tr.running && g_la.seq.running) {
+            /* Finite song ended (SES_EV_SONG_END): stop the sequencer and
+             * notify the main loop so transport, screen and LEDs agree. */
+            uint32_t audio = atomic_load_explicit(&g_la.audio,
+                                                  memory_order_acquire);
+
+            seq_stop(&g_la.seq);
+            seq_locate(&g_la.seq, 0u);
+            play_set_running(&g_play, 0);
+            step_play_stop(g_step_play, &g_la, audio);
+            seq_la_cancel_ramp(&g_la);
+            (void)seq_la_reset(&g_la, audio);
+            atomic_store_explicit(&g_song_ended, 1u, memory_order_release);
+            did_reset = 1;
+        }
     } else if (g_ses.live.attached &&
                g_ses.live.autom_rev_seen != proj_autom_rev) {
         ses_live_sync(&g_ses);
@@ -560,9 +584,9 @@ void control_pendsv(void)
                     }
                     step_play_stop(g_step_play, &g_la, audio);
                     seq_la_cancel_ramp(&g_la);
-                    (void)seq_la_reset(&g_la, audio);
-                    step_play_start(g_step_play, &g_la, np,
-                                    seq_la_audio_block_now(&g_la));
+                    if (g_la.seq.running)
+                        step_play_start(g_step_play, &g_la, np, audio);
+                    (void)seq_la_reset(&g_la, seq_la_audio_block_now(&g_la));
                     s_cue_tick_init = 0;
                     atomic_store_explicit(&g_cue_ready, 0u,
                                           memory_order_release);
