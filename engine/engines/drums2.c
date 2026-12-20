@@ -65,7 +65,7 @@ static const engine_param_info_t drums2_param_info[DRUMS2_PARAM_COUNT] = {
     { DRUM_PARAM_ACCENT,     ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.40f,  "accent",     "" },
     { DRUM_PARAM_HUMAN,      ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.18f,  "human",      "" },
     { DRUM_PARAM_DRIFT,      ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.15f,  "drift",      "" },
-    { DRUM_PARAM_GRIT,       ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.10f,  "grit",       "" },
+    { DRUM_PARAM_GRIT,       ENGINE_PARAM_CONTINUOUS, 0.0f,   1.0f,   0.0f,   "grit",       "" },
     { DRUM_PARAM_RAND,       ENGINE_PARAM_CONTINUOUS, 0.0f,   100.0f, 0.0f,   "rand",       "seed" }
 };
 
@@ -272,12 +272,18 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
         v->drive_on = drive > 0.002f;
         v->drive = drive;
         v->grit_on = grit > 0.002f;
-        /* Gentle at the mockup's default 10%: ~11 bits, no rate reduction.
-         * GRIT 1.0 is 5 bits at a 32-sample hold (the full crush). */
+        /* Gentle below 15%: ~10-11 bits, no sample-rate reduction.
+         * Above 15%, rate reduction ramps smoothly to a 32-sample hold
+         * at GRIT 1.0 (5 bits at a 32-sample hold = full crush). */
         v->grit_levels = dsp_lut_exp2(5.0f + 6.0f * (1.0f - grit));
         v->grit_inv_levels = dsp_lut_recip(v->grit_levels);
-        v->grit_inc = (uint32_t)(4294967040.0f * dsp_lut_recip(
-            1.0f + grit * grit * 31.0f));
+        if (grit <= 0.15f) {
+            v->grit_inc = 0xFFFFFFFFu;
+        } else {
+            float gs = (grit - 0.15f) * (1.0f / 0.85f);
+            v->grit_inc = (uint32_t)(4294967040.0f * dsp_lut_recip(
+                1.0f + gs * gs * 31.0f));
+        }
         v->drift_on = drift > 0.002f;
         v->drift_inc = (uint32_t)((0.25f + 0.55f * drift) * v->inv_sr *
                                   DRM_TWO32);
@@ -823,7 +829,7 @@ static ENGINE_RAMFUNC_HI void drm_body_add(drums2_voice_t *v,
         float fm_prev = v->fm_prev;
 
         for (i = 0; i < frames; i++) {
-            float mod = dsp_sine_u32_fast(ph2 + (uint32_t)(int32_t)(
+            float mod = dsp_sine_u32(ph2 + (uint32_t)(int32_t)(
                 fm_prev * fb_scale));
             float turns = mod * idx * 0.15915494f;
             int whole = (int)turns;
@@ -833,7 +839,7 @@ static ENGINE_RAMFUNC_HI void drm_body_add(drums2_voice_t *v,
             turns -= (float)whole;
             if (turns < 0.0f) turns += 1.0f;
             mod_ph = (uint32_t)(turns * 4294966784.0f);
-            dst[i] += dsp_sine_u32_fast(ph + mod_ph) * ga;
+            dst[i] += dsp_sine_u32(ph + mod_ph) * ga;
             ga += gs;
             ph += inc;
             inc = (uint32_t)((int32_t)inc + inc_step);
@@ -847,74 +853,60 @@ static ENGINE_RAMFUNC_HI void drm_body_add(drums2_voice_t *v,
         const float b2lvl = v->body2_lvl;
 
 #if defined(__arm__) && PLAY
-        if (frames >= 2u) {
+        if (frames > 0u) {
             const float c72 = 0.72f;
             const float *tbl = dsp_sine_table;
             float *p_dst = dst;
-            uint32_t pairs = frames >> 1;
+            uint32_t cnt = frames;
             uint32_t t_idx;
 
             __asm__ volatile(
                 "1:\n\t"
                 "lsr %[idx], %[ph], #22\n\t"
                 "add %[idx], %[tbl], %[idx], lsl #2\n\t"
-                "vldr.f32 s2, [%[idx]]\n\t"
+                "vldmia %[idx], {s2, s3}\n\t"
+                "ubfx %[idx], %[ph], #0, #22\n\t"
+                "vmov s4, %[idx]\n\t"
+                "vcvt.f32.u32 s4, s4, #22\n\t"
+                "vsub.f32 s3, s3, s2\n\t"
+                "vmul.f32 s3, s3, s4\n\t"
+                "vadd.f32 s2, s2, s3\n\t"
                 "lsr %[idx], %[ph2], #22\n\t"
                 "add %[idx], %[tbl], %[idx], lsl #2\n\t"
-                "vldr.f32 s3, [%[idx]]\n\t"
+                "vldmia %[idx], {s3, s4}\n\t"
+                "ubfx %[idx], %[ph2], #0, #22\n\t"
+                "vmov s5, %[idx]\n\t"
+                "vcvt.f32.u32 s5, s5, #22\n\t"
+                "vsub.f32 s4, s4, s3\n\t"
+                "vmul.f32 s4, s4, s5\n\t"
+                "vadd.f32 s3, s3, s4\n\t"
                 "add %[ph], %[ph], %[inc]\n\t"
                 "add %[inc], %[inc], %[istep]\n\t"
                 "add %[ph2], %[ph2], %[inc2]\n\t"
                 "add %[inc2], %[inc2], %[i2step]\n\t"
                 "vmul.f32 s2, s2, %[c72]\n\t"
                 "vmul.f32 s3, s3, %[b2]\n\t"
+                "vldr.f32 s0, [%[dst]]\n\t"
                 "vadd.f32 s2, s2, s3\n\t"
-                "vmul.f32 s4, s2, %[ga]\n\t"
+                "vmul.f32 s2, s2, %[ga]\n\t"
                 "vadd.f32 %[ga], %[ga], %[gs]\n\t"
-                "lsr %[idx], %[ph], #22\n\t"
-                "add %[idx], %[tbl], %[idx], lsl #2\n\t"
-                "vldr.f32 s2, [%[idx]]\n\t"
-                "lsr %[idx], %[ph2], #22\n\t"
-                "add %[idx], %[tbl], %[idx], lsl #2\n\t"
-                "vldr.f32 s3, [%[idx]]\n\t"
-                "add %[ph], %[ph], %[inc]\n\t"
-                "add %[inc], %[inc], %[istep]\n\t"
-                "add %[ph2], %[ph2], %[inc2]\n\t"
-                "add %[inc2], %[inc2], %[i2step]\n\t"
-                "vmul.f32 s2, s2, %[c72]\n\t"
-                "vmul.f32 s3, s3, %[b2]\n\t"
-                "vldmia %[dst], {s0, s1}\n\t"
-                "vadd.f32 s2, s2, s3\n\t"
-                "vmul.f32 s5, s2, %[ga]\n\t"
-                "vadd.f32 %[ga], %[ga], %[gs]\n\t"
-                "vadd.f32 s0, s0, s4\n\t"
-                "vadd.f32 s1, s1, s5\n\t"
-                "vstmia %[dst]!, {s0, s1}\n\t"
+                "vadd.f32 s0, s0, s2\n\t"
+                "vstmia %[dst]!, {s0}\n\t"
                 "subs %[cnt], %[cnt], #1\n\t"
                 "bne 1b\n\t"
-                : [dst] "+r"(p_dst), [cnt] "+r"(pairs),
+                : [dst] "+r"(p_dst), [cnt] "+r"(cnt),
                   [ph] "+r"(ph), [inc] "+r"(inc),
                   [ph2] "+r"(ph2), [inc2] "+r"(inc2),
                   [idx] "=&r"(t_idx), [ga] "+t"(ga)
                 : [tbl] "r"(tbl), [istep] "r"(inc_step),
                   [i2step] "r"(inc2_step), [gs] "t"(gs),
                   [c72] "t"(c72), [b2] "t"(b2lvl)
-                : "s0", "s1", "s2", "s3", "s4", "s5", "cc", "memory");
-        }
-        if (frames & 1u) {
-            float body = dsp_sine_u32_fast(ph) * 0.72f +
-                         dsp_sine_u32_fast(ph2) * b2lvl;
-            dst[frames - 1u] += body * ga;
-            ga += gs;
-            ph += inc;
-            inc = (uint32_t)((int32_t)inc + inc_step);
-            ph2 += inc2;
-            inc2 = (uint32_t)((int32_t)inc2 + inc2_step);
+                : "s0", "s2", "s3", "s4", "s5", "cc", "memory");
         }
 #else
         for (i = 0; i < frames; i++) {
-            float body = dsp_sine_u32_fast(ph) * 0.72f +
-                         dsp_sine_u32_fast(ph2) * b2lvl;
+            float body = dsp_sine_u32(ph) * 0.72f +
+                         dsp_sine_u32(ph2) * b2lvl;
             dst[i] += body * ga;
             ga += gs;
             ph += inc;
@@ -927,66 +919,56 @@ static ENGINE_RAMFUNC_HI void drm_body_add(drums2_voice_t *v,
         const float h2 = v->harm2_amt;
 
 #if defined(__arm__) && PLAY
-        if (frames >= 2u) {
+        if (frames > 0u) {
             const float *tbl = dsp_sine_table;
             float *p_dst = dst;
-            uint32_t pairs = frames >> 1;
+            uint32_t cnt = frames;
             uint32_t t_idx, t_idx2;
 
             __asm__ volatile(
                 "1:\n\t"
                 "lsr %[idx], %[ph], #22\n\t"
-                "lsl %[idx2], %[ph], #1\n\t"
                 "add %[idx], %[tbl], %[idx], lsl #2\n\t"
-                "lsr %[idx2], %[idx2], #22\n\t"
-                "vldr.f32 s2, [%[idx]]\n\t"
-                "add %[idx2], %[tbl], %[idx2], lsl #2\n\t"
-                "vldr.f32 s3, [%[idx2]]\n\t"
+                "vldmia %[idx], {s2, s3}\n\t"
+                "ubfx %[idx], %[ph], #0, #22\n\t"
+                "vmov s4, %[idx]\n\t"
+                "vcvt.f32.u32 s4, s4, #22\n\t"
+                "vsub.f32 s3, s3, s2\n\t"
+                "vmul.f32 s3, s3, s4\n\t"
+                "vadd.f32 s2, s2, s3\n\t"
+                "lsl %[idx2], %[ph], #1\n\t"
+                "lsr %[idx], %[idx2], #22\n\t"
+                "add %[idx], %[tbl], %[idx], lsl #2\n\t"
+                "vldmia %[idx], {s3, s4}\n\t"
+                "ubfx %[idx], %[idx2], #0, #22\n\t"
+                "vmov s5, %[idx]\n\t"
+                "vcvt.f32.u32 s5, s5, #22\n\t"
+                "vsub.f32 s4, s4, s3\n\t"
+                "vmul.f32 s4, s4, s5\n\t"
+                "vadd.f32 s3, s3, s4\n\t"
                 "add %[ph], %[ph], %[inc]\n\t"
                 "add %[inc], %[inc], %[istep]\n\t"
                 "vmul.f32 s3, s3, %[h2]\n\t"
+                "vldr.f32 s0, [%[dst]]\n\t"
                 "vadd.f32 s2, s2, s3\n\t"
-                "vmul.f32 s4, s2, %[ga]\n\t"
+                "vmul.f32 s2, s2, %[ga]\n\t"
                 "vadd.f32 %[ga], %[ga], %[gs]\n\t"
-                "lsr %[idx], %[ph], #22\n\t"
-                "lsl %[idx2], %[ph], #1\n\t"
-                "add %[idx], %[tbl], %[idx], lsl #2\n\t"
-                "lsr %[idx2], %[idx2], #22\n\t"
-                "vldr.f32 s2, [%[idx]]\n\t"
-                "add %[idx2], %[tbl], %[idx2], lsl #2\n\t"
-                "vldr.f32 s3, [%[idx2]]\n\t"
-                "add %[ph], %[ph], %[inc]\n\t"
-                "add %[inc], %[inc], %[istep]\n\t"
-                "vmul.f32 s3, s3, %[h2]\n\t"
-                "vldmia %[dst], {s0, s1}\n\t"
-                "vadd.f32 s2, s2, s3\n\t"
-                "vmul.f32 s5, s2, %[ga]\n\t"
-                "vadd.f32 %[ga], %[ga], %[gs]\n\t"
-                "vadd.f32 s0, s0, s4\n\t"
-                "vadd.f32 s1, s1, s5\n\t"
-                "vstmia %[dst]!, {s0, s1}\n\t"
+                "vadd.f32 s0, s0, s2\n\t"
+                "vstmia %[dst]!, {s0}\n\t"
                 "subs %[cnt], %[cnt], #1\n\t"
                 "bne 1b\n\t"
-                : [dst] "+r"(p_dst), [cnt] "+r"(pairs),
+                : [dst] "+r"(p_dst), [cnt] "+r"(cnt),
                   [ph] "+r"(ph), [inc] "+r"(inc),
                   [idx] "=&r"(t_idx), [idx2] "=&r"(t_idx2),
                   [ga] "+t"(ga)
                 : [tbl] "r"(tbl), [istep] "r"(inc_step),
                   [gs] "t"(gs), [h2] "t"(h2)
-                : "s0", "s1", "s2", "s3", "s4", "s5", "cc", "memory");
-        }
-        if (frames & 1u) {
-            float body = dsp_sine_u32_fast(ph) +
-                         dsp_sine_u32_fast(ph << 1) * h2;
-            dst[frames - 1u] += body * ga;
-            ga += gs;
-            ph += inc;
-            inc = (uint32_t)((int32_t)inc + inc_step);
+                : "s0", "s2", "s3", "s4", "s5", "cc", "memory");
         }
 #else
         for (i = 0; i < frames; i++) {
-            float body = dsp_sine_u32_fast(ph) +
-                         dsp_sine_u32_fast(ph << 1) * h2;
+            float body = dsp_sine_u32(ph) +
+                         dsp_sine_u32(ph << 1) * h2;
             dst[i] += body * ga;
             ga += gs;
             ph += inc;
@@ -995,49 +977,41 @@ static ENGINE_RAMFUNC_HI void drm_body_add(drums2_voice_t *v,
 #endif
     } else {
 #if defined(__arm__) && PLAY
-        if (frames >= 2u) {
+        if (frames > 0u) {
             const float *tbl = dsp_sine_table;
             float *p_dst = dst;
-            uint32_t pairs = frames >> 1;
+            uint32_t cnt = frames;
             uint32_t t_idx;
 
             __asm__ volatile(
                 "1:\n\t"
                 "lsr %[idx], %[ph], #22\n\t"
                 "add %[idx], %[tbl], %[idx], lsl #2\n\t"
-                "vldr.f32 s2, [%[idx]]\n\t"
+                "vldmia %[idx], {s2, s3}\n\t"
+                "ubfx %[idx], %[ph], #0, #22\n\t"
+                "vmov s4, %[idx]\n\t"
+                "vcvt.f32.u32 s4, s4, #22\n\t"
+                "vsub.f32 s3, s3, s2\n\t"
+                "vmul.f32 s3, s3, s4\n\t"
+                "vadd.f32 s2, s2, s3\n\t"
                 "add %[ph], %[ph], %[inc]\n\t"
                 "add %[inc], %[inc], %[istep]\n\t"
-                "lsr %[idx], %[ph], #22\n\t"
-                "add %[idx], %[tbl], %[idx], lsl #2\n\t"
-                "vldr.f32 s3, [%[idx]]\n\t"
-                "add %[ph], %[ph], %[inc]\n\t"
-                "add %[inc], %[inc], %[istep]\n\t"
-                "vldmia %[dst], {s0, s1}\n\t"
+                "vldr.f32 s0, [%[dst]]\n\t"
                 "vmul.f32 s2, s2, %[ga]\n\t"
                 "vadd.f32 %[ga], %[ga], %[gs]\n\t"
-                "vmul.f32 s3, s3, %[ga]\n\t"
-                "vadd.f32 %[ga], %[ga], %[gs]\n\t"
                 "vadd.f32 s0, s0, s2\n\t"
-                "vadd.f32 s1, s1, s3\n\t"
-                "vstmia %[dst]!, {s0, s1}\n\t"
+                "vstmia %[dst]!, {s0}\n\t"
                 "subs %[cnt], %[cnt], #1\n\t"
                 "bne 1b\n\t"
-                : [dst] "+r"(p_dst), [cnt] "+r"(pairs),
+                : [dst] "+r"(p_dst), [cnt] "+r"(cnt),
                   [ph] "+r"(ph), [inc] "+r"(inc),
                   [idx] "=&r"(t_idx), [ga] "+t"(ga)
                 : [tbl] "r"(tbl), [istep] "r"(inc_step), [gs] "t"(gs)
-                : "s0", "s1", "s2", "s3", "cc", "memory");
-        }
-        if (frames & 1u) {
-            dst[frames - 1u] += dsp_sine_u32_fast(ph) * ga;
-            ga += gs;
-            ph += inc;
-            inc = (uint32_t)((int32_t)inc + inc_step);
+                : "s0", "s2", "s3", "s4", "cc", "memory");
         }
 #else
         for (i = 0; i < frames; i++) {
-            dst[i] += dsp_sine_u32_fast(ph) * ga;
+            dst[i] += dsp_sine_u32(ph) * ga;
             ga += gs;
             ph += inc;
             inc = (uint32_t)((int32_t)inc + inc_step);
@@ -1241,11 +1215,7 @@ static ENGINE_RAMFUNC_HI void drm_drive_grit_out(drums2_voice_t *v,
                                                  float *restrict out,
                                                  uint32_t frames, float gain)
 {
-#if PLAY
-    if (v->drive_on && v->grit_on && v->grit_levels < 1024.0f) {
-#else
     if (v->drive_on && v->grit_on) {
-#endif
         const float dmul = 1.0f + 4.0f * v->drive;
         const float dk = v->drive * 0.148f;
         const float glvl = v->grit_levels;

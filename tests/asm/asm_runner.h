@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "engine/engine.h"
+#include "engine/engines/drums2.h"
 #include "engine/engines/sample.h"
 #include "tests/asm/asm_vectors.h"
 
@@ -115,6 +116,57 @@ static void asm_run_sample_cases(asm_emit_fn emit)
     sample_render_stereo(voice_state, out_l, out_r, ASM_TEST_FRAMES, params);
     t1 = asm_dwt_read();
     emit("sample_render_stereo", out_l, out_r, ASM_TEST_FRAMES, asm_elapsed(t0, t1));
+}
+
+static void asm_run_drums2_cases(asm_emit_fn emit)
+{
+    static uint8_t voice_state[1024];
+    static float out_l[ASM_TEST_FRAMES];
+    float params[DRUM_PARAM_COUNT];
+    uint32_t t0, t1;
+
+    /* Case 1: Kick body2_on (default CHAR=0.58, dual interpolated sine). */
+    drum_model_defaults(DRUM_MODEL_KICK, params);
+    params[DRUM_PARAM_CLICK_LVL] = 0.0f;
+    params[DRUM_PARAM_NOISE_LVL] = 0.0f;
+    params[DRUM_PARAM_DRIVE] = 0.0f;
+    params[DRUM_PARAM_GRIT] = 0.0f;
+    params[DRUM_PARAM_HUMAN] = 0.0f;
+    params[DRUM_PARAM_ATK] = 0.0f;
+    memset(voice_state, 0, sizeof(voice_state));
+    engine_drums2.init(voice_state, 44100.0f, 0x1234u);
+    engine_drums2.note_on(voice_state, NULL, params, 36, 0.9f, 0);
+    asm_init_out(out_l, ASM_TEST_FRAMES, 1);
+    engine_drums2.prepare(voice_state, ASM_TEST_FRAMES, params);
+    t0 = asm_dwt_read();
+    engine_drums2.render_block(voice_state, out_l, ASM_TEST_FRAMES, params);
+    t1 = asm_dwt_read();
+    emit("drm_kick_body2", out_l, NULL, ASM_TEST_FRAMES, asm_elapsed(t0, t1));
+
+    /* Case 2: Kick harm2x (CHAR=0, HARM=0.35, fundamental + 2nd harmonic). */
+    params[DRUM_PARAM_CHAR] = 0.0f;
+    params[DRUM_PARAM_HARM] = 0.35f;
+    memset(voice_state, 0, sizeof(voice_state));
+    engine_drums2.init(voice_state, 44100.0f, 0x1234u);
+    engine_drums2.note_on(voice_state, NULL, params, 36, 0.9f, 0);
+    asm_init_out(out_l, ASM_TEST_FRAMES, 1);
+    engine_drums2.prepare(voice_state, ASM_TEST_FRAMES, params);
+    t0 = asm_dwt_read();
+    engine_drums2.render_block(voice_state, out_l, ASM_TEST_FRAMES, params);
+    t1 = asm_dwt_read();
+    emit("drm_kick_harm2x", out_l, NULL, ASM_TEST_FRAMES, asm_elapsed(t0, t1));
+
+    /* Case 3: Single-oscillator body loop (harm2x=0, body2_on=0). */
+    memset(voice_state, 0, sizeof(voice_state));
+    engine_drums2.init(voice_state, 44100.0f, 0x1234u);
+    engine_drums2.note_on(voice_state, NULL, params, 36, 0.9f, 0);
+    ((drums2_voice_t *)voice_state)->harm2x = 0;
+    asm_init_out(out_l, ASM_TEST_FRAMES, 1);
+    engine_drums2.prepare(voice_state, ASM_TEST_FRAMES, params);
+    t0 = asm_dwt_read();
+    engine_drums2.render_block(voice_state, out_l, ASM_TEST_FRAMES, params);
+    t1 = asm_dwt_read();
+    emit("drm_kick_single", out_l, NULL, ASM_TEST_FRAMES, asm_elapsed(t0, t1));
 }
 
 #endif

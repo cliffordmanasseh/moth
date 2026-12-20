@@ -34,6 +34,7 @@ int main(void)
 {
     printf("ASM_TEST_START\n");
     asm_run_sample_cases(emit_host);
+    asm_run_drums2_cases(emit_host);
     asm_run_delay_cases(emit_host);
     asm_run_perf_cases(emit_perf_host);
     printf("ASM_TEST_DONE\n");

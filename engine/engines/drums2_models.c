@@ -61,7 +61,7 @@ const drum_param_desc_t drum_params[DRUM_PARAM_COUNT] = {
     { DRUM_PARAM_ACCENT,     "accent",     "ACCNT", "Accent",       0.0f,  1.0f,   0.01f,  0.40f,  DRUM_FMT_PCT },
     { DRUM_PARAM_HUMAN,      "human",      "HUMAN", "Humanize",     0.0f,  1.0f,   0.01f,  0.18f,  DRUM_FMT_PCT },
     { DRUM_PARAM_DRIFT,      "drift",      "DRIFT", "Tone Drift",   0.0f,  1.0f,   0.01f,  0.15f,  DRUM_FMT_PCT },
-    { DRUM_PARAM_GRIT,       "grit",       "GRIT",  "Grit / Crush", 0.0f,  1.0f,   0.01f,  0.10f,  DRUM_FMT_PCT },
+    { DRUM_PARAM_GRIT,       "grit",       "GRIT",  "Grit / Crush", 0.0f,  1.0f,   0.01f,  0.0f,   DRUM_FMT_PCT },
     { DRUM_PARAM_RAND,       "rand",       "RAND",  "Randomizer",   0.0f,  100.0f, 1.0f,   0.0f,   DRUM_FMT_SEED }
 };
 

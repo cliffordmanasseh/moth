@@ -729,8 +729,8 @@ static void voice_set_pitch(engine_t *e, engine_voice_t *v, int note,
  * engine already accepts at note-on; the engine only re-derives its
  * frequency, so envelopes and phases are untouched.
  *
- * A glide_ms ramp divides the cents distance into blocks at 44.1 kHz:
- *     blocks = max(1, sample_rate * glide_ms / (1000 * 32))
+ * A glide_ms ramp divides the cents distance into engine blocks:
+ *     blocks = max(1, sample_rate * glide_ms / (1000 * ENGINE_BLOCK_FRAMES))
  * and the ramp lands exactly on the target on the last block. */
 /* Once per voice per block, so it lives out of line in the high SRAM window
  * (the low .ramfunc window is full) rather than being inlined into
@@ -802,6 +802,20 @@ int engine_voice_alive(const engine_t *e, uint32_t handle)
     return voice_lookup((engine_t *)e, handle) != NULL;
 }
 
+static uint16_t voice_glide_blocks(float sample_rate, uint16_t glide_ms)
+{
+    uint32_t sr = (uint32_t)(sample_rate + 0.5f);
+    /* Dividing by ENGINE_BLOCK_FRAMES (32 or 64) first reduces the 64-bit
+     * product to a power-of-two shift and keeps the /1000 division 32-bit,
+     * avoiding __aeabi_uldivmod on Cortex-M4 while staying exact. */
+    uint32_t blocks = (uint32_t)(((uint64_t)sr * (uint64_t)glide_ms) /
+                                 (uint64_t)ENGINE_BLOCK_FRAMES) / 1000u;
+
+    if (blocks < 1u) blocks = 1u;
+    if (blocks > 0xFFFFu) blocks = 0xFFFFu;
+    return (uint16_t)blocks;
+}
+
 int engine_voice_retarget(engine_t *e, uint32_t handle, int note,
                           int16_t cents, uint16_t glide_ms)
 {
@@ -825,14 +839,10 @@ int engine_voice_retarget(engine_t *e, uint32_t handle, int note,
         return 0;
     }
     {
-        uint32_t sr = (uint32_t)(e->sample_rate + 0.5f);
-        uint32_t blocks = (uint32_t)(((uint64_t)sr * (uint64_t)glide_ms) /
-                                     (1000u * 32u));
+        uint16_t blocks = voice_glide_blocks(e->sample_rate, glide_ms);
 
-        if (blocks < 1u) blocks = 1u;
-        if (blocks > 0x7FFFu) blocks = 0x7FFFu;
         v->cents_cur = start;
-        v->cents_blocks = (uint16_t)blocks;
+        v->cents_blocks = blocks;
         v->cents_step = ((float)cents - start) / (float)blocks;
         voice_set_pitch(e, v, note, start);
     }
@@ -845,17 +855,14 @@ int engine_voice_glide_from(engine_t *e, uint32_t handle,
 {
     engine_voice_t *v = voice_lookup(e, handle);
     float old_pitch, start;
-    uint32_t sr, blocks;
+    uint16_t blocks;
 
     if (!v || v->pending || glide_ms == 0u) return -1;
     old_pitch = (float)from_note * 100.0f + (float)from_cents;
     start = old_pitch - (float)v->note * 100.0f;
-    sr = (uint32_t)(e->sample_rate + 0.5f);
-    blocks = (uint32_t)(((uint64_t)sr * (uint64_t)glide_ms) / (1000u * 32u));
-    if (blocks < 1u) blocks = 1u;
-    if (blocks > 0x7FFFu) blocks = 0x7FFFu;
+    blocks = voice_glide_blocks(e->sample_rate, glide_ms);
     v->cents_cur = start;
-    v->cents_blocks = (uint16_t)blocks;
+    v->cents_blocks = blocks;
     v->cents_step = ((float)v->cents - start) / (float)blocks;
     voice_set_pitch(e, v, (int)v->note, start);
     return 0;
