@@ -454,9 +454,13 @@ int ui_step_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
     if (gen_board_active(tr)) return gen_board_knob_map(tr, out);
     for (int i = 0; i < 15; i++) slot_clear(&out[i]);
     for (int p = 0; p < STEP_PARAM_COUNT; p++) {
-        int value = step_lane_value(tr, 0, 0, p);
+        int mixed = 0;
+        int value = step_lane_sel_value(tr, p, &mixed);
 
-        step_lane_format(vbuf, sizeof vbuf, p, value, is_sample);
+        if (mixed)
+            ui_snprintf(vbuf, sizeof vbuf, "MIXED");
+        else
+            step_lane_format(vbuf, sizeof vbuf, p, value, is_sample);
         slot_set_field(&out[p], step_param_label(p, is_sample), vbuf,
                        step_lane_norm(p, value, is_sample), p);
     }
@@ -483,8 +487,9 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
     composer_ui_state_t *st = s_env ? s_env->st : NULL;
     int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
     int is_sample = step_track_is_sample(c, tr);
+    int fine = c ? (c->fine != 0) : 0;
     proj_pattern_t *pat = active_pat_of(c);
-    int value, next, lane = -1, step = -1;
+    int sel_cnt;
 
     if (knob < 0 || knob >= STEP_PARAM_COUNT || delta_steps == 0) return 0;
     if (gen_board_active(tr)) {
@@ -499,15 +504,16 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
         if (st) step_lane_publish(st, tr, -1);
         return 1;
     }
-    value = step_lane_value(tr, 0, 0, knob);
-    next = step_lane_step_value(knob, value, delta_steps, shift, is_sample);
-    if (next == value) return 0;
     if (knob == STEP_PARAM_ZOOM) {
         /* ZOOM is a view; only a refine (zooming finer than the pattern's
          * step rate) or an empty pattern's new rate rewrites the pattern,
          * and only that is an undo step. */
+        int value = step_lane_value(tr, 0, 0, knob);
+        int next = step_lane_step_value_ex(knob, value, delta_steps, shift,
+                                           fine, is_sample);
         int rewrites = 0;
 
+        if (next == value) return 0;
         if (step_lane_zoom_target(tr, next, &rewrites) < 0) return 0;
         if (!rewrites) {
             /* A view change: nothing to sync, save or undo. */
@@ -517,14 +523,29 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
         }
         if (s_env && s_env->push_undo_track)
             s_env->push_undo_track(tr, 0u, "ZOOM");
+        if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
+        if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
+        if (s_env && s_env->live_shape) s_env->live_shape(tr);
+        if (st) step_lane_publish(st, tr, -1);
+        return 1;
     }
-    if (step_lane_selected(tr, &lane, &step) && s_env &&
-        s_env->push_undo_track) {
-        s_env->push_undo_track(tr, 0u, "STEP LOCK");
+    sel_cnt = step_lane_sel_count(tr);
+    if (sel_cnt <= 1) {
+        int value = step_lane_sel_value(tr, knob, NULL);
+        int next = step_lane_step_value_ex(knob, value, delta_steps, shift,
+                                           fine, is_sample);
+        if (next == value) return 0;
+        if (sel_cnt == 1 && !step_param_info(knob)->global &&
+            s_env && s_env->push_undo_track)
+            s_env->push_undo_track(tr, 0u, "STEP LOCK");
+        if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
+    } else {
+        if (!step_param_info(knob)->global && s_env && s_env->push_undo_track)
+            s_env->push_undo_track(tr, 0u, "STEP MULTI");
+        if (!step_lane_apply_delta(tr, pat, knob, delta_steps, shift, fine,
+                                   is_sample))
+            return 0;
     }
-    (void)lane;
-    (void)step;
-    if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
     if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
     if (s_env && s_env->live_shape) s_env->live_shape(tr);
     if (st) step_lane_publish(st, tr, -1);

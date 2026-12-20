@@ -192,7 +192,11 @@ void u1_commit_staged_mutes(void) {}
 void u1_release_all_held_pads(void) {}
 void u1_sync_project_state(void) {}
 void u1_refresh_knob_catch(void) {}
-void u1_encoder_takeover(int cell) { (void)cell; }
+static int s_turn_n, s_turn_knob, s_turn_delta, s_turn_shift, s_turn_fine;
+void u1_encoder_takeover(int cell)
+{
+    if (g_u1.mode == UI_MODE_STEP) g_u1_hl_knob = (int8_t)cell;
+}
 void u1_apply_knob_turn(int knob, int shift, int delta, int fire, int ghost,
                         float g)
 {
@@ -220,7 +224,12 @@ int ui_sound_first_cell(const ui_ctx_t *c, int bank)
 }
 int u1_knob_mode_turn(int knob, int delta, int shift)
 {
-    (void)knob; (void)delta; (void)shift; return 0;
+    s_turn_n++;
+    s_turn_knob = knob;
+    s_turn_delta = delta;
+    s_turn_shift = shift;
+    s_turn_fine = g_ui_ctx.fine;
+    return 1;
 }
 void u1_knob_mode_slots(int shift, ui_knob_slot_t out[15])
 {
@@ -1092,9 +1101,103 @@ static void test_filter_keyboard(void)
           led[7][15] == 0x11, "FILTER lights the keyboard rows only");
 }
 
+/* Issue #1 + #6: Push-Hold Encoder + Twist (±1/32 ST), Shift+Push-Hold Encoder
+ * + Twist (±1 ST), Shift+Pad multi-select blocking Shift map, PREV/NEXT keeping
+ * multi-select, and VIEW CLEAR still clearing the whole pattern. */
+static void test_step_enc_fine_and_multi_select(void)
+{
+    proj_pattern_t *p;
+    hal_event ev;
+
+    reset();
+    p = pat();
+    proj_pattern_set_length(p, 32u * PROJ_STEP_TICKS);
+    g_u1.mode = UI_MODE_STEP;
+    step_lane_enter(0, p);
+    /* Place 3 notes at (0,0), (0,2), (1,4). */
+    pad(0, 0);
+    pad(0, 2);
+    pad(1, 4);
+    CHECK(step_lane_on(0, 0, 0) && step_lane_on(0, 0, 2) &&
+          step_lane_on(0, 1, 4), "3 notes placed on STEP grid");
+
+    /* Shift+Tap (0,0) and (0,2): multi-select without Shift map popup. */
+    press(BTN_SHIFT, 1);
+    pad(0, 0);
+    CHECK(g_shift_used == 1 && g_u1_shift_map_block == 1,
+          "Shift+pad marks shift used and blocks Shift map");
+    pad(0, 2);
+    press(BTN_SHIFT, 0);
+    CHECK(step_lane_sel_count(0) == 2 &&
+          step_lane_is_selected(0, 0, 0) &&
+          step_lane_is_selected(0, 0, 2),
+          "Shift+Tap selected 2 notes");
+
+    /* Hold-Encoder + Twist (2 detents) on LENGTH: fine=1, shift=0, release keeps selection! */
+    g_u1.hl_index = STEP_PARAM_LEN;
+    g_u1_hl_knob = -1;
+    s_turn_n = 0;
+    press(BTN_ENC, 1);
+    u1_nav_adjust(1, 0, 0);
+    CHECK(s_turn_n == 1 && s_turn_knob == STEP_PARAM_LEN &&
+          s_turn_delta == 1 && s_turn_shift == 0 && s_turn_fine == 1,
+          "Hold-Enc detent #1 passes fine=1, shift=0");
+    /* Detent #2 has g_u1_hl_knob == STEP_PARAM_LEN from takeover: must still pass fine=1! */
+    u1_nav_adjust(1, 0, 0);
+    CHECK(s_turn_n == 2 && s_turn_knob == STEP_PARAM_LEN &&
+          s_turn_delta == 1 && s_turn_shift == 0 && s_turn_fine == 1,
+          "Hold-Enc detent #2 still passes fine=1, shift=0");
+    press(BTN_ENC, 0);
+    CHECK(step_lane_sel_count(0) == 2,
+          "releasing encoder after Hold+Twist does NOT clear selection");
+
+    /* Shift + Hold-Encoder + Twist (2 detents) on LENGTH: fine=1, shift=1, blocks Shift map. */
+    s_turn_n = 0;
+    press(BTN_SHIFT, 1);
+    press(BTN_ENC, 1);
+    CHECK(g_shift_used == 1 && g_u1_shift_map_block == 1,
+          "Shift+Hold-Enc blocks Shift map");
+    u1_nav_adjust(1, 0, 0);
+    CHECK(s_turn_n == 1 && s_turn_knob == STEP_PARAM_LEN &&
+          s_turn_delta == 1 && s_turn_shift == 1 && s_turn_fine == 1,
+          "Shift+Hold-Enc detent #1 passes shift=1, fine=1");
+    u1_nav_adjust(-1, 0, 0);
+    CHECK(s_turn_n == 2 && s_turn_knob == STEP_PARAM_LEN &&
+          s_turn_delta == -1 && s_turn_shift == 1 && s_turn_fine == 1,
+          "Shift+Hold-Enc detent #2 still passes shift=1, fine=1");
+    press(BTN_ENC, 0);
+    press(BTN_SHIFT, 0);
+    CHECK(step_lane_sel_count(0) == 2,
+          "releasing encoder after Shift+Hold+Twist keeps selection");
+
+    /* NEXT/PREV page move preserves multi-note selection (> 1). */
+    (void)ev;
+    tap(17); /* NEXT */
+    CHECK(g_u1.step_first == 1 && step_lane_sel_count(0) == 2,
+          "NEXT preserves multi-select across scroll");
+
+    /* VIEW (CLEAR) still clears the ENTIRE pattern (all 3 notes), never delete-selected! */
+    tap(BTN_MASTER_FX);
+    CHECK(!step_lane_on(0, 0, 0) && !step_lane_on(0, 0, 2) &&
+          !step_lane_on(0, 1, 4),
+          "VIEW CLEAR still clears entire pattern even with multi-select active");
+
+    /* Quick encoder click on LENGTH without twisting clears selection. */
+    pad(0, 0);
+    press(BTN_SHIFT, 1);
+    pad(0, 0);
+    press(BTN_SHIFT, 0);
+    CHECK(step_lane_sel_count(0) == 1, "note selected");
+    g_u1.hl_index = STEP_PARAM_LEN;
+    tap(BTN_ENC);
+    CHECK(step_lane_sel_count(0) == 0,
+          "quick encoder click on LENGTH without twist still clears selection");
+}
+
 int main(void)
 {
     test_shift_view_never_clears();
+    test_step_enc_fine_and_multi_select();
     test_filter_keyboard();
     test_undo_redo_order();
     test_clear_step_and_undo();

@@ -1098,9 +1098,178 @@ static void test_stolen_bend(void)
     CHECK(found, "the stolen note started after the fade");
 }
 
+/* Issue #1: 13-bit EXTLEN arbitrary note length (1/32 ST .. 16 BARS) and
+ * v0.5.5 legacy backward-compatible length decoding + action preservation. */
+static void test_extlen_and_compat(void)
+{
+    static seq_lane_pattern_t pat;
+    static seq_stepseq_t ss;
+    static cap_t rec;
+    seq_stepseq_cfg_t cfg;
+    seq_lane_step_t s;
+    const uint32_t step16 = 24u; /* 1/16 step at 96 PPQN */
+
+    /* Legacy v0.5.5 cell (EXTLEN = 0): length=75 -> 18 ticks, length=255 -> TIE. */
+    memset(&s, 0, sizeof s);
+    s.flags = SEQ_LANE_FLAG_ON;
+    s.length = 75u;
+    s.action = SEQ_LANE_ACT_OCT_UP;
+    CHECK(seq_lane_length_32(&s) == 24, "legacy length 75 decodes to 24/32 ST");
+    CHECK(seq_lane_length_ticks(&s, step16) == 18u, "legacy length 75 -> 18 ticks");
+    CHECK(seq_lane_action(&s) == SEQ_LANE_ACT_OCT_UP, "legacy action intact");
+    CHECK(!seq_lane_is_tie(&s), "length 75 is not tie");
+    s.length = 255u;
+    CHECK(seq_lane_is_tie(&s), "legacy length 255 is tie");
+
+    /* Default 24/32 ST keeps legacy encoding (EXTLEN=0, length=75). */
+    seq_lane_set_length_32(&s, SEQ_LANE_LEN32_DEF);
+    CHECK((s.flags & SEQ_LANE_FLAG_EXTLEN) == 0u && s.length == 75u,
+          "default len32=24 writes legacy length=75");
+    CHECK(seq_lane_action(&s) == SEQ_LANE_ACT_OCT_UP,
+          "default len32 write preserves action");
+
+    /* Arbitrary 13-bit len32 values with every action 0..7. */
+    {
+        static const int cases[][2] = {
+            { 1, 1 },         /* 1/32 ST -> 1 tick (clamped >= 1) */
+            { 4, 3 },         /* 1/8 ST -> 3 ticks */
+            { 416, 312 },     /* 13 ST -> 312 ticks */
+            { 432, 324 },     /* 13.5 ST -> 324 ticks */
+            { 576, 432 },     /* 1 BAR + 2 ST (18 ST) -> 432 ticks */
+            { 548, 411 },     /* 1 BAR + 1.125 ST (17.125 ST) -> 411 ticks */
+            { 8192, 6144 }    /* 16 BARS (256 ST) -> 6144 ticks */
+        };
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            int act = (int)(i % SEQ_LANE_ACT_COUNT);
+
+            memset(&s, 0, sizeof s);
+            s.flags = SEQ_LANE_FLAG_ON;
+            seq_lane_set_action(&s, act);
+            seq_lane_set_length_32(&s, cases[i][0]);
+            CHECK((s.flags & SEQ_LANE_FLAG_EXTLEN) != 0u, "EXTLEN bit set");
+            CHECK(seq_lane_length_32(&s) == cases[i][0],
+                  "len32 round-trips exactly");
+            CHECK(seq_lane_length_ticks(&s, step16) == (uint32_t)cases[i][1],
+                  "len32 produces exact ticks at 1/16");
+            CHECK(seq_lane_action(&s) == act,
+                  "set_length_32 preserves action bits");
+            seq_lane_set_action(&s, (act + 3) % SEQ_LANE_ACT_COUNT);
+            CHECK(seq_lane_length_32(&s) == cases[i][0],
+                  "set_action preserves upper 5 len32 bits");
+        }
+    }
+
+    /* Playback emits note-off at exact tick 411 for 1 BAR + 1.125 ST (len32=548). */
+    seq_lane_pattern_defaults(&pat);
+    (void)seq_lane_pattern_resize(&pat, 32);
+    pat.zoom = SEQ_LANE_ZOOM_16;
+    pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][0].note = 60;
+    pat.step[0][0].velocity = 100;
+    seq_lane_set_action(&pat.step[0][0], SEQ_LANE_ACT_OCT_UP);
+    seq_lane_set_length_32(&pat.step[0][0], 548);
+    seq_lane_pattern_sanitise(&pat);
+    CHECK(seq_lane_length_32(&pat.step[0][0]) == 548 &&
+          seq_lane_action(&pat.step[0][0]) == SEQ_LANE_ACT_OCT_UP,
+          "sanitise preserves EXTLEN len32 and action");
+
+    memset(&rec, 0, sizeof rec);
+    seq_stepseq_cfg_defaults(&cfg);
+    seq_stepseq_bind(&ss, &pat, &cfg);
+    seq_stepseq_start(&ss, 0, cap_emit, &rec);
+    for (int t = 0; t <= 420; t++) {
+        rec.tick = (uint32_t)t;
+        seq_stepseq_advance(&ss, 1, cap_emit, &rec);
+    }
+    CHECK(rec.n >= 2 && (rec.ev[0].flags & SEQ_EVF_ON) &&
+          rec.ev[0].note == 72 && rec.ev[0].tick == 0u,
+          "EXTLEN step fires with OCT+1 action");
+    {
+        int found_off_411 = 0;
+        for (int i = 0; i < rec.n; i++)
+            if (!(rec.ev[i].flags & SEQ_EVF_ON) && rec.ev[i].tick == 411u)
+                found_off_411 = 1;
+        CHECK(found_off_411,
+              "1 BAR + 1.125 ST note-off fires at exact tick 411");
+    }
+}
+
+/* Issue #2: Beat-synced glide BPM tracking, ms math, and event emission. */
+static void test_synced_glide_bpm(void)
+{
+    static seq_lane_pattern_t pat;
+    static seq_stepseq_t ss;
+    static cap_t rec;
+    seq_stepseq_cfg_t cfg;
+
+    /* Unit math: 2 ST (105) at 1/16 (24 ticks): 48 ticks = 250ms @ 120 BPM,
+     * 500ms @ 60 BPM, 167ms @ 180 BPM. */
+    CHECK(seq_lane_glide_ms(0, 24u, 120000u) == 0u, "glide OFF = 0 ms");
+    CHECK(seq_lane_glide_ms(25, 24u, 120000u) == 250u, "glide 25 = 250 ms");
+    CHECK(seq_lane_glide_ms(100, 24u, 120000u) == 1000u, "glide 100 = 1000 ms");
+    CHECK(seq_lane_glide_is_sync(100) == 0 && seq_lane_glide_is_sync(101) == 1,
+          "sync boundary at 101");
+    CHECK(seq_lane_glide_ms(SEQ_GLIDE_SYNC_BASE + 4, 24u, 120000u) == 250u,
+          "2 ST @ 120 BPM = 250 ms");
+    CHECK(seq_lane_glide_ms(SEQ_GLIDE_SYNC_BASE + 4, 24u, 60000u) == 500u,
+          "2 ST @ 60 BPM = 500 ms");
+    CHECK(seq_lane_glide_ms(SEQ_GLIDE_SYNC_BASE + 4, 24u, 180000u) == 167u,
+          "2 ST @ 180 BPM = 167 ms");
+    /* 1 BAR (111) is fixed 384 ticks regardless of ZOOM (1/16 vs 1/8). */
+    CHECK(seq_lane_glide_ms(SEQ_GLIDE_SYNC_BASE + 10, 24u, 120000u) == 2000u &&
+          seq_lane_glide_ms(SEQ_GLIDE_SYNC_BASE + 10, 48u, 120000u) == 2000u,
+          "1 BAR glide is 2000 ms independent of ZOOM");
+    /* 4 BARS (113) @ 20 BPM = 48000 ms (fits in uint16_t without overflow). */
+    CHECK(seq_lane_glide_ms(SEQ_GLIDE_SYNC_BASE + 12, 24u, 20000u) == 48000u,
+          "4 BARS @ 20 BPM = 48000 ms without 32-bit overflow");
+    /* ZOOM refine scaling: 2 ST (105) * 2 -> 4 ST (107); 1 BAR (111) unchanged. */
+    CHECK(seq_lane_glide_scale(SEQ_GLIDE_SYNC_BASE + 4, 2) ==
+          SEQ_GLIDE_SYNC_BASE + 6, "refine 2x scales 2 ST -> 4 ST");
+    CHECK(seq_lane_glide_scale(SEQ_GLIDE_SYNC_BASE + 10, 2) ==
+          SEQ_GLIDE_SYNC_BASE + 10, "refine 2x keeps 1 BAR fixed");
+
+    /* Live emission through seq_stepseq tracks bpm_milli. */
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 4;
+    pat.zoom = SEQ_LANE_ZOOM_16;
+    pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][0].note = 60;
+    pat.step[0][0].velocity = 100;
+    pat.step[0][0].glide = (uint8_t)(SEQ_GLIDE_SYNC_BASE + 4); /* 2 ST */
+    seq_lane_pattern_sanitise(&pat);
+    CHECK(pat.step[0][0].glide == SEQ_GLIDE_SYNC_BASE + 4,
+          "sanitise preserves synced glide 101..113");
+
+    memset(&rec, 0, sizeof rec);
+    seq_stepseq_cfg_defaults(&cfg);
+    seq_stepseq_bind(&ss, &pat, &cfg);
+    seq_stepseq_set_bpm_milli(&ss, 60000u);
+    seq_stepseq_start(&ss, 0, cap_emit, &rec);
+    rec.tick = 0u;
+    seq_stepseq_advance(&ss, 1, cap_emit, &rec);
+    CHECK(rec.n >= 1 && (rec.ev[0].flags & SEQ_EVF_ON) &&
+          rec.ev[0].glide_ms == 500,
+          "stepseq emits 2 ST synced glide as 500 ms at 60 BPM");
+    seq_stepseq_set_bpm_milli(&ss, 120000u);
+    memset(&rec, 0, sizeof rec);
+    for (int t = 1; t <= 96; t++) {
+        rec.tick = (uint32_t)t;
+        seq_stepseq_advance(&ss, 1, cap_emit, &rec);
+    }
+    {
+        int saw_250 = 0;
+        for (int i = 0; i < rec.n; i++)
+            if ((rec.ev[i].flags & SEQ_EVF_ON) && rec.ev[i].glide_ms == 250)
+                saw_250 = 1;
+        CHECK(saw_250, "live BPM change updates synced glide to 250 ms at 120 BPM");
+    }
+}
+
 int main(void)
 {
     test_length_survives_sanitise();
+    test_extlen_and_compat();
+    test_synced_glide_bpm();
     test_orders();
     test_order_literals();
     test_drunk();

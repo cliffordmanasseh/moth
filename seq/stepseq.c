@@ -133,7 +133,7 @@ static uint8_t jump_target(const seq_stepseq_t *ss, int step)
 
         if (!c) continue;
         if (!(c->flags & SEQ_LANE_FLAG_ON)) continue;
-        if (c->action != SEQ_LANE_ACT_JUMP) continue;
+        if (seq_lane_action(c) != SEQ_LANE_ACT_JUMP) continue;
         return (uint8_t)clamp_i(c->jump, 0, ss->n - 1);
     }
     return 0xFF;
@@ -274,7 +274,9 @@ static void emit_event(seq_stepseq_t *ss, seq_emit_fn emit, void *user,
     out.flags = on ? (uint8_t)(SEQ_EVF_ON | e->flags)
                    : (uint8_t)SEQ_EVF_OFF;
     if (on) {
-        out.lane_glide_ms = (uint16_t)((uint32_t)e->glide * 10u);
+        out.lane_glide_ms = seq_lane_glide_ms(
+            e->glide, ss->step_ticks ? ss->step_ticks : 24u,
+            ss->bpm_milli ? ss->bpm_milli : 120000u);
         out.lane_sample = e->sample;
         out.lane_glide_from = e->glide_from;
     }
@@ -308,7 +310,7 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
                     step_due = 1;
             if (step_due || !src || !(src->flags & SEQ_LANE_FLAG_ON) ||
                 (seq_lane_ratchet_count(src) <= 1 &&
-                 src->action != SEQ_LANE_ACT_RATCH))
+                 seq_lane_action(src) != SEQ_LANE_ACT_RATCH))
                 continue;
         }
         if (e.kind == SEQ_LANE_EV_OFF) {
@@ -423,45 +425,43 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
 
         if (!c) continue;
         if (!(c->flags & SEQ_LANE_FLAG_ON)) continue;
-        if (c->action == SEQ_LANE_ACT_SKIP) continue;
-        /* CHANCE: 100 % always fires; a roll on 0..99 is compared. */
-        if (c->chance < 100u &&
-            (int)(nd(ss, SEQ_R_LANE_CHANCE) % 100u) >= (int)c->chance)
-            continue;
+        {
+            int act = seq_lane_action(c);
 
-        note = c->note;
-        vel = c->velocity;
-        switch (c->action) {
-        case SEQ_LANE_ACT_OCT_UP:
-            note = clamp_i(note + 12, SEQ_LANE_NOTE_MIN, SEQ_LANE_NOTE_MAX);
-            break;
-        case SEQ_LANE_ACT_OCT_DOWN:
-            note = clamp_i(note - 12, SEQ_LANE_NOTE_MIN, SEQ_LANE_NOTE_MAX);
-            break;
-        case SEQ_LANE_ACT_R_NOTE:
-            note = scale_pick(ss, note, nd(ss, SEQ_R_LANE_NOTE));
-            break;
-        case SEQ_LANE_ACT_R_VEL:
-            /* +-20 % of the stored velocity, uniform, one draw. */
-            vel += ((int)(nd(ss, SEQ_R_LANE_VEL) % 41u) - 20) * vel / 100;
-            vel = clamp_i(vel, 1, 127);
-            break;
-        default:
-            break;
+            if (act == SEQ_LANE_ACT_SKIP) continue;
+            /* CHANCE: 100 % always fires; a roll on 0..99 is compared. */
+            if (c->chance < 100u &&
+                (int)(nd(ss, SEQ_R_LANE_CHANCE) % 100u) >= (int)c->chance)
+                continue;
+
+            note = c->note;
+            vel = c->velocity;
+            switch (act) {
+            case SEQ_LANE_ACT_OCT_UP:
+                note = clamp_i(note + 12, SEQ_LANE_NOTE_MIN, SEQ_LANE_NOTE_MAX);
+                break;
+            case SEQ_LANE_ACT_OCT_DOWN:
+                note = clamp_i(note - 12, SEQ_LANE_NOTE_MIN, SEQ_LANE_NOTE_MAX);
+                break;
+            case SEQ_LANE_ACT_R_NOTE:
+                note = scale_pick(ss, note, nd(ss, SEQ_R_LANE_NOTE));
+                break;
+            case SEQ_LANE_ACT_R_VEL:
+                /* +-20 % of the stored velocity, uniform, one draw. */
+                vel += ((int)(nd(ss, SEQ_R_LANE_VEL) % 41u) - 20) * vel / 100;
+                vel = clamp_i(vel, 1, 127);
+                break;
+            default:
+                break;
+            }
+
+            /* RATCHET: the field always sets the repeat count; the RATCH action
+             * forces a burst even when the field is 1 (4 repeats). */
+            repeats = seq_lane_ratchet_count(c);
+            if (act == SEQ_LANE_ACT_RATCH && repeats < 4) repeats = 4;
         }
 
-        /* RATCHET: the field always sets the repeat count; the RATCH action
-         * forces a burst even when the field is 1 (4 repeats). */
-        repeats = seq_lane_ratchet_count(c);
-        if (c->action == SEQ_LANE_ACT_RATCH && repeats < 4) repeats = 4;
-
-        if (c->length <= 200u) {
-            total = (int32_t)((d * (uint32_t)c->length) / 100u);
-        } else {
-            uint32_t mult = (c->length == 255u)
-                ? 64u : (uint32_t)(c->length - 198u);
-            total = (int32_t)(d * mult);
-        }
+        total = (int32_t)seq_lane_length_ticks(c, d);
         if (total < 1) total = 1;
         if (repeats > 1 && seq_lane_ratch_rate_ticks(seq_lane_ratchet_rate(c))) {
             /* RATCH RATE: the repeats sit on the beat, `rate` apart; each
@@ -487,7 +487,7 @@ static void schedule_step(seq_stepseq_t *ss, int step, uint32_t start,
 
             flags = 0;
             if (!is_sample && c->glide > 0u) flags |= SEQ_EVF_SLIDE;
-            if (c->length > 100u) flags |= SEQ_EVF_TIE;
+            if (seq_lane_is_tie(c)) flags |= SEQ_EVF_TIE;
             if (repeats > 1) flags |= SEQ_EVF_RATCHET;
 
             if (!e) continue;
@@ -716,7 +716,15 @@ void seq_stepseq_bind(seq_stepseq_t *ss, const seq_lane_pattern_t *pat,
     ss->seed = seed;
     ss->rng_key = seq_rng_key(seed, ss->track, 0, 0);
     ss->step_ticks = step_ticks(ss);
+    ss->bpm_milli = 120000u;
     ph_reset(ss);
+}
+
+void seq_stepseq_set_bpm_milli(seq_stepseq_t *ss, uint32_t bpm_milli)
+{
+    if (!ss) return;
+    if (bpm_milli >= 20000u && bpm_milli <= 300000u)
+        ss->bpm_milli = bpm_milli;
 }
 
 void seq_stepseq_start(seq_stepseq_t *ss, uint32_t tick, seq_emit_fn emit,

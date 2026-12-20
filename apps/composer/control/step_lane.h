@@ -102,12 +102,14 @@ typedef struct {
 typedef struct {
     step_lane_cell_t cell[STEP_LANES][STEP_MAX_STEPS];
     step_lane_cell_t brush;
+    uint32_t sel_mask[STEP_LANES][STEP_MAX_STEPS / 32];
+    uint16_t sel_count;            /* 0 = Brush, 1 = Lock, >1 = Multi-Select */
     uint16_t steps;                /* stored steps, at `rate`             */
     uint8_t zoom;                  /* view: page zoom index (4BAR..1/128) */
     uint8_t rate;                  /* storage: seq_lane_zoom_t            */
     uint8_t playhead;
-    int8_t sel_lane;               /* -1 = Brush                          */
-    int16_t sel_step;              /* 0..STEP_MAX_STEPS-1 (256 > int8)    */
+    int8_t sel_lane;               /* anchor lane (-1 = Brush)            */
+    int16_t sel_step;              /* anchor step 0..STEP_MAX_STEPS-1     */
 } step_lane_track_t;
 
 void step_lane_init(void);
@@ -125,11 +127,30 @@ void step_lane_commit_cell(int track, proj_pattern_t *pat, int lane, int step,
 float step_lane_norm(int param, int value, int is_sample);
 void step_lane_format(char *out, size_t cap, int param, int value,
                       int is_sample);
-/* Clamp + step a value by `detents` through the real dial path. */
+/* Wide popup formatter: shows live ms alongside beat-synced glide ("2 ST · 250MS"),
+ * falls back to step_lane_format() for all other parameters. */
+void step_lane_format_popup(char *out, size_t cap, int track, int param,
+                            int value, int is_sample, uint32_t bpm_milli);
+/* Clamp + step a value by `detents` through the real dial path.
+ * `fine` enables 1/32-step precision on LENGTH (Hold Encoder + Twist);
+ * `shift` + `fine` (or `shift` on K3) steps ±1 whole step on LENGTH. */
+int step_lane_step_value_ex(int param, int value, int detents, int shift,
+                            int fine, int is_sample);
 int step_lane_step_value(int param, int value, int detents, int shift,
                          int is_sample);
 
 int step_lane_value(int track, int lane, int step, int param);
+/* Selection-aware value query: sets *mixed = 1 when sel_count > 1 and
+ * selected ON notes disagree on `param` (returning the anchor cell's value). */
+int step_lane_sel_value(int track, int param, int *mixed);
+/* Apply a knob/encoder turn across BRUSH, single Step Lock, or Multi-Select
+ * (relative for NOTE/VEL/LEN/NUDGE/RSLOPE/RPITCH, absolute for GLIDE/SAMPLE/
+ * RATCH/RRATE/CHANCE/ACTION).  Returns 1 if anything changed. */
+int step_lane_apply_delta(int track, proj_pattern_t *pat, int param,
+                          int detents, int shift, int fine, int is_sample);
+int step_lane_sel_count(int track);
+int step_lane_is_selected(int track, int lane, int step);
+int step_lane_rate_ticks(int track);
 /* The value of one specific cell (no brush/selection indirection). */
 int step_lane_at(int track, int lane, int step, int param);
 int step_lane_set(int track, proj_pattern_t *pat, int param, int value,
@@ -154,6 +175,9 @@ typedef struct {
     uint8_t pair;           /* a second note pad is held: link pending */
     int8_t lane2;
     int16_t col2;
+    uint8_t shift_sel;      /* pad pressed while Shift was held        */
+    uint8_t shift_was_sel;  /* first Shift pad was already selected    */
+    uint8_t shift_boxed;    /* second pad formed a Shift marquee box   */
     uint32_t ms;
     uint32_t ms2;
 } step_lane_gesture_t;
@@ -274,6 +298,10 @@ int step_lane_paste(int track, proj_pattern_t *pat, int first, int is_sample,
                     void (*undo)(void *user, const proj_pattern_t *pat),
                     void *user);
 
+/* Live sequencer step source (main installs step_play_track_step wrapper so
+ * the STEP playhead honors all 11 PLAYHEAD modes instead of linear tick math). */
+void step_lane_set_play_step_source(int (*fn)(int track));
+
 /* Playhead column for the frame being drawn: 1 on success. */
 int step_lane_play_pos(int track, uint32_t play_tick, int *page, int *col);
 /* The column under the playhead (0..cols-1), or -1. */
@@ -309,6 +337,8 @@ typedef struct {
     int8_t play_col;              /* -1 when stopped / not on this page   */
     int8_t sel_col;
     int8_t sel_lane;
+    uint16_t sel_count;           /* 0=BRUSH, 1=LOCK, >1=MULTI-SELECT     */
+    uint16_t sel_col_mask;        /* bit col: any note in col is selected */
     step_page_cell_t cell[15];
     int steps;
     const char *bot_l;            /* "BRUSH" or "LOCK V2 S07"            */

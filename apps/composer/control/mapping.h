@@ -31,9 +31,10 @@ typedef enum {
     UI_MODE_COUNT
 } ui_mode_t;
 
-#define STEP_PAD_LOCKED 0x10u
-#define STEP_ROW_ROOT   0x01u      /* the row holds the scale's root note */
-#define STEP_ROW_DEAD   0x02u      /* the row is outside C1..C6           */
+#define STEP_PAD_LOCKED   0x10u
+#define STEP_PAD_SELECTED 0x20u
+#define STEP_ROW_ROOT     0x01u      /* the row holds the scale's root note */
+#define STEP_ROW_DEAD     0x02u      /* the row is outside C1..C6           */
 
 typedef struct composer_ui_state_s {
     int mode;                       /* ui_mode_t 0..7 */
@@ -81,8 +82,10 @@ typedef struct composer_ui_state_s {
     uint16_t step_lock_mask[8];     /* row 0..7 locked/FX note column mask */
     uint8_t step_sample_slot[8][16]; /* 0 = track colour, 1..64 = sample slot+1 */
     /* Both STEP views: what each pad shows.  0 = no note, else the lane + 1
-     * in bits 0..3 (its colour), STEP_PAD_LOCKED for a locked step. */
+     * in bits 0..3 (its colour), STEP_PAD_LOCKED for a locked step,
+     * STEP_PAD_SELECTED for a single- or multi-selected pad. */
     uint8_t step_pad[8][16];
+    uint16_t step_sel_count;        /* 0=BRUSH, 1=LOCK, >1=MULTI-SELECT */
     uint8_t step_view;              /* STEP_VIEW_LANES / STEP_VIEW_PIANO */
     uint8_t step_row_flags[8];      /* PIANO: STEP_ROW_ROOT / STEP_ROW_DEAD */
     uint8_t step_vel_bars[16];      /* column velocities 0..127 for bars */

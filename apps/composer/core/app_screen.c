@@ -534,10 +534,15 @@ UI_SIZE static uint32_t bt_ui_sig(void)
     h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_drum_vel_lane);
     h = bt_sig_mix(h, (uint32_t)g_u1.step_drum_mute_mask);
     h = bt_sig_mix(h, (uint32_t)g_u1.step_mono_edit);
+    h = bt_sig_mix(h, (uint32_t)g_u1.step_sel_count);
     h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_playhead_col);
     for (i = 0; i < 8; i++) {
+        uint32_t sm = 0u;
+        for (int c = 0; c < 16; c++)
+            if (g_u1.step_pad[i][c] & STEP_PAD_SELECTED) sm |= 1u << c;
         h = bt_sig_mix(h, (uint32_t)g_u1.step_grid_mask[i]);
         h = bt_sig_mix(h, (uint32_t)g_u1.step_lock_mask[i]);
+        h = bt_sig_mix(h, sm);
     }
     h = bt_sig_mix(h, (uint32_t)g_u1.mix_mute_mask);
     h = bt_sig_mix(h, (uint32_t)g_u1.mix_solo_mask);
@@ -904,7 +909,10 @@ UI_SIZE static void u1_build_page(void)
 
             step_lane_page_view(&v, g_track, g_u1.step_first,
                                 (uint32_t)play_tick, playing, hl);
-            if (g_u1.step_held_row >= 0 && g_u1.step_held_col >= 0) {
+            if (v.sel_count > 1u) {
+                v.context = bt_str("T%02d  SEL %u", g_track + 1,
+                                   (unsigned)v.sel_count);
+            } else if (g_u1.step_held_row >= 0 && g_u1.step_held_col >= 0) {
                 v.context = bt_str("T%02d  V%d S%02d", g_track + 1,
                                    (int)g_u1.step_held_row + 1,
                                    v.first + (int)g_u1.step_held_col + 1);

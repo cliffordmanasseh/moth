@@ -417,7 +417,7 @@ static void sync_ui_from_lanes(int track, proj_pattern_t *pat, int is_sample)
                 c->lock |= STEP_LANE_USER_LOCK;
             c->v[STEP_PARAM_NOTE] = lc->note;
             c->v[STEP_PARAM_VEL] = lc->velocity ? lc->velocity : 100;
-            c->v[STEP_PARAM_LEN] = lc->length;
+            c->v[STEP_PARAM_LEN] = (int16_t)seq_lane_length_32(lc);
             c->v[STEP_PARAM_GLIDE] = (lc->flags & SEQ_LANE_FLAG_SAMPLE)
                 ? clamp_i((int)lc->glide + 1, 1, 64)
                 : lc->glide;
@@ -427,7 +427,7 @@ static void sync_ui_from_lanes(int track, proj_pattern_t *pat, int is_sample)
             c->v[STEP_PARAM_RRATE] = (int16_t)seq_lane_ratchet_rate(lc);
             c->v[STEP_PARAM_NUDGE] = lc->nudge;
             c->v[STEP_PARAM_CHANCE] = lc->chance;
-            c->v[STEP_PARAM_ACTION] = lc->action;
+            c->v[STEP_PARAM_ACTION] = (int16_t)seq_lane_action(lc);
         }
         for (step = steps; step < STEP_MAX_STEPS; step++) {
             step_lane_cell_t *c = step_lane_cell(t, lane, step);
@@ -748,7 +748,7 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
                     (SEQ_UGEN_ROOT_BASE / 12) * 12 +
                     seq_scale_degree(&sc, deg), 24, 84);
                 c->v[STEP_PARAM_VEL] = 100;
-                c->v[STEP_PARAM_LEN] = 75;
+                c->v[STEP_PARAM_LEN] = SEQ_LANE_LEN32_DEF;
                 c->v[STEP_PARAM_CHANCE] = 100;
                 c->v[STEP_PARAM_RATCH] = 1;
                 placed++;
@@ -850,7 +850,7 @@ int gen_board_step_mutate(int track, proj_pattern_t *pat, int first,
         c->v[STEP_PARAM_VEL] = (int16_t)clamp_i(
             c->v[STEP_PARAM_VEL] + (int)((r >> 12) % 25u) - 12, 20, 127);
         c->v[STEP_PARAM_LEN] = (int16_t)clamp_i(
-            c->v[STEP_PARAM_LEN] + (int)((r >> 16) % 21u) - 10, 10, 100);
+            c->v[STEP_PARAM_LEN] + (int)((r >> 16) % 9u) - 4, 4, 32);
         c->v[STEP_PARAM_CHANCE] = (int16_t)clamp_i(
             c->v[STEP_PARAM_CHANCE] + (int)((r >> 20) % 21u) - 10, 0, 100);
         changed++;

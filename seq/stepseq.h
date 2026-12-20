@@ -80,6 +80,7 @@ typedef struct {
     uint32_t tick;          /* next tick to process                        */
     uint32_t window_end;    /* end tick of the current step                 */
     uint32_t step_ticks;    /* one step, from the zoom                      */
+    uint32_t bpm_milli;     /* current tempo in mBPM (for beat-synced glide) */
     uint32_t steps_fired;   /* debug/UI: steps entered since start          */
     uint32_t dropped;       /* pending-queue overflow                       */
     uint16_t scale_mask;
@@ -128,6 +129,10 @@ void seq_stepseq_stop(seq_stepseq_t *ss, seq_emit_fn emit, void *user);
  * long jump processes the intermediate steps in order. */
 void seq_stepseq_advance(seq_stepseq_t *ss, uint32_t ticks, seq_emit_fn emit,
                          void *user);
+
+/* Update the tempo (in milli-BPM, e.g. 120000 = 120.0 BPM) for beat-synced
+ * per-step glide conversion. */
+void seq_stepseq_set_bpm_milli(seq_stepseq_t *ss, uint32_t bpm_milli);
 
 /* The playhead step the UI draws now, 0..N-1. */
 int seq_stepseq_step(const seq_stepseq_t *ss);

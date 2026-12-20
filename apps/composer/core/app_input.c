@@ -56,6 +56,25 @@ UI_SIZE static int u1_enc_active_cell(void)
     return g_ui_ctx.hl;
 }
 
+UI_SIZE static int u1_step_enc_cell(void)
+{
+    if (g_u1_hl_knob >= 0 && g_u1_hl_knob < 15) return g_u1_hl_knob;
+    if (g_u1.hl_index >= 0 && g_u1.hl_index < 15) return g_u1.hl_index;
+    return 0;
+}
+
+UI_SIZE static int u1_step_enc_can_fine(void)
+{
+    int cell;
+
+    if (u4_active_overlay() != U4_OV_NONE || g_u1.mode != UI_MODE_STEP ||
+        gen_board_active(g_track) || gen_board_carousel_open())
+        return 0;
+    cell = u1_step_enc_cell();
+    return cell == STEP_PARAM_LEN ||
+           (cell == STEP_PARAM_GLIDE && !composer_is_sample_track(track_type()));
+}
+
 UI_SIZE static int u1_enc_can_fine(void)
 {
     u4_overlay_t ov = u4_active_overlay();
@@ -487,7 +506,9 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
         }
     }
 
-    if (g_u1_hl_knob >= 0 && g_u1_hl_knob < 15) {
+    if (g_u1_hl_knob >= 0 && g_u1_hl_knob < 15 &&
+        !(u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+          !gen_board_active(g_track) && !gen_board_carousel_open())) {
         int k = g_u1_hl_knob;
         int s = g_u1_hl_knob_shift ? 1 : 0;
         if (is_reset) {
@@ -602,10 +623,17 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             }
         }
         if (detents != 0) {
-            int hl = (g_u1.hl_index >= 0 && g_u1.hl_index < 15)
-                ? g_u1.hl_index : 0;
+            int hl = u1_step_enc_cell();
+            int sh = g_shift ? 1 : 0;
 
-            (void)u1_knob_mode_turn(hl, detents, g_shift ? 1 : 0);
+            if (s_enc_down) s_enc_turned = 1;
+            if (sh) {
+                g_shift_used = 1;
+                g_u1_shift_map_block = 1;
+            }
+            g_ui_ctx.fine = s_enc_down ? 1 : 0;
+            (void)u1_knob_mode_turn(hl, detents, sh);
+            g_ui_ctx.fine = 0;
             u1_encoder_takeover(hl);
             g_ui_sent_sig = 0;
             return;
@@ -801,6 +829,7 @@ UI_SIZE void select_track(int track)
         else g_u1.step_rec_cursor = 0u;
     }
     step_lane_invalidate();
+    g_u1.step_playhead_col = -1;
     if (g_u1.mode == UI_MODE_STEP) step_lane_publish(&g_u1, g_track, -1);
     composer_autom_sync_view(&g_u1, u2_active_pattern(track), g_la.seq.tick);
     if (u4_active_overlay() == U4_OV_MASTER) {
@@ -1258,6 +1287,10 @@ UI_SIZE void pad_event(const hal_event *ev)
         /* A release belongs to the step its press landed on, even when
          * NEXT/PREV scrolled the pads in between. */
         if (down) {
+            if (g_shift) {
+                g_shift_used = 1;
+                g_u1_shift_map_block = 1;
+            }
             s_pad_step[row][col] = (int16_t)(abs_step + 1);
         } else {
             if (s_pad_step[row][col] == 0) return;  /* pressed elsewhere */
@@ -1325,8 +1358,15 @@ UI_SIZE void pad_event(const hal_event *ev)
                     ui_snprintf(g_status, sizeof g_status, "%s S%02d",
                                 rc == 1 ? "STEP" : "REST", abs_step * step_lane_view_k(g_track) + 1);
             } else if (rc == 3) {
-                ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
-                            (vl >= 0 ? vl : row) + 1, abs_step * step_lane_view_k(g_track) + 1);
+                int sc = step_lane_sel_count(g_track);
+                if (sc > 1) {
+                    ui_snprintf(g_status, sizeof g_status, "SEL %d NOTES", sc);
+                } else if (sc == 1 && step_lane_selected(g_track, &vl, &vs)) {
+                    ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
+                                vl + 1, vs + 1);
+                } else {
+                    ui_snprintf(g_status, sizeof g_status, "BRUSH");
+                }
             }
         }
         step_lane_publish(&g_u1, g_track, -1);
@@ -1549,9 +1589,11 @@ UI_SIZE static void u1_page_move(int dir)
         s_enc_fine_latch = 0;
         g_u1.step_first = (int16_t)first;
         g_u1.page = first / STEP_PAGE_STEPS;
-        /* A selection that scrolled off the pads would leave the knobs
-         * editing an invisible step: drop it. */
-        if (step_lane_selected_col(g_track, &lane, &step) &&
+        /* A single selection that scrolled off the pads would leave the knobs
+         * editing an invisible step: drop it.  Keep multi-note selections so
+         * Shift+Tap / marquee select can span pages. */
+        if (step_lane_sel_count(g_track) == 1 &&
+            step_lane_selected_col(g_track, &lane, &step) &&
             (step < first || step >= first + STEP_PAGE_STEPS))
             step_lane_clear_selection(g_track);
         step_lane_publish(&g_u1, g_track, -1);
@@ -1567,9 +1609,10 @@ UI_SIZE static void u1_page_move(int dir)
             int lane = -1, step = -1;
 
             u1_step_window_sync();
-            /* A selection that is not on the new pads would leave the knobs
-             * editing an invisible step: drop it. */
-            if (step_lane_selected_col(g_track, &lane, &step) &&
+            /* A single selection that is not on the new pads would leave the
+             * knobs editing an invisible step: drop it; preserve multi-select. */
+            if (step_lane_sel_count(g_track) == 1 &&
+                step_lane_selected_col(g_track, &lane, &step) &&
                 (step < g_u1.step_first ||
                  step >= g_u1.step_first + STEP_PAGE_STEPS))
                 step_lane_clear_selection(g_track);
@@ -1718,6 +1761,14 @@ UI_SIZE void button_event(const hal_event *ev)
             s_enc_down = 1;
             s_enc_turned = 0;
             u4_sync_ui_ctx(0);
+            if (u1_step_enc_can_fine()) {
+                if (g_shift) {
+                    g_shift_used = 1;
+                    g_u1_shift_map_block = 1;
+                }
+                s_enc_deferred = g_shift ? 2 : 1;
+                return;
+            }
             if (!g_shift && u1_enc_can_fine()) {
                 /* Defer click action until release so hold+scroll fine-tunes
                  * without triggering a reset or menu first. */
@@ -1748,6 +1799,8 @@ UI_SIZE void button_event(const hal_event *ev)
                     mops.button(&g_ui_ctx, UI_BTN_ENC, false);
                     u4_after_mops();
                     g_ui_sent_sig = 0;
+                } else {
+                    u1_nav_adjust(0, was_deferred == 1, was_deferred == 2);
                 }
                 return;
             }

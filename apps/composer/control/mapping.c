@@ -1225,13 +1225,16 @@ static uint32_t rec_lane_ticks(const proj_pattern_t *pat)
     return t > 0u ? t : (uint32_t)PROJ_STEP_TICKS;
 }
 
-static uint8_t rec_lane_len_pct(uint32_t dur, uint32_t step_ticks)
+static void rec_lane_set_len(seq_lane_step_t *lc, uint32_t dur,
+                             uint32_t step_ticks)
 {
-    int pct = (int)((dur * 100u + step_ticks / 2u) / step_ticks);
+    uint32_t len32;
 
-    if (pct < 10) pct = 10;
-    if (pct > 200) pct = 200;
-    return (uint8_t)pct;
+    if (!lc || step_ticks == 0u) return;
+    len32 = (dur * 32u + step_ticks / 2u) / step_ticks;
+    if (len32 < 3u) len32 = 3u;
+    if (len32 > (uint32_t)SEQ_LANE_LEN32_MAX) len32 = (uint32_t)SEQ_LANE_LEN32_MAX;
+    seq_lane_set_length_32(lc, (int)len32);
 }
 
 void composer_rec_replace_sweep(proj_pattern_t *pat, uint32_t from_tick,
@@ -1322,7 +1325,7 @@ int composer_rec_live_note_on(const composer_ui_state_t *st, proj_pattern_t *pat
                         lc->note = (uint8_t)lp;
                         lc->velocity = (vel > 0u)
                             ? (vel > 127u ? 127u : vel) : 100u;
-                        lc->length = rec_lane_len_pct(dur, ticks);
+                        rec_lane_set_len(lc, dur, ticks);
                         if (nudge_val < -50) nudge_val = -50;
                         if (nudge_val > 50) nudge_val = 50;
                         lc->nudge = (int8_t)nudge_val;
@@ -1364,7 +1367,7 @@ int composer_rec_live_note_off(proj_pattern_t *pat, uint32_t start_note_tick,
                     seq_lane_cell(&pat->lanes, l, (int)step_u);
                 if (lc && (lc->flags & SEQ_LANE_FLAG_ON) &&
                     (int)lc->note == lp) {
-                    lc->length = rec_lane_len_pct(dur, ticks);
+                    rec_lane_set_len(lc, dur, ticks);
                     found = 1;
                     break;
                 }
@@ -2212,13 +2215,15 @@ static void render_step_leds(const composer_ui_state_t *st,
             int on = (pad & 0x0Fu) != 0u;
             int lock = (pad & STEP_PAD_LOCKED) != 0u ||
                        (!piano && ((st->step_lock_mask[r] >> c) & 1u));
-            int selected = (st->step_held_row == r && st->step_held_col == c);
+            int selected = ((pad & STEP_PAD_SELECTED) != 0u) ||
+                           (st->step_held_row == r && st->step_held_col == c);
             int play_col = (c == st->step_playhead_col);
 
             if (rf & STEP_ROW_DEAD) {
                 set_rgb(rgb[r][c], 0, 0, 0);
             } else if (selected) {
-                set_rgb(rgb[r][c], 64, 64, 64);
+                if (play_col) set_rgb(rgb[r][c], 64, 24, 24);
+                else set_rgb(rgb[r][c], 64, 64, 64);
             } else if (on && play_col) {
                 set_rgb(rgb[r][c], 64, 64, 64);
             } else if (on) {

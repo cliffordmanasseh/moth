@@ -113,6 +113,7 @@ static void bind_track(step_play_t *sp, seq_la_t *la,
         ? 0x0FFFu : rotated_scale(la ? &la->seq : NULL);
 
     if (!sp || !la || !pat) return;
+    seq_stepseq_set_bpm_milli(&sp->ss[track], la->seq.bpm_milli);
     if (sp->bound[track] && sp->pat[track] == pat) {
         if (sp->scale_mask[track] != mask) {
             sp->ss[track].scale_mask = mask ? mask : 0x0AB5u;
@@ -136,6 +137,7 @@ static void bind_track(step_play_t *sp, seq_la_t *la,
         cfg.scale_mask = mask;
         cfg.seed = pat->seed;
         seq_stepseq_bind(&sp->ss[track], pat, &cfg);
+        seq_stepseq_set_bpm_milli(&sp->ss[track], la->seq.bpm_milli);
     }
     sp->pat[track] = pat;
     sp->seed[track] = pat->seed;

@@ -1599,10 +1599,79 @@ static void test_join_chunks(void)
     free(buf);
 }
 
+/* Issue #1 + #2: EXTLEN arbitrary note length, action, and beat-synced glide
+ * round-trip through proj_save/proj_load with zero format bump (P2_VERSION 13). */
+static void test_extlen_and_sync_glide_roundtrip(void)
+{
+    proj_project_t *p = proj_get();
+    size_t cap = sizeof(proj_project_t) + 65536u;
+    void *buf = malloc(cap);
+    size_t n;
+    proj_pattern_t *pat;
+    seq_lane_step_t *c0, *c1, *c2;
+    const seq_lane_step_t *r0, *r1, *r2;
+
+    CHECK(buf != NULL, "extlen roundtrip buffer");
+    if (!buf) return;
+    CHECK(sizeof(seq_lane_step_t) == 14u, "seq_lane_step_t remains 14 bytes");
+
+    proj_init(p);
+    pat = proj_pattern(p, 0, 0);
+    pat->used = 1;
+    pat->length = 16u * PROJ_STEP_TICKS;
+    seq_lane_pattern_defaults(&pat->lanes);
+    c0 = seq_lane_cell(&pat->lanes, 0, 0);
+    c1 = seq_lane_cell(&pat->lanes, 0, 1);
+    c2 = seq_lane_cell(&pat->lanes, 1, 2);
+    c0->flags = SEQ_LANE_FLAG_ON;
+    c0->note = 60;
+    c0->velocity = 110;
+    seq_lane_set_action(c0, SEQ_LANE_ACT_OCT_UP);
+    seq_lane_set_length_32(c0, 548); /* 1 BAR + 1.125 ST */
+    c0->glide = (uint8_t)(SEQ_GLIDE_SYNC_BASE + 4); /* 2 ST */
+
+    c1->flags = SEQ_LANE_FLAG_ON;
+    c1->note = 64;
+    c1->velocity = 90;
+    seq_lane_set_action(c1, SEQ_LANE_ACT_JUMP);
+    seq_lane_set_length_32(c1, 8192); /* 16 BARS */
+    c1->glide = (uint8_t)(SEQ_GLIDE_SYNC_BASE + 12); /* 4 BARS */
+
+    c2->flags = SEQ_LANE_FLAG_ON;
+    c2->note = 67;
+    c2->velocity = 100;
+    c2->length = 75u; /* legacy v0.5.5 */
+    c2->glide = 25u;  /* 250 ms */
+
+    n = proj_save(p, buf, cap);
+    CHECK(n > 0, "project with EXTLEN and synced glide saves");
+
+    proj_init(p);
+    CHECK(proj_load(p, buf, n) == 2, "project with EXTLEN and synced glide loads");
+    pat = proj_pattern(p, 0, 0);
+    r0 = seq_lane_cell_const(&pat->lanes, 0, 0);
+    r1 = seq_lane_cell_const(&pat->lanes, 0, 1);
+    r2 = seq_lane_cell_const(&pat->lanes, 1, 2);
+    CHECK(r0 && seq_lane_length_32(r0) == 548 &&
+          seq_lane_action(r0) == SEQ_LANE_ACT_OCT_UP &&
+          r0->glide == SEQ_GLIDE_SYNC_BASE + 4,
+          "1B+1.125 ST + OCT+1 + 2 ST glide round-trips");
+    CHECK(r1 && seq_lane_length_32(r1) == 8192 &&
+          seq_lane_action(r1) == SEQ_LANE_ACT_JUMP &&
+          r1->glide == SEQ_GLIDE_SYNC_BASE + 12,
+          "16 BARS + JUMP + 4 BARS glide round-trips");
+    CHECK(r2 && (r2->flags & SEQ_LANE_FLAG_EXTLEN) == 0u &&
+          r2->length == 75u && seq_lane_length_32(r2) == 24 &&
+          r2->glide == 25u,
+          "legacy v0.5.5 cell remains bit-identical across save/load");
+    free(buf);
+}
+
 int main(void)
 {
     test_model();
     test_save_load();
+    test_extlen_and_sync_glide_roundtrip();
     test_scale_header_roundtrip();
     test_drum_params_roundtrip();
     test_load_sanitises();

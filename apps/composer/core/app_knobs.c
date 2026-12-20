@@ -1460,6 +1460,15 @@ UI_SIZE static int u1_knob_shape_delta(int knob, int sh,
         items = (span < 1000.0f) ? ((int)(span + 0.5f) + 1) : 1000;
     }
 
+    /* Shift+K3 (LENGTH ±1 ST) and Shift+K4 (GLIDE fine 10 ms / 1 sync stop)
+     * step strictly 1:1 with no acceleration so every stop is reachable. */
+    if (ov == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+        !gen_board_active(g_track) && sh &&
+        (knob == STEP_PARAM_LEN || knob == STEP_PARAM_GLIDE)) {
+        s_knob_sub[knob] = 0;
+        return delta;
+    }
+
     if (is_action) {
         div = 4;
         max_step = 1;

@@ -386,6 +386,47 @@ static void test_step(void)
     popup_text(STEP_PARAM_ACTION, name, sizeof name, value, sizeof value);
     CHECK(has_alpha(value), "STEP: ACTION shows its name");
     expect_turn(STEP_PARAM_GLIDE, "MS", "STEP: GLIDE in ms");
+    /* Issue #2: Beat-synced glide popup shows live ms alongside sync name. */
+    {
+        proj_pattern_t *pat = proj_pattern(proj_get(), 0, 0);
+
+        step_lane_enter(0, pat);
+        step_lane_set(0, pat, STEP_PARAM_ZOOM, 9, 0); /* 1/16 (24 ticks/step) */
+        g_la.seq.bpm_milli = 120000u;
+        step_lane_set(0, pat, STEP_PARAM_GLIDE, 105, 0); /* 2 ST */
+        drive(STEP_PARAM_GLIDE, 0, 0);
+        popup_text(STEP_PARAM_GLIDE, name, sizeof name, value, sizeof value);
+        CHECK(strcmp(value, "2 ST \xc2\xb7 250MS") == 0,
+              "STEP: synced glide popup shows 2 ST · 250MS at 120 BPM");
+        g_la.seq.bpm_milli = 60000u;
+        popup_text(STEP_PARAM_GLIDE, name, sizeof name, value, sizeof value);
+        CHECK(strcmp(value, "2 ST \xc2\xb7 500MS") == 0,
+              "STEP: synced glide popup tracks live 60 BPM (500MS)");
+        g_la.seq.bpm_milli = 120000u;
+    }
+    /* Issue #6: Multi-select mixed param shows live ~<anchor> in popup. */
+    {
+        proj_pattern_t *pat = proj_pattern(proj_get(), 0, 0);
+        step_lane_gesture_t g;
+
+        memset(&g, 0, sizeof g);
+        step_lane_enter(0, pat);
+        step_lane_set(0, pat, STEP_PARAM_VEL, 70, 0);
+        (void)step_lane_pad(&g, 0, pat, 0, 0, 1, 10u, 0, 0, NULL, NULL);
+        (void)step_lane_pad(&g, 0, pat, 0, 0, 0, 30u, 0, 0, NULL, NULL);
+        step_lane_set(0, pat, STEP_PARAM_VEL, 110, 0);
+        (void)step_lane_pad(&g, 0, pat, 0, 2, 1, 50u, 0, 0, NULL, NULL);
+        (void)step_lane_pad(&g, 0, pat, 0, 2, 0, 70u, 0, 0, NULL, NULL);
+        (void)step_lane_pad(&g, 0, pat, 0, 0, 1, 100u, 1, 0, NULL, NULL);
+        (void)step_lane_pad(&g, 0, pat, 0, 0, 0, 120u, 1, 0, NULL, NULL);
+        (void)step_lane_pad(&g, 0, pat, 0, 2, 1, 140u, 1, 0, NULL, NULL);
+        (void)step_lane_pad(&g, 0, pat, 0, 2, 0, 160u, 1, 0, NULL, NULL);
+        drive(STEP_PARAM_VEL, 0, 1);
+        popup_text(STEP_PARAM_VEL, name, sizeof name, value, sizeof value);
+        CHECK(value[0] == '~',
+              "STEP multi-select: mixed popup shows live ~<anchor>");
+        step_lane_clear_selection(0);
+    }
     expect_turn(STEP_PARAM_STEPS, "ST", "STEP: STEPS");
 }
 

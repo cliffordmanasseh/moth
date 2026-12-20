@@ -627,10 +627,11 @@ static int soak_cmd(const char *cmd)
                                            SEQ_LANE_NOTE_MIN,
                                            SEQ_LANE_NOTE_MAX);
                 d->velocity = (uint8_t)sync_clamp(c->v[STEP_PARAM_VEL], 1, 127);
-                d->length = (uint8_t)sync_clamp(c->v[STEP_PARAM_LEN], 3, 255);
+                d->action = 0u;
+                seq_lane_set_length_32(d, c->v[STEP_PARAM_LEN]);
                 d->glide = is_sample
                     ? (uint8_t)(sync_clamp(glide, 1, 64) - 1)
-                    : (uint8_t)sync_clamp(glide, 0, 100);
+                    : (uint8_t)sync_clamp(glide, 0, SEQ_GLIDE_MAX);
                 d->ratchet = seq_lane_ratchet_pack(
                     c->v[STEP_PARAM_RATCH], c->v[STEP_PARAM_RRATE]);
                 d->rslope = (int8_t)sync_clamp(c->v[STEP_PARAM_RSLOPE],
@@ -641,8 +642,8 @@ static int soak_cmd(const char *cmd)
                                            -50, 50);
                 d->chance = (uint8_t)sync_clamp(c->v[STEP_PARAM_CHANCE],
                                              0, 100);
-                d->action = (uint8_t)sync_clamp(c->v[STEP_PARAM_ACTION], 0,
-                                             SEQ_LANE_ACT_COUNT - 1);
+                seq_lane_set_action(d, sync_clamp(c->v[STEP_PARAM_ACTION], 0,
+                                                  SEQ_LANE_ACT_COUNT - 1));
             }
         }
         b->live[g_track] = 0;

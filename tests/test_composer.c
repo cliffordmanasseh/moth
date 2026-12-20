@@ -500,7 +500,8 @@ static void test_u3_recording_and_undo(int dump_dir)
           "live note off finds the note");
     {
         const seq_lane_step_t *lc = seq_lane_cell_const(&p0->lanes, 0, 1);
-        check(lc && lc->length == 200u,
+        check(lc && seq_lane_length_ticks(lc, 24u) == 48u &&
+              seq_lane_length_32(lc) == 64,
               "live note off updates gate length in pat->lanes");
     }
     composer_rec_replace_sweep(p0, 20u, 30u, 384u);
@@ -2008,7 +2009,9 @@ int main(int argc, char **argv)
             check(step_lane_on(0, 0, 0) && !step_lane_on(0, 0, 1) &&
                   step_lane_on(0, 0, 2) && !step_lane_on(0, 0, 3) &&
                   seq_lane_cell_const(&zp->lanes, 0, 2)->note == 62 &&
-                  seq_lane_cell_const(&zp->lanes, 0, 2)->length == 150,
+                  seq_lane_length_ticks(seq_lane_cell_const(&zp->lanes, 0, 2),
+                                        48u) == 72u &&
+                  seq_lane_length_32(seq_lane_cell_const(&zp->lanes, 0, 2)) == 48,
                   "refine: notes keep their time and their length in ticks");
             check(step_lane_set(0, zp, STEP_PARAM_ZOOM, z14, 0) == 1 &&
                   zp->lanes.zoom == SEQ_LANE_ZOOM_8 &&

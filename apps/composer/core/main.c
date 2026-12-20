@@ -211,6 +211,11 @@ static void step_play_hook(void *user, seq_la_t *la, uint32_t block,
     (void)user;
     step_play_run(g_step_play, la, proj_get(), block, tick);
 }
+
+UI_SIZE static int step_play_step_cb(int track)
+{
+    return g_playing ? step_play_track_step(g_step_play, track) : -1;
+}
 /* FX state is small and hot: SRAM.  Reverb/delay lines are ~436 KB: SDRAM. */
 fx_t g_fx __attribute__((aligned(16)));
 
@@ -1390,6 +1395,7 @@ int main(void)
     boot_order_record(BOOT_SESSION);
     step_lane_init();               /* STEP lane store (.project_bss) */
     step_lane_set_view_default_source(ui_settings_step_view);
+    step_lane_set_play_step_source(step_play_step_cb);
     boot_order_record(BOOT_LANE_STORE);
     gen_board_init();               /* unified GEN source state         */
     boot_order_record(BOOT_GEN_BOARD);

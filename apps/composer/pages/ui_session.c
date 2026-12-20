@@ -1011,10 +1011,10 @@ static void draw_clip_roll(ui_ctx_t *c, dl_budget_t *b)
             int len, x0, x1, w;
 
             if (!cell || !(cell->flags & SEQ_LANE_FLAG_ON)) continue;
-            len = cell->length ? cell->length : 100;
-            if (len > 200) len = 200;
+            len = seq_lane_length_32(cell);
+            if (len > 16 * 32) len = 16 * 32;
             x0 = roll_x(col) + 1;
-            x1 = roll_x(col) + ((roll_x(col + 1) - roll_x(col)) * len) / 100;
+            x1 = roll_x(col) + ((roll_x(col + 1) - roll_x(col)) * len) / 32;
             if (x1 > ROLL_X1 - 1) x1 = ROLL_X1 - 1;
             if (x1 < x0 + 2) x1 = x0 + 2;
             if (!bud_rect(b, x0, y + 2, x1, y + ROLL_LH - 2, t->ink,

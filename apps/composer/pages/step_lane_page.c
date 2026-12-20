@@ -61,7 +61,7 @@ static void draw_mini_bar(ui_dl_t *dl, const ui_theme_t *t,
         if (v->piano && ((v->out_above | v->out_below | v->out_scale) >> col) & 1u)
             gfx_rect(dl, x, BAR_Y0 - 2, x + 3, BAR_Y0 - 1, t->grey,
                      UI_ROLE_GREY);
-        if (col == (int)v->sel_col)
+        if (col == (int)v->sel_col || ((v->sel_col_mask >> col) & 1u))
             gfx_rect(dl, x, BAR_Y1 + 1, x + BAR_W, BAR_Y1 + 2, t->ink,
                      UI_ROLE_INK);
     }
@@ -79,7 +79,7 @@ void step_lane_page_draw(ui_dl_t *dl, const ui_theme_t *t,
      * the pads ("S05-20"), so no page counter. */
     bt_frame_page(1, 1);
     bt_header(dl, t, "STEP", v->context ? v->context : "", v->playing != 0,
-              v->sel_lane >= 0);
+              v->sel_count > 0 || v->sel_lane >= 0);
 
     for (i = 0; i < STEP_PARAM_COUNT && i < 15; i++) {
         ui_knob_slot_set(&slots[i], v->cell[i].label, v->cell[i].value,
@@ -92,11 +92,16 @@ void step_lane_page_draw(ui_dl_t *dl, const ui_theme_t *t,
     {
         char hero[32];
 
-        if (v->piano)
-            ui_snprintf(hero, sizeof hero, "PIANO %s \xc2\xb7 %s", v->range,
-                        v->bot_l ? v->bot_l : "BRUSH");
-        else
+        if (v->piano) {
+            if (v->sel_count > 1u)
+                ui_snprintf(hero, sizeof hero, "PIANO %s \xc2\xb7 SEL %u",
+                            v->range, (unsigned)v->sel_count);
+            else
+                ui_snprintf(hero, sizeof hero, "PIANO %s \xc2\xb7 %s",
+                            v->range, v->bot_l ? v->bot_l : "BRUSH");
+        } else {
             ui_snprintf(hero, sizeof hero, "%s", v->bot_l ? v->bot_l : "BRUSH");
+        }
         ui_mode_knob_board(dl, t, slots, active, hero, NULL);
     }
 

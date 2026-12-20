@@ -1007,10 +1007,10 @@ static void test_step_board(void)
         }
     }
 
-    /* Back to Brush: the board reads the defaults again. */
+    /* Back to Brush: sticky brush keeps the last edited step's RATCHET (2X). */
     step_lane_clear_selection(0);
     u1_knob_mode_slots(0, out);
-    CHECK(strcmp(out[5].value, "1X") == 0, "STEP brush: RATCHET reads 1X");
+    CHECK(strcmp(out[5].value, "2X") == 0, "STEP sticky brush: RATCHET reads 2X");
     CHECK(strcmp(out[9].value, "17ST") == 0, "STEP: STEPS reads 17ST");
 }
 

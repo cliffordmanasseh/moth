@@ -4,6 +4,8 @@
  * one guarantee: there is no second formatter to drift. */
 
 #include "composer_internal.h"
+#include "step_lane.h"
+#include "gen_board.h"
 
 #include "ui/ui_fmt.h"
 #include "ui/fonts.h"
@@ -28,6 +30,25 @@ UI_SIZE int ui_popup_text(int shift, int knob, const bt_value_takeover_t *k,
         if (sl->mapped) {
             ui_snprintf(name, ncap, "%s", sl->label);
             ui_snprintf(value, vcap, "%s", sl->value);
+            if (u4_active_overlay() == U4_OV_NONE &&
+                g_u1.mode == UI_MODE_STEP &&
+                !gen_board_active(g_track) && !gen_board_carousel_open()) {
+                int is_sample = composer_is_sample_track(track_type());
+                int mixed = 0;
+                int val = step_lane_sel_value(g_track, knob, &mixed);
+
+                if (mixed) {
+                    char tmp[20];
+
+                    step_lane_format_popup(tmp, sizeof tmp, g_track, knob, val,
+                                           is_sample, g_la.seq.bpm_milli);
+                    ui_snprintf(value, vcap, "~%s", tmp);
+                } else if (knob == STEP_PARAM_GLIDE && !is_sample &&
+                           seq_lane_glide_is_sync(val)) {
+                    step_lane_format_popup(value, vcap, g_track, knob, val, 0,
+                                           g_la.seq.bpm_milli);
+                }
+            }
             return 1;
         }
     }
