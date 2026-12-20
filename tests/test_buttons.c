@@ -1176,6 +1176,21 @@ static void test_step_enc_fine_and_multi_select(void)
     CHECK(g_u1.step_first == 1 && step_lane_sel_count(0) == 2,
           "NEXT preserves multi-select across scroll");
 
+    /* Turning K3 at min/max leaves g_u1_hl_knob=2 while g_u1.hl_index may
+     * still be 0: pressing BTN_ENC must preserve LENGTH focus before clearing
+     * the takeover so Hold-Enc fine-tune still targets LENGTH. */
+    g_u1.hl_index = 0;
+    g_u1_hl_knob = STEP_PARAM_LEN;
+    g_bt_takeover.active = true;
+    s_turn_n = 0;
+    press(BTN_ENC, 1);
+    u1_nav_adjust(-1, 0, 0);
+    press(BTN_ENC, 0);
+    CHECK(g_u1.hl_index == STEP_PARAM_LEN && s_turn_n == 1 &&
+          s_turn_knob == STEP_PARAM_LEN && s_turn_fine == 1 &&
+          step_lane_sel_count(0) == 2,
+          "takeover hl_knob transfers to hl_index before BTN_ENC fine-tune");
+
     /* VIEW (CLEAR) still clears the ENTIRE pattern (all 3 notes), never delete-selected! */
     tap(BTN_MASTER_FX);
     CHECK(!step_lane_on(0, 0, 0) && !step_lane_on(0, 0, 2) &&

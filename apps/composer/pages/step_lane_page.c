@@ -20,10 +20,10 @@
 #include "ui_mode.h"
 
 /* The mini-bar lives between the shared board (last tile ends at y 212)
- * and the PREV / PLAY / NEXT footer (baseline 232). */
+ * and the PREV / PLAY / NEXT footer (bt_footer clears y 220..240). */
 #define BAR_X      6
-#define BAR_Y0     216
-#define BAR_Y1     223
+#define BAR_Y0     213
+#define BAR_Y1     217
 #define BAR_STEP   19          /* 16 * 19 = 304, inside x 6..315       */
 #define BAR_W      12
 
@@ -35,10 +35,10 @@ static void draw_mini_bar(ui_dl_t *dl, const ui_theme_t *t,
     for (col = 0; col < STEP_PAGE_STEPS; col++) {
         int x = BAR_X + col * BAR_STEP;
         int n = v->lane_count[col];
-        int h = 2 + n;
+        int h = 1 + n;
         int in_range = v->first + col < v->steps;
 
-        if (h > 7) h = 7;
+        if (h > 4) h = 4;
         if (!in_range) {
             /* Beyond STEPS: a hairline only, so the page never promises a
              * step the pattern does not play. */
@@ -46,8 +46,7 @@ static void draw_mini_bar(ui_dl_t *dl, const ui_theme_t *t,
                      UI_ROLE_FAINT);
             continue;
         }
-        gfx_rect(dl, x, BAR_Y1 - 7, x + BAR_W, BAR_Y1, t->faint,
-                 UI_ROLE_FAINT);
+        gfx_rect(dl, x, BAR_Y0, x + BAR_W, BAR_Y1, t->faint, UI_ROLE_FAINT);
         if (col == (int)v->play_col) {
             gfx_rect(dl, x, BAR_Y0, x + BAR_W, BAR_Y1, t->red, UI_ROLE_NOW);
         } else if (n > 0) {
@@ -55,11 +54,11 @@ static void draw_mini_bar(ui_dl_t *dl, const ui_theme_t *t,
                      UI_ROLE_INK);
         }
         if (v->lock_col[col])
-            bt_dot(dl, x + BAR_W - 2, BAR_Y0 - 1, 2, t->red, UI_ROLE_NOW);
+            bt_dot(dl, x + BAR_W - 2, BAR_Y0 + 1, 1, t->red, UI_ROLE_NOW);
         /* PIANO: the column has notes the eight rows do not show (above,
          * below or outside the scale). */
         if (v->piano && ((v->out_above | v->out_below | v->out_scale) >> col) & 1u)
-            gfx_rect(dl, x, BAR_Y0 - 2, x + 3, BAR_Y0 - 1, t->grey,
+            gfx_rect(dl, x, BAR_Y0, x + 3, BAR_Y0 + 1, t->grey,
                      UI_ROLE_GREY);
         if (col == (int)v->sel_col || ((v->sel_col_mask >> col) & 1u))
             gfx_rect(dl, x, BAR_Y1 + 1, x + BAR_W, BAR_Y1 + 2, t->ink,

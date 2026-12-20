@@ -143,11 +143,14 @@ int step_lane_value(int track, int lane, int step, int param);
 /* Selection-aware value query: sets *mixed = 1 when sel_count > 1 and
  * selected ON notes disagree on `param` (returning the anchor cell's value). */
 int step_lane_sel_value(int track, int param, int *mixed);
+typedef void (*step_lane_undo_fn)(void *user, const proj_pattern_t *pat);
 /* Apply a knob/encoder turn across BRUSH, single Step Lock, or Multi-Select
  * (relative for NOTE/VEL/LEN/NUDGE/RSLOPE/RPITCH, absolute for GLIDE/SAMPLE/
- * RATCH/RRATE/CHANCE/ACTION).  Returns 1 if anything changed. */
+ * RATCH/RRATE/CHANCE/ACTION).  Calls `undo` at most once right before the
+ * first cell actually mutates.  Returns 1 if anything changed. */
 int step_lane_apply_delta(int track, proj_pattern_t *pat, int param,
-                          int detents, int shift, int fine, int is_sample);
+                          int detents, int shift, int fine, int is_sample,
+                          step_lane_undo_fn undo, void *user);
 int step_lane_sel_count(int track);
 int step_lane_is_selected(int track, int lane, int step);
 int step_lane_rate_ticks(int track);
@@ -165,7 +168,6 @@ int step_lane_tap(int track, proj_pattern_t *pat, int lane, int step,
  * the same lane paints).  The callback runs before each mutation so the app
  * can snapshot the pattern for undo.  Returns 1 placed, 2 erased, 3 selected,
  * 0 nothing. */
-typedef void (*step_lane_undo_fn)(void *user, const proj_pattern_t *pat);
 typedef struct {
     uint8_t down;
     uint8_t dragged;

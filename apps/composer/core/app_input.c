@@ -1106,6 +1106,9 @@ UI_SIZE void pad_event(const hal_event *ev)
      * dismisses it; the knob scan re-arms it on the next turn), so a
      * full-page FM overlay can never mask what the pad just changed. */
     if (down && g_bt_takeover.active) {
+        if (u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+            g_u1_hl_knob >= 0 && g_u1_hl_knob < 15)
+            g_u1.hl_index = g_u1_hl_knob;
         g_u1_hl_knob = -1;
         g_bt_takeover.active = false;
         g_ui_sent_sig = 0;
@@ -1743,6 +1746,9 @@ UI_SIZE void button_event(const hal_event *ev)
      * on screen it must never mask the navigation the key asks for.  The
      * knob scan re-arms it on the next real knob movement. */
     if (down && g_bt_takeover.active) {
+        if (u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+            g_u1_hl_knob >= 0 && g_u1_hl_knob < 15)
+            g_u1.hl_index = g_u1_hl_knob;
         g_u1_hl_knob = -1;
         g_bt_takeover.active = false;
         g_ui_sent_sig = 0;

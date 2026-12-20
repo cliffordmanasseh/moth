@@ -1254,6 +1254,9 @@ UI_SIZE void u1_apply_knob_turn(int knob, int shift, int delta_steps,
     if (fire_takeover) {
         g_u1_hl_knob = (int8_t)knob;
         g_u1_hl_knob_shift = (uint8_t)sh;
+        if (u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+            sl->field >= 0 && sl->field < 15)
+            g_u1.hl_index = sl->field;
         bt_takeover_fire_ghost(sl->label, sl->value, ctx, sl->norm,
                                is_ghost, ghost_01);
         ui_snprintf(g_status, sizeof g_status, "%s %s", sl->label, sl->value);

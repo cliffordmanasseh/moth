@@ -355,7 +355,7 @@ void step_lane_format(char *out, size_t cap, int param, int value,
             } else {
                 int m = (f * 1000 + 16) / 32;
 
-                if (bars >= 10)
+                if (bars >= 10 || st >= 10)
                     ui_snprintf(out, cap, "%dB+%d.%03d", bars, st, m);
                 else
                     ui_snprintf(out, cap, "%dB+%d.%03dS", bars, st, m);
@@ -1069,7 +1069,8 @@ int step_lane_set(int track, proj_pattern_t *pat, int param, int value,
 }
 
 int step_lane_apply_delta(int track, proj_pattern_t *pat, int param,
-                          int detents, int shift, int fine, int is_sample)
+                          int detents, int shift, int fine, int is_sample,
+                          step_lane_undo_fn undo, void *user)
 {
     step_lane_track_t *t = step_lane_track(track);
 
@@ -1079,6 +1080,8 @@ int step_lane_apply_delta(int track, proj_pattern_t *pat, int param,
         int next = step_lane_step_value_ex(param, cur, detents, shift, fine,
                                            is_sample);
         if (next == cur) return 0;
+        if (undo && !s_params[param].global && t->sel_count == 1u)
+            undo(user, pat);
         return step_lane_set(track, pat, param, next, is_sample);
     }
     /* Multi-select (sel_count > 1): relative for NOTE/VEL/LEN/NUDGE/RSLOPE/
@@ -1096,7 +1099,6 @@ int step_lane_apply_delta(int track, proj_pattern_t *pat, int param,
             abs_target = step_lane_step_value_ex(param, cur, detents, shift,
                                                  fine, is_sample);
         }
-        if (pat) lane_sync_block(pat, t);
         for (int l = 0; l < STEP_LANES; l++) {
             for (int w = 0; w < STEP_MAX_STEPS / 32; w++) {
                 uint32_t m = t->sel_mask[l][w];
@@ -1113,6 +1115,10 @@ int step_lane_apply_delta(int track, proj_pattern_t *pat, int param,
                                                   shift, fine, is_sample)
                         : abs_target;
                     if (nv == (int)c->v[param]) continue;
+                    if (!changed) {
+                        if (undo) undo(user, pat);
+                        if (pat) lane_sync_block(pat, t);
+                    }
                     c->v[param] = (int16_t)nv;
                     c->lock |= (uint16_t)(1u << param);
                     if (pat) lane_write(pat, l, s, c, is_sample);
@@ -1957,6 +1963,12 @@ void step_lane_set_steps(int track, proj_pattern_t *pat, int steps)
     if (maxs < 1) maxs = 1;
     steps = clamp_int(steps, 1, maxs);
     t->steps = (uint16_t)steps;
+    if (t->sel_count > 0u) {
+        for (int l = 0; l < STEP_LANES; l++) {
+            for (int s = steps; s < STEP_MAX_STEPS; s++)
+                if (sel_has(t, l, s)) sel_remove(t, l, s);
+        }
+    }
     if (pat) {
         (void)proj_pattern_set_length(pat,
                                       (uint32_t)steps * (uint32_t)ticks);
@@ -2198,8 +2210,11 @@ int step_lane_paste(int track, proj_pattern_t *pat, int first, int is_sample,
     for (int l = 0; l < STEP_LANES; l++) {
         for (int i = 0; i < (int)s_clip_n && i < STEP_PAGE_STEPS * k; i++) {
             int s = first * k + i;
-            if (s >= 0 && s < (int)t->steps && s < STEP_MAX_STEPS)
+            if (s >= 0 && s < (int)t->steps && s < STEP_MAX_STEPS) {
                 t->cell[l][s] = s_clip_page[l][i];
+                if (!t->cell[l][s].on && sel_has(t, l, s))
+                    sel_remove(t, l, s);
+            }
         }
     }
     step_lane_gen_commit(track, pat, is_sample);
@@ -2471,13 +2486,7 @@ void step_lane_page_view(step_page_view_t *v, int track, int first,
         c->abbr = s_params[i].abbr;
         c->global = s_params[i].global;
         if (mixed) {
-            if (hl_knob == i) {
-                char tmp[12];
-                step_lane_format(tmp, sizeof tmp, i, value, is_sample);
-                ui_snprintf(c->value, sizeof c->value, "~%s", tmp);
-            } else {
-                ui_snprintf(c->value, sizeof c->value, "MIXED");
-            }
+            ui_snprintf(c->value, sizeof c->value, "MIXED");
         } else {
             step_lane_format(c->value, sizeof c->value, i, value, is_sample);
         }

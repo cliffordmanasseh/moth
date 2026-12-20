@@ -443,6 +443,15 @@ static void gen_undo_cb(void *user, const proj_pattern_t *pat)
         s_env->push_undo_pat(tr, (proj_pattern_t *)pat, 0u, "GEN");
 }
 
+static void step_multi_undo_cb(void *user, const proj_pattern_t *pat)
+{
+    int tr = (int)(intptr_t)user - 1;
+
+    (void)pat;
+    if (s_env && s_env->push_undo_track)
+        s_env->push_undo_track(tr, 0u, "STEP MULTI");
+}
+
 int ui_step_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 {
     int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
@@ -540,10 +549,11 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
             s_env->push_undo_track(tr, 0u, "STEP LOCK");
         if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
     } else {
-        if (!step_param_info(knob)->global && s_env && s_env->push_undo_track)
-            s_env->push_undo_track(tr, 0u, "STEP MULTI");
+        step_lane_undo_fn undo = (!step_param_info(knob)->global && s_env &&
+                                  s_env->push_undo_track)
+                                     ? step_multi_undo_cb : NULL;
         if (!step_lane_apply_delta(tr, pat, knob, delta_steps, shift, fine,
-                                   is_sample))
+                                   is_sample, undo, (void *)(intptr_t)(tr + 1)))
             return 0;
     }
     if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);

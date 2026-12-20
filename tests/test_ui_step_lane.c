@@ -459,8 +459,8 @@ static void test_view_and_draw(void)
                 int x1 = c->data.rect.x0 < c->data.rect.x1
                              ? c->data.rect.x1 : c->data.rect.x0;
 
-                if (x1 - x0 == 12 && c->data.rect.y0 == 216 &&
-                    c->data.rect.y1 == 223)
+                if (x1 - x0 == 12 && c->data.rect.y0 == 213 &&
+                    c->data.rect.y1 == 217)
                     bars++;
             } else if (c->type == GFX_CMD_TEXT) {
                 for (int k = 0; k < STEP_PARAM_COUNT; k++) {
@@ -1051,6 +1051,21 @@ static void test_v056_features(void)
     CHECK(strcmp(buf, "1B+1.125S") == 0, "fmt 1B+1.125S");
     step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 8192, 0);
     CHECK(strcmp(buf, "16 BARS") == 0, "fmt 16 BARS");
+    /* Every single len32 in 1..8192 must fit inside the 53 px BT_9 dial tile. */
+    {
+        int max_w = 0, worst = 0;
+        for (int lv = SEQ_LANE_LEN32_MIN; lv <= SEQ_LANE_LEN32_MAX; lv++) {
+            int w;
+            step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, lv, 0);
+            w = gfx_text_w(UI_FONT_BT_9, buf);
+            if (w > max_w) { max_w = w; worst = lv; }
+        }
+        CHECK(max_w <= 53, "all 8192 len32 formats fit <= 53 px in BT_9");
+        if (max_w > 53) {
+            step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, worst, 0);
+            printf("  len32=%d '%s' w=%d > 53\n", worst, buf, max_w);
+        }
+    }
 
     /* ---- Issue #2: Beat-synced glide presets, popup, norm, link ---- */
     CHECK(step_lane_step_value_ex(STEP_PARAM_GLIDE, 0, 1, 0, 0, 0) == 1,
@@ -1189,11 +1204,13 @@ static void test_v056_features(void)
     }
     step_lane_page_view(&v, 0, 0, 0u, 0, STEP_PARAM_LEN);
     CHECK(v.sel_count == 3 && v.sel_col_mask == ((1u << 0) | (1u << 2) | (1u << 4)) &&
-          strcmp(v.cell[STEP_PARAM_VEL].value, "MIXED") == 0,
-          "page view exposes sel_count, sel_col_mask, and MIXED tile");
-    /* Draw multi-select page and verify zero text clipping / overlap. */
+          strcmp(v.cell[STEP_PARAM_VEL].value, "MIXED") == 0 &&
+          strcmp(v.cell[STEP_PARAM_LEN].value, "MIXED") == 0,
+          "page view exposes sel_count, sel_col_mask, and MIXED tiles (even focused)");
+    /* Draw multi-select page and verify zero text clipping / overlap + mini-bar above bt_footer (y<220). */
     {
         const char *err = NULL;
+        int ul = 0;
         v.context = "T01  SEL 3";
         memset(&dl, 0, sizeof dl);
         ui_dl_init(&dl);
@@ -1201,23 +1218,61 @@ static void test_v056_features(void)
         CHECK(ui_backend_soft_validate_text_fit(&dl, &err),
               "multi-select page passes text-fit gate");
         if (err) printf("  multi fit: %s\n", err);
+        for (int i = 0; i < dl.count; i++) {
+            const gfx_cmd_t *c = &dl.commands[i];
+            if (c->type == GFX_CMD_RECT &&
+                c->data.rect.y0 == 218 && c->data.rect.y1 == 219 &&
+                c->data.rect.x1 - c->data.rect.x0 == 12)
+                ul++;
+        }
+        CHECK(ul == 3, "all 3 sel_col_mask underlines sit at y=218..219 above bt_footer");
     }
 
-    /* Relative batch edit (VEL +5) vs absolute batch edit (CHANCE -> 70). */
-    CHECK(step_lane_apply_delta(0, s_pat, STEP_PARAM_VEL, 5, 0, 0, 0) == 1,
-          "batch relative VEL +5");
+    /* Relative batch edit (VEL +5) vs absolute batch edit (CHANCE -> 70),
+     * plus verifying undo fires once on mutation and zero times when clamped. */
+    s_undos = 0;
+    CHECK(step_lane_apply_delta(0, s_pat, STEP_PARAM_VEL, 5, 0, 0, 0,
+                                test_undo, NULL) == 1 && s_undos == 1,
+          "batch relative VEL +5 mutates and pushes 1 undo");
     CHECK(step_lane_at(0, 0, 0, STEP_PARAM_VEL) == 85 &&
           step_lane_at(0, 1, 2, STEP_PARAM_VEL) == 105 &&
           step_lane_at(0, 2, 4, STEP_PARAM_VEL) == 115 &&
           step_lane_at(0, 5, 10, STEP_PARAM_VEL) == 110,
           "batch VEL shifts all 3 selected relatively, leaves unselected untouched");
-    CHECK(step_lane_apply_delta(0, s_pat, STEP_PARAM_CHANCE, -10, 0, 0, 0) == 1,
-          "batch absolute CHANCE -10");
+    /* Clamped no-op turn: all 3 selected notes already have CHANCE == 100 -> +10 is a no-op! */
+    s_undos = 0;
+    CHECK(step_lane_apply_delta(0, s_pat, STEP_PARAM_CHANCE, 10, 0, 0, 0,
+                                test_undo, NULL) == 0 && s_undos == 0,
+          "clamped batch turn pushes 0 spurious undo snapshots");
+    CHECK(step_lane_apply_delta(0, s_pat, STEP_PARAM_CHANCE, -10, 0, 0, 0,
+                                test_undo, NULL) == 1 && s_undos == 1,
+          "batch absolute CHANCE -10 pushes 1 undo");
     CHECK(step_lane_at(0, 0, 0, STEP_PARAM_CHANCE) == 90 &&
           step_lane_at(0, 1, 2, STEP_PARAM_CHANCE) == 90 &&
           step_lane_at(0, 2, 4, STEP_PARAM_CHANCE) == 90 &&
           step_lane_at(0, 5, 10, STEP_PARAM_CHANCE) == 100,
           "batch CHANCE sets all 3 selected uniformly");
+
+    /* Shrinking STEPS prunes off-end steps from sel_mask/sel_count. */
+    step_lane_set_steps(0, s_pat, 3); /* steps 0..2 remain; (2,4) is off-end */
+    CHECK(step_lane_sel_count(0) == 2 && !step_lane_is_selected(0, 2, 4) &&
+          step_lane_is_selected(0, 0, 0) && step_lane_is_selected(0, 1, 2),
+          "shrinking STEPS prunes off-end selected notes");
+
+    /* Page PASTE overwriting selected notes with rests prunes sel_mask/sel_count. */
+    step_lane_set_steps(0, s_pat, 32);
+    step_lane_clear_selection(0);
+    CHECK(step_lane_copy(0, 16) == 2, "copy empty page 1");
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 700u, 1, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 720u, 1, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 1, 2, 1, 740u, 1, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 1, 2, 0, 760u, 1, 0, test_undo, NULL);
+    CHECK(step_lane_sel_count(0) == 2, "2 notes selected before page paste");
+    CHECK(step_lane_paste(0, s_pat, 0, 0, test_undo, NULL) == 2,
+          "paste empty page over selected notes");
+    CHECK(step_lane_sel_count(0) == 0 && !step_lane_is_selected(0, 0, 0) &&
+          !step_lane_is_selected(0, 1, 2),
+          "page paste overwriting notes with rests prunes sel_mask");
 
     /* Extreme arbitrary length text-fit check on tile. */
     step_lane_clear_selection(0);
