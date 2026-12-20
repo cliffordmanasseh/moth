@@ -97,6 +97,7 @@ int main(void)
     uart_init();
     uart_puts("ASM_TEST_START\n");
     asm_run_sample_cases(emit_arm);
+    asm_run_drums2_cases(emit_arm);
     asm_run_delay_cases(emit_arm);
     asm_run_perf_cases(emit_perf_arm);
     uart_puts("ASM_TEST_DONE\n");

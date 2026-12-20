@@ -1258,6 +1258,143 @@ static void test_drums2(void)
     }
 }
 
+static float drm2_band_ratio_db(const float *buf, float hi_lo, float hi_hi)
+{
+    static float re[4096], im[4096];
+    const int N = 4096;
+    float e_low = 0.0f, e_hi = 0.0f;
+
+    for (int i = 0; i < N; i++) {
+        float w = 0.5f - 0.5f * cosf(6.2831853f * (float)i / (float)(N - 1));
+        re[i] = buf[i] * w;
+        im[i] = 0.0f;
+    }
+    for (int i = 1, j = 0; i < N; i++) {
+        int bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            float tr = re[i]; re[i] = re[j]; re[j] = tr;
+            float ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+    for (int len = 2; len <= N; len <<= 1) {
+        float ang = -6.2831853f / (float)len;
+        float wr_step = cosf(ang), wi_step = sinf(ang);
+        for (int i = 0; i < N; i += len) {
+            float wr = 1.0f, wi = 0.0f;
+            for (int j = 0; j < len / 2; j++) {
+                float ur = re[i + j], ui = im[i + j];
+                float vr = re[i + j + len / 2] * wr - im[i + j + len / 2] * wi;
+                float vi = re[i + j + len / 2] * wi + im[i + j + len / 2] * wr;
+                float nwr = wr * wr_step - wi * wi_step;
+                re[i + j] = ur + vr;
+                im[i + j] = ui + vi;
+                re[i + j + len / 2] = ur - vr;
+                im[i + j + len / 2] = ui - vi;
+                wi = wr * wi_step + wi * wr_step;
+                wr = nwr;
+            }
+        }
+    }
+    for (int k = 1; k < N / 2; k++) {
+        float f = (float)k * SR / (float)N;
+        float p = re[k] * re[k] + im[k] * im[k];
+        if (f < 250.0f) e_low += p;
+        else if (f >= hi_lo && f <= hi_hi) e_hi += p;
+    }
+    return 10.0f * log10f((e_hi + 1.0e-30f) / (e_low + 1.0e-30f));
+}
+
+static void test_kick_spectral_purity(void)
+{
+    static const float ktunes[6] = { 42.0f, 44.0f, 48.0f, 50.0f, 52.0f, 60.0f };
+    float defs[DRUM_PARAM_COUNT];
+
+    drum_model_defaults(DRUM_MODEL_KICK, defs);
+    checkf(defs[DRUM_PARAM_GRIT] == 0.0f,
+           "drums2 kick default GRIT is 0.0", defs[DRUM_PARAM_GRIT], 0.0f);
+
+    /* Clean kicks across 42..60 Hz: pass 0 = single/harm0, 1 = body2_on,
+     * 2 = harm2x active (2nd harmonic <= 120 Hz, well below 500 Hz). */
+    for (int pass = 0; pass < 3; pass++) {
+        for (int ti = 0; ti < 6; ti++) {
+            param_set_t ps[] = {
+                { DRUM_PARAM_TUNE, ktunes[ti] },
+                { DRUM_PARAM_P_ENV, 0.0f },
+                { DRUM_PARAM_HARM, (pass == 2) ? 0.24f : 0.0f },
+                { DRUM_PARAM_CHAR, (pass == 1) ? 0.58f : 0.0f },
+                { DRUM_PARAM_BODY_LVL, 1.0f },
+                { DRUM_PARAM_CLICK_LVL, 0.0f },
+                { DRUM_PARAM_NOISE_LVL, 0.0f },
+                { DRUM_PARAM_DRIVE, 0.0f },
+                { DRUM_PARAM_BODY_DEC, 1.0f },
+                { DRUM_PARAM_BODY_SNAP, 0.5f },
+                { DRUM_PARAM_ATK, 0.0f },
+                { DRUM_PARAM_HUMAN, 0.0f },
+                { DRUM_PARAM_DRIFT, 0.0f },
+                { DRUM_PARAM_GRIT, 0.0f }
+            };
+            float db;
+            char what[96];
+
+            check(render_drum_model(DRUM_MODEL_KICK, ps,
+                                    (int)(sizeof ps / sizeof ps[0]), 1.0f,
+                                    6615 + 4096) == 0,
+                  "drums2 kick spectral render ok");
+            db = drm2_band_ratio_db(mono + 6615, 500.0f, 22050.0f);
+            snprintf(what, sizeof what,
+                     "drums2 kick %.0fHz (pass %d) >500Hz < -85 dBc",
+                     (double)ktunes[ti], pass);
+            checkf(db < -85.0f, what, db, -85.0f);
+        }
+    }
+
+    /* Default kick with CLICK=0, NOISE=0, DRIVE=0: no hidden tail GRIT buzz. */
+    {
+        param_set_t ps[] = {
+            { DRUM_PARAM_CLICK_LVL, 0.0f },
+            { DRUM_PARAM_NOISE_LVL, 0.0f },
+            { DRUM_PARAM_DRIVE, 0.0f }
+        };
+        float db;
+
+        render_drum_model(DRUM_MODEL_KICK, ps,
+                          (int)(sizeof ps / sizeof ps[0]), 0.9f, 6615 + 4096);
+        db = drm2_band_ratio_db(mono + 6615, 500.0f, 22050.0f);
+        checkf(db < -85.0f,
+               "drums2 default kick (DRIVE=0) >500Hz < -85 dBc", db, -85.0f);
+    }
+
+    /* Low GRIT (10%) rate-reduction deadzone: no 10.4 kHz ZOH alias. */
+    {
+        param_set_t ps[] = {
+            { DRUM_PARAM_TUNE, 52.0f },
+            { DRUM_PARAM_P_ENV, 0.0f },
+            { DRUM_PARAM_HARM, 0.0f },
+            { DRUM_PARAM_CHAR, 0.0f },
+            { DRUM_PARAM_BODY_LVL, 1.0f },
+            { DRUM_PARAM_CLICK_LVL, 0.0f },
+            { DRUM_PARAM_NOISE_LVL, 0.0f },
+            { DRUM_PARAM_DRIVE, 0.0f },
+            { DRUM_PARAM_BODY_DEC, 1.0f },
+            { DRUM_PARAM_BODY_SNAP, 0.5f },
+            { DRUM_PARAM_ATK, 0.0f },
+            { DRUM_PARAM_HUMAN, 0.0f },
+            { DRUM_PARAM_DRIFT, 0.0f },
+            { DRUM_PARAM_GRIT, 0.10f }
+        };
+        float db;
+
+        render_drum_model(DRUM_MODEL_KICK, ps,
+                          (int)(sizeof ps / sizeof ps[0]), 1.0f, 1764 + 4096);
+        db = drm2_band_ratio_db(mono + 1764, 9500.0f, 11500.0f);
+        checkf(db < -75.0f,
+               "drums2 GRIT=10% has no 10.4kHz ZOH alias (< -75 dBc)",
+               db, -75.0f);
+    }
+}
+
 static void test_sample(void)
 {
     int smp = engine_type_find("sample");
@@ -2128,6 +2265,7 @@ int main(void)
     test_open_level();
     test_drums();
     test_drums2();
+    test_kick_spectral_purity();
     test_sample();
     test_sample_modes();
     test_retarget_invariants();
