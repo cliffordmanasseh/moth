@@ -281,6 +281,18 @@
   }
   // CHIP-CLASSIFY-END
 
+  // UPDATE-MODE-BEGIN
+  // The official firmware uses 16D0:0EA0 in normal mode too, so the browser
+  // offers it in the Connect picker.  Only the update-mode HID speaks the
+  // flashing protocol: output report 1 for commands, input report 3 (at
+  // least 15 bytes) for replies.  Read from the descriptor, nothing is sent.
+  function isUpdateModeHid(d) {
+    const cs = d.collections || [];
+    return cs.some(c => (c.outputReports || []).some(r => r.reportId === 1)) &&
+           cs.some(c => (c.inputReports || []).some(r => r.reportId === 3));
+  }
+  // UPDATE-MODE-END
+
   function setChip(result) {
     chip = result ? result.chip : null;
     chipStatus.className = "pill";
@@ -564,7 +576,14 @@
     try {
       const devs = await navigator.hid.requestDevice({ filters: [{ vendorId: VID, productId: PID }] });
       if (!devs.length) return;
-      device = devs[0];
+      const boot = devs.find(isUpdateModeHid);
+      if (!boot) {
+        devStatus.textContent = "Not in update mode";
+        devStatus.className = "pill bad";
+        log("That Play is running normally, not in update mode. Put it into USB update mode (screen dark), then connect again.");
+        return;
+      }
+      device = boot;
       if (!device.opened) await device.open();
       device.addEventListener("inputreport", onInputReport);
       devStatus.textContent = "Connected (16D0:0EA0)";
