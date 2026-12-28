@@ -60,7 +60,6 @@ static void test_session_roundtrip(void)
     al->res = 3u;                       /* 1/32 round-trips */
     al->addr = 3u;
     al->count = 2u;
-    al->def = 0.25f;
     al->ev[0].tick = 0u;
     al->ev[0].value = 0.2f;
     al->ev[1].tick = 96u;

@@ -486,6 +486,12 @@ static void test_save_as_async(proj_project_t *p, play_t *pl)
     fresh(&c, p, pl);
     CHECK(ui_project_action() == UI_PROJECT_ACT_DELETE,
           "empty card: the cursor rests on a visible card, not CUE");
+    CHECK(c.page == 1,
+          "empty card: enter syncs page to action page 1");
+    ui_project_set_page(&c, 0);
+    CHECK(c.page == 1 && ui_project_action() >= 0 &&
+          ui_project_action() <= UI_PROJECT_ACT_DELETE,
+          "empty card: set_page(0) stays on valid action card (no OOB cursor)");
     s_save_async = 1;
     press(&c, UI_BTN_SAVE);          /* SAVE AS editor, name PRJ00 */
     press(&c, UI_BTN_SAVE);          /* confirm */

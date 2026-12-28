@@ -17,7 +17,12 @@
 #include "model/autom.h"
 #include "model/session.h"
 #include "gen_board.h"
+#include "fx/fx.h"
 #include "fx/fx_params.h"
+#include "engine/env_ext.h"
+#include "engine/engines/fm.h"
+#include "engine/engines/wavetable.h"
+#include "engine/engines/sample.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -29,10 +34,6 @@
 
 #ifndef COMPOSER_HAS_SHIFT_MAP
 #define COMPOSER_HAS_SHIFT_MAP 0
-#endif
-
-#ifndef COMPOSER_HAS_AUTOM_LANE_MENU
-#define COMPOSER_HAS_AUTOM_LANE_MENU 0
 #endif
 
 static int checks, failures;
@@ -563,6 +564,24 @@ static void fake_extra_set(int track, const void *in, size_t size)
     if (size >= sizeof s_fake_extra) memcpy(s_fake_extra, in, sizeof s_fake_extra);
 }
 
+/* The track FX row as the app snapshots it (u3_trkfx_blob_t): every
+ * FX_PARAM_TRK_* value of one track, 152 bytes. */
+static float s_fake_trkfx[FX_PARAM_TRK_COUNT];
+
+static void fake_trkfx_get(int track, void *out, size_t cap)
+{
+    (void)track;
+    if (cap < sizeof s_fake_trkfx) return;
+    memcpy(out, s_fake_trkfx, sizeof s_fake_trkfx);
+}
+
+static void fake_trkfx_set(int track, const void *in, size_t size)
+{
+    (void)track;
+    if (size < sizeof s_fake_trkfx) return;
+    memcpy(s_fake_trkfx, in, sizeof s_fake_trkfx);
+}
+
 static void test_undo_track_global(void)
 {
     proj_project_t *p = proj_get();
@@ -701,6 +720,175 @@ static void test_undo_track_global(void)
         check(mod_pin_used(&pins[0]), "FILL restores the cleared pin");
     }
 
+    /* Track FX undo (064207a): the whole 152 B row is snapshotted and restored. */
+    composer_undo_set_track_extra(fake_trkfx_get, fake_trkfx_set,
+                                  sizeof s_fake_trkfx);
+    composer_undo_init();
+    memset(s_fake_trkfx, 0, sizeof s_fake_trkfx);
+    s_fake_trkfx[FX_PARAM_TRK_INS_TYPE] = 3.0f;
+    s_fake_trkfx[FX_PARAM_TRK_INS_P1] = 0.25f;
+    s_fake_trkfx[FX_PARAM_TRK_COUNT - 1] = 0.5f;
+    composer_undo_push_track(0, 0u, "TRK FX");
+    s_fake_trkfx[FX_PARAM_TRK_INS_TYPE] = 5.0f;
+    s_fake_trkfx[FX_PARAM_TRK_INS_P1] = 0.9f;
+    s_fake_trkfx[FX_PARAM_TRK_COUNT - 1] = 0.1f;
+    check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+          s_fake_trkfx[FX_PARAM_TRK_INS_TYPE] == 3.0f &&
+          s_fake_trkfx[FX_PARAM_TRK_INS_P1] == 0.25f &&
+          s_fake_trkfx[FX_PARAM_TRK_COUNT - 1] == 0.5f,
+          "undo restores the track insert and its params");
+    check(composer_redo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+          s_fake_trkfx[FX_PARAM_TRK_INS_TYPE] == 5.0f &&
+          s_fake_trkfx[FX_PARAM_TRK_INS_P1] == 0.9f,
+          "redo re-applies the track insert");
+    composer_undo_set_track_extra(fake_extra_get, fake_extra_set,
+                                  sizeof s_fake_extra);
+
+    /* Preset-load MOD undo (064207a): restores full LFO/ENV/STEP/RAND setup. */
+    composer_undo_init();
+    {
+        mod_track_preset_t pr, got;
+
+        (void)mod_track_export(0, &pr);
+        pr.lfo[0].rate_hz = 1.5f;
+        pr.lfo[2].rate_hz = 4.0f;
+        pr.env[0].a_ms = 20.0f;
+        pr.step.divider = 2;
+        check(mod_track_import(0, &pr) == MOD_OK, "old MOD setup");
+        composer_undo_push_track(0, 0u, "PRESET");
+        pr.lfo[0].rate_hz = 9.0f;
+        pr.lfo[2].rate_hz = 12.0f;
+        pr.env[0].a_ms = 800.0f;
+        pr.step.divider = 6;
+        check(mod_track_import(0, &pr) == MOD_OK, "preset MOD setup loaded");
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1,
+              "preset undo applies");
+        (void)mod_track_export(0, &got);
+        check(fabsf(got.lfo[0].rate_hz - 1.5f) < 1e-6f &&
+              fabsf(got.lfo[2].rate_hz - 4.0f) < 1e-6f,
+              "preset undo restores the old LFO rates");
+        check(fabsf(got.env[0].a_ms - 20.0f) < 1e-6f &&
+              got.step.divider == 2,
+              "preset undo restores the old ENV and STEP");
+        check(composer_redo_apply(p, &tr, lbl, sizeof lbl) == 1,
+              "preset redo applies");
+        (void)mod_track_export(0, &got);
+        check(fabsf(got.lfo[0].rate_hz - 9.0f) < 1e-6f,
+              "preset redo re-applies the LFO rate");
+    }
+
+    /* Envelope extension undo (sound-6): FM/WT/SAMPLE env_ext survive undo/redo. */
+    {
+        composer_undo_init();
+        p->track[0].engine = (uint8_t)ENGINE_ID_FM;
+        fm_env_reset(0);
+        fm_env_set(0, 0, FMENV_PRE, 0.0f);
+        composer_undo_push_track(0, 0u, "ENV");
+        fm_env_set(0, 0, FMENV_PRE, 0.25f);
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(fm_env_get(0, 0, FMENV_PRE)) < 1e-3f,
+              "FM env_ext PRE-DLY restored on undo");
+        check(composer_redo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(fm_env_get(0, 0, FMENV_PRE) - 0.25f) < 0.01f,
+              "FM env_ext PRE-DLY restored on redo");
+        fm_env_reset(0);
+
+        composer_undo_init();
+        p->track[0].engine = (uint8_t)ENGINE_ID_WAVETABLE;
+        wt_env_reset(0);
+        wt_env_set(0, 0, ENVX_PRE, 0.0f);
+        composer_undo_push_track(0, 0u, "ENV");
+        wt_env_set(0, 0, ENVX_PRE, 0.30f);
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(wt_env_get(0, 0, ENVX_PRE)) < 1e-3f,
+              "WT env_ext PRE-DLY restored on undo");
+        check(composer_redo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(wt_env_get(0, 0, ENVX_PRE) - 0.30f) < 0.01f,
+              "WT env_ext PRE-DLY restored on redo");
+        wt_env_reset(0);
+
+        composer_undo_init();
+        p->track[0].engine = (uint8_t)ENGINE_ID_SAMPLE;
+        smp_env_reset(0);
+        smp_env_set(0, SMP_ENV_AMP, ENVX_HOLD, 0.0f);
+        composer_undo_push_track(0, 0u, "ENV");
+        smp_env_set(0, SMP_ENV_AMP, ENVX_HOLD, 0.20f);
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(smp_env_get(0, SMP_ENV_AMP, ENVX_HOLD)) < 1e-3f,
+              "SAMPLE env_ext HOLD restored on undo");
+        check(composer_redo_apply(p, &tr, lbl, sizeof lbl) == 1 &&
+              fabsf(smp_env_get(0, SMP_ENV_AMP, ENVX_HOLD) - 0.20f) < 0.01f,
+              "SAMPLE env_ext HOLD restored on redo");
+        smp_env_reset(0);
+    }
+
+    /* Track undo must NEVER overwrite live audio-ISR runtime state (race-2):
+     * (1) mono track snapshot while sounding -> undone after note release must
+     *     not leak active=1 and permanently block new notes;
+     * (2) snapshot while silent -> undone while playing must keep active,
+     *     render_active, filt_key_notes, mod_on, and fx *_mod intact. */
+    composer_undo_init();
+    {
+        static fx_t fx;
+        float out_l[64], out_r[64];
+        int v1, v2;
+
+        memset(&fx, 0, sizeof fx);
+        composer_undo_attach(&eng, &seq, &fx);
+        engine_set_type(&eng, 0, ENGINE_ID_FM);
+        engine_set_polyphony(&eng, 0, 1);
+        p->track[0].engine = (uint8_t)ENGINE_ID_FM;
+        v1 = engine_note_on(&eng, 0, 60, 1.0f);
+        check(v1 >= 0 && eng.tracks[0].active == 1u,
+              "race-2 setup: mono FM note active");
+        composer_undo_push_track(0, 0u, "PARAM");
+        engine_param(&eng, 0, 0, 3.0f);
+        engine_note_off(&eng, 0, 60);
+        for (int b = 0; b < 400 && eng.tracks[0].active > 0u; b++)
+            engine_render_raw(&eng, out_l, out_r, 64);
+        check(eng.tracks[0].active == 0u && eng.active_voices == 0u,
+              "race-2 setup: mono note finished cleanly");
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1,
+              "race-2: undo after release applies");
+        check(eng.tracks[0].active == 0u && eng.tracks[0].render_active == 0u,
+              "race-2: active/render_active not leaked by undo");
+        v2 = engine_note_on(&eng, 0, 64, 1.0f);
+        check(v2 >= 0 && eng.tracks[0].active == 1u,
+              "race-2: track still accepts new notes after undo");
+
+        /* Reverse direction: snapshot silent, undo while note sounding + mod + sends_mod. */
+        engine_all_notes_off(&eng);
+        for (int b = 0; b < 400 && eng.tracks[0].active > 0u; b++)
+            engine_render_raw(&eng, out_l, out_r, 64);
+        fx.trk_sends[0].send_a = 0.25f;
+        fx.trk_sends[0].send_a_mod = 0.0f;
+        fx.trk_sends[0].pan_mod = 0.0f;
+        composer_undo_push_track(0, 0u, "SENDS");
+        fx.trk_sends[0].send_a = 0.75f;
+        v1 = engine_note_on(&eng, 0, 60, 1.0f);
+        eng.tracks[0].mod_on = 1u;
+        eng.tracks[0].mod_volume = 0.15f;
+        fx.trk_sends[0].send_a_mod = 0.40f;
+        fx.trk_sends[0].pan_mod = -0.30f;
+        check(v1 >= 0 && eng.tracks[0].active == 1u &&
+              eng.tracks[0].render_active == 1u &&
+              eng.tracks[0].filt_key_notes == 1u,
+              "race-2 rev setup: live voice, key hold and mod active");
+        check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1,
+              "race-2 rev: undo while sounding applies");
+        check(eng.tracks[0].active == 1u &&
+              eng.tracks[0].render_active == 1u &&
+              eng.tracks[0].filt_key_notes == 1u &&
+              eng.tracks[0].mod_on == 1u &&
+              fabsf(eng.tracks[0].mod_volume - 0.15f) < 1e-6f,
+              "race-2 rev: live voice/render/key/mod state preserved across undo");
+        check(fabsf(fx.trk_sends[0].send_a - 0.25f) < 1e-6f &&
+              fabsf(fx.trk_sends[0].send_a_mod - 0.40f) < 1e-6f &&
+              fabsf(fx.trk_sends[0].pan_mod - (-0.30f)) < 1e-6f,
+              "race-2 rev: base send restored while audio *_mod preserved");
+        composer_undo_attach(&eng, &seq, NULL);
+    }
+
     composer_undo_init();
     p->tempo = 120.0f;
     composer_undo_push_global(0u, "GLOBAL");
@@ -757,9 +945,9 @@ static int fake_fx_set(const float *v, int n, float bpm)
     return 0;
 }
 
-/* PR #15 review: undo of an engine switch restores a whole engine_track_t.
- * It must not write back the comb line the switch handed to the prepared
- * spare, or two tracks end up sharing one delay line. */
+/* PR #15 review + race-2: same-engine undo preserves the live comb line and
+ * dirty state; engine-switch undo switches via engine_set_type() so live
+ * voices fade safely and no two tracks ever share a comb line. */
 static void test_undo_keeps_comb_line(void)
 {
     proj_project_t *p = proj_get();
@@ -781,18 +969,32 @@ static void test_undo_keeps_comb_line(void)
     dsp_comb2_spare_enable();
     eng.tracks[1].filt.comb.dirty = 1u;      /* track 1's comb was played */
 
-    composer_undo_push_track(0, 0u, "ENGINE");   /* snapshot: clean comb */
+    /* Same-engine undo must never clobber the live comb line or dirty bit. */
+    live0 = eng.tracks[0].filt.comb.line;
+    composer_undo_push_track(0, 0u, "PARAM");
+    eng.tracks[0].filt.comb.dirty = 1u;
+    engine_param(&eng, 0, 0, 2.0f);
+    check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 && tr == 0,
+          "comb undo: same-engine edit undone");
+    check(eng.tracks[0].filt.comb.line == live0,
+          "comb undo: same-engine undo keeps its live comb line");
+    check(eng.tracks[0].filt.comb.dirty == 1u,
+          "comb undo: same-engine undo keeps the live line's written state");
+
+    /* Engine-switch undo calls engine_set_type(), handing the dirty line back
+     * to the spare cleanly so no two tracks ever share a delay line. */
+    composer_undo_init();
+    eng.tracks[0].filt.comb.dirty = 0u;
+    composer_undo_push_track(0, 0u, "ENGINE");   /* snapshot: engine 0 */
     eng.tracks[0].filt.comb.dirty = 1u;      /* then track 0 plays */
     engine_set_type(&eng, 0, 1);             /* hit: spare swapped in */
-    live0 = eng.tracks[0].filt.comb.line;
     eng.tracks[0].filt.comb.dirty = 1u;      /* the new engine plays */
     while (dsp_comb2_spare_service(DSP_COMB2_LINE)) {}
     check(composer_undo_apply(p, &tr, lbl, sizeof lbl) == 1 && tr == 0,
           "comb undo: engine switch undone");
-    check(eng.tracks[0].filt.comb.line == live0,
-          "comb undo: the track keeps its live comb line");
-    check(eng.tracks[0].filt.comb.dirty == 1u,
-          "comb undo: the live line's written state is kept");
+    check(eng.tracks[0].type == 0u && eng.tracks[0].vt == engine_type(0),
+          "comb undo: engine type restored");
+    while (dsp_comb2_spare_service(DSP_COMB2_LINE)) {}
     engine_set_type(&eng, 1, 1);             /* takes the recycled spare */
     for (t = 0; t < ENGINE_MAX_TRACKS; t++)
         for (u = t + 1; u < ENGINE_MAX_TRACKS; u++)
@@ -1166,10 +1368,7 @@ static void test_u4_automation(int dump_leds)
     check(composer_autom_tap_pad(&st, p0, 0, 3, 1) == 2 && lane->count == 0u,
           "u4 delete-held tap removes column event");
 
-    /* The lane menu creates an empty lane on its first edit. */
-    check(COMPOSER_HAS_AUTOM_LANE_MENU == 1,
-          "S4: the AUTOM lane-menu helper exists");
-#if COMPOSER_HAS_AUTOM_LANE_MENU
+    /* The first edit of an empty lane slot creates the lane. */
     {
         proj_lane_t *empty = proj_lane_get(p0, 5);
 
@@ -1178,15 +1377,17 @@ static void test_u4_automation(int dump_leds)
         check(empty != NULL && !empty->used, "S4: lane 6 starts empty");
         check(composer_autom_col_ticks(&st, p0) == 24,
               "S4: an empty lane shows the 1/16 grid");
-        empty = composer_autom_menu_lane(&st, p0);
+        empty = composer_autom_ensure_lane(&st, p0);
         check(empty != NULL && empty->used &&
               empty->res == PROJ_LANE_RES_DEFAULT,
-              "S4: the menu creates the lane at RES 1/16");
+              "S4: the first edit creates the lane at RES 1/16");
+        check(empty != NULL && empty->count == 0u &&
+              isnan(proj_lane_value(empty, 0u)),
+              "S4: a new lane sends nothing until its first event");
         (void)proj_lane_remove(p0, 5);
         st.autom_lane = 0;
         st.autom_dest_idx = 0;
     }
-#endif
 
     /* RES: the pads follow the lane's grid. */
     {
@@ -1224,7 +1425,7 @@ static void test_u4_automation(int dump_leds)
         p0->length = keep_len;
     }
 
-    /* 3. Straight ramp drawing + Hold+Knob1 fine adjust */
+    /* 3. Straight ramp drawing */
     check(composer_autom_draw_ramp(&st, p0, 0, 6, 15, 0) > 0,
           "u4 draw ramp succeeds across 16 steps");
     check(lane->count == 16u &&
@@ -1233,19 +1434,6 @@ static void test_u4_automation(int dump_leds)
                 ((1.0f + 6.0f * (8.0f / 15.0f)) / 7.0f)) < 1e-3f &&
           fabsf(proj_lane_value(lane, 15u * PROJ_STEP_TICKS) - 1.0f) < 1e-3f,
           "u4 ramp interpolates linearly from col A to col B");
-
-    check(composer_autom_fine_adjust(&st, p0, 4, 0.50f) == 0 &&
-          fabsf(proj_lane_value(lane, 4u * PROJ_STEP_TICKS) - 0.50f) < 1e-3f &&
-          st.autom_col_row[4] == 3,
-          "u4 fine adjust updates exact event value and row");
-
-    /* Fuzz finding (seed 105): a held column with no value reads NAN; the
-     * knob path fed it to fine_adjust, which overflowed (int)NaN and could
-     * store NaN in the lane.  A NaN input must land as a finite value. */
-    check(composer_autom_fine_adjust(&st, p0, 5, NAN) == 0 &&
-          isfinite(proj_lane_value(lane, 5u * PROJ_STEP_TICKS)) &&
-          st.autom_held_row >= 0 && st.autom_held_row <= 7,
-          "u4 fine adjust with NaN stores a finite value");
 
     st.playing = 1u;
     composer_autom_sync_view(&st, p0, 8u * PROJ_STEP_TICKS);
@@ -1271,7 +1459,7 @@ static void test_u4_automation(int dump_leds)
                       rgb);
     }
 
-    /* 4. Live knob recording: touch-latch STEP overwrite + 1/96 thinning + lock */
+    /* 4. Live knob recording: touch-latch STEP overwrite + 1/96 thinning */
     (void)proj_lane_clear(lane);
     {
         uint32_t win_start = 0u;
@@ -1294,12 +1482,9 @@ static void test_u4_automation(int dump_leds)
               "u4 thinning keeps every change of a stepped lane");
         check(lane->count >= 18u,
               "u4 thinning a 24-step ramp keeps the steps (only repeats go)");
-        lane->lock = 1;
-        check(lane->lock == 1u, "u4 lane lock flag persists for rec guard");
-        lane->lock = 0;
     }
 
-    /* 5. Lane menu ops: copy/paste, default value, clear, delete all patterns */
+    /* 5. Lane ops: copy/paste, clear, delete all patterns */
     {
         proj_lane_t *l1_p1 = proj_lane_get(p1, 0);
         check(proj_lane_add(p1, kd, ad) == 0,
@@ -1310,12 +1495,9 @@ static void test_u4_automation(int dump_leds)
               clip.count == lane->count, "u4 lane copy snapshots events");
         check(composer_autom_lane_paste(l1_p1, &clip) == 0 &&
               l1_p1->count == clip.count, "u4 lane paste populates target");
-        lane->has_default = 1;
-        lane->def = 0.75f;
         (void)proj_lane_clear(lane);
-        check(lane->count == 0u &&
-              fabsf(proj_lane_value(lane, 0u) - 0.75f) < 1e-4f,
-              "u4 empty lane with default returns default value");
+        check(lane->count == 0u && isnan(proj_lane_value(lane, 0u)),
+              "u4 a cleared lane has no value (sends nothing)");
         check(composer_autom_lane_delete_all_patterns(&proj, 0, 0) == 2 &&
               !proj_lane_get(p0, 0)->used && !proj_lane_get(p1, 0)->used,
               "u4 delete lane clears all patterns on track");
@@ -1358,16 +1540,14 @@ static void test_nav_cell_table(void)
         int mode;
         int drum;
         int held;
-        int menu;
         int expect;
     } row_t;
     static const row_t rows[] = {
-        { "STEP lane board",  UI_MODE_STEP,  0, 0, 0, 15 },
-        { "STEP drum board",  UI_MODE_STEP,  2, 0, 0, 15 },
-        { "STEP locked step", UI_MODE_STEP,  0, 1, 0, 15 },
-        { "AUTOM main",       UI_MODE_AUTOM, 0, 0, 0, 5 },
-        { "AUTOM lane menu",  UI_MODE_AUTOM, 0, 0, 1, 7 },
-        { "MIX",              UI_MODE_MIX,   0, 0, 0, 4 },
+        { "STEP lane board",  UI_MODE_STEP,  0, 0, 15 },
+        { "STEP drum board",  UI_MODE_STEP,  2, 0, 15 },
+        { "STEP locked step", UI_MODE_STEP,  0, 1, 15 },
+        { "AUTOM main",       UI_MODE_AUTOM, 0, 0, 5 },
+        { "MIX",              UI_MODE_MIX,   0, 0, 5 },
     };
 
     for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; i++) {
@@ -1377,7 +1557,6 @@ static void test_nav_cell_table(void)
         memset(&st, 0, sizeof st);
         st.mode = rows[i].mode;
         st.step_held_col = rows[i].held ? 2 : -1;
-        st.autom_menu_open = rows[i].menu;
         snprintf(msg, sizeof msg, "N8 audit: %s A/B count == drawn cells",
                  rows[i].name);
         check(composer_nav_row_count(&st, rows[i].drum) ==
@@ -1732,9 +1911,8 @@ int main(int argc, char **argv)
         }
         st.step_held_col = -1;
 
-        /* AUTOM (Main, Menu, Gen) */
+        /* AUTOM */
         st.mode = UI_MODE_AUTOM;
-        st.autom_menu_open = 0;
         check(composer_nav_row_count(&st, 0) == 5,
               "AUTOM main has the lane plus four values");
         check(composer_nav_item_kind(&st, 0, 0) == COMPOSER_ITEM_CHOICE &&
@@ -1743,24 +1921,16 @@ int main(int argc, char **argv)
               composer_nav_item_kind(&st, 0, 3) == COMPOSER_ITEM_BOOL &&
               composer_nav_item_kind(&st, 0, 4) == COMPOSER_ITEM_NUMBER,
               "AUTOM main Rule E kinds (LANE, DEST, RES, BYPASS, LENGTH)");
-        st.autom_menu_open = 1;
-        check(composer_nav_row_count(&st, 0) == 7,
-              "AUTOM lane menu has 7 rows (no INTERPOLATION)");
-        check(composer_nav_item_kind(&st, 0, AUTOM_MENU_MUTE) == COMPOSER_ITEM_BOOL &&
-              composer_nav_item_kind(&st, 0, AUTOM_MENU_CLEAR) == COMPOSER_ITEM_ACTION &&
-              composer_nav_item_kind(&st, 0, AUTOM_MENU_PASTE) == COMPOSER_ITEM_ACTION &&
-              composer_nav_item_kind(&st, 0, AUTOM_MENU_LOCK) == COMPOSER_ITEM_BOOL,
-              "AUTOM lane menu Rule E kinds");
-        st.autom_menu_open = 0;
 
-        /* MIX (0..3): VOL, PAN, SEND A, SEND B. */
+        /* MIX (0..4): VOL, PAN, SEND A, SEND B, SEND FADER. */
         st.mode = UI_MODE_MIX;
-        check(composer_nav_row_count(&st, 0) == 4, "MIX has 4 rows");
+        check(composer_nav_row_count(&st, 0) == 5, "MIX has 5 rows");
         check(composer_nav_item_kind(&st, 0, 0) == COMPOSER_ITEM_NUMBER &&
               composer_nav_item_kind(&st, 0, 1) == COMPOSER_ITEM_NUMBER &&
               composer_nav_item_kind(&st, 0, 2) == COMPOSER_ITEM_NUMBER &&
-              composer_nav_item_kind(&st, 0, 3) == COMPOSER_ITEM_NUMBER,
-              "MIX Rule E kinds (VOL/PAN/SEND A/B are numbers)");
+              composer_nav_item_kind(&st, 0, 3) == COMPOSER_ITEM_NUMBER &&
+              composer_nav_item_kind(&st, 0, 4) == COMPOSER_ITEM_BOOL,
+              "MIX Rule E kinds (VOL/PAN/SEND A/B numbers, SEND FADER bool)");
     }
 
     /* The ui_cmd sink maps PATTERN/SONG/SET commands onto cmd_ring_t. */
@@ -2201,7 +2371,6 @@ int main(int argc, char **argv)
 
             /* 4. AUTOM: four live cells, field = the page's encoder row. */
             k2st.mode = UI_MODE_AUTOM;
-            k2st.autom_menu_open = 0;
             max_row = composer_nav_row_count(&k2st, 0);
             ui_autom_knob_map(&uc, 0, k2slots);
             {
@@ -2236,17 +2405,18 @@ int main(int argc, char **argv)
                       "K2 AUTOM LENGTH left turn removes it");
             }
 
-            /* 5. MIX: four numeric rows, VOL / PAN / SEND A / SEND B, field =
-             * row; the Shift board is the same picture (10% step). */
+            /* 5. MIX: five rows, VOL / PAN / SEND A / SEND B / SEND FADER,
+             * field = row; the Shift board is the same picture (10% step). */
             k2st.mode = UI_MODE_MIX;
             max_row = composer_nav_row_count(&k2st, 0);
             ui_mix_knob_map(&uc, 0, k2slots);
-            check(max_row == 4 &&
+            check(max_row == 5 &&
                   k2slots[0].mapped && k2slots[0].field == 0 &&
                   k2slots[1].mapped && k2slots[1].field == 1 &&
                   k2slots[2].mapped && k2slots[2].field == 2 &&
-                  k2slots[3].mapped && k2slots[3].field == 3,
-                  "K2 MIX slots are rows 0..3 (VOL/PAN/SEND A/B)");
+                  k2slots[3].mapped && k2slots[3].field == 3 &&
+                  k2slots[4].mapped && k2slots[4].field == 4,
+                  "K2 MIX slots are rows 0..4 (VOL/PAN/SEND A/B/SEND FADER)");
             {
                 int mix_ok = 1;
 
@@ -2641,6 +2811,47 @@ int main(int argc, char **argv)
             check(p->track[0].ugen.seed == 42u && !proj_pattern_has_lanes(pat),
                   "grouped GEN undo restores both ugen.seed and empty pattern");
         }
+    }
+
+    /* midi-5: live recording near loop end with 1/32 quantise must wrap to
+     * step 0 with negative nudge instead of growing a 16-step pattern to 17. */
+    {
+        static proj_pattern_t pat;
+        composer_ui_state_t st;
+        uint32_t nt = 0;
+        const seq_lane_step_t *lc;
+
+        memset(&pat, 0, sizeof pat);
+        proj_pattern_clear(&pat);
+        pat.lanes.zoom = SEQ_LANE_ZOOM_16;
+        pat.length = 16u * PROJ_STEP_TICKS;
+        composer_ui_state_init(&st);
+        st.rec_quantise = REC_QUANT_32;
+        st.rec_looper_active = 0;
+        check(composer_rec_live_note_on(&st, &pat, 372u, 60u, 100u, &nt) == 0,
+              "midi-5: live note-on at loop end succeeds");
+        check(pat.lanes.steps == 16u,
+              "midi-5: 16-step pattern stays 16 steps (not 17)");
+        lc = seq_lane_cell_const(&pat.lanes, 0, 0);
+        check(lc && (lc->flags & SEQ_LANE_FLAG_ON) && lc->note == 60u &&
+              lc->nudge == -50,
+              "midi-5: loop-end note wraps to step 0 with nudge=-50");
+        check(composer_rec_live_note_off(&pat, nt, 60u, 48u) == 0,
+              "midi-5: live note-off finds wrapped step 0");
+
+        /* Zoom 1/8 + REC_QUANT_OFF at tick 744 (final half-step of 16x48=768). */
+        proj_pattern_clear(&pat);
+        pat.lanes.zoom = SEQ_LANE_ZOOM_8;
+        pat.length = 16u * 48u;
+        st.rec_quantise = REC_QUANT_OFF;
+        check(composer_rec_live_note_on(&st, &pat, 744u, 64u, 100u, &nt) == 0,
+              "midi-5: 1/8 zoom loop-end note-on succeeds");
+        check(pat.lanes.steps == 16u,
+              "midi-5: 1/8 zoom stays 16 steps (not 17)");
+        lc = seq_lane_cell_const(&pat.lanes, 0, 0);
+        check(lc && (lc->flags & SEQ_LANE_FLAG_ON) && lc->note == 64u &&
+              lc->nudge == -50,
+              "midi-5: 1/8 zoom wraps to step 0 with nudge=-50");
     }
 
     printf("%d composer checks, %d failures\n", checks, failures);

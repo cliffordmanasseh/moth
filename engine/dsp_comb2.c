@@ -318,9 +318,13 @@ ENGINE_RAMFUNC void dsp_comb2_process(dsp_comb2_t *c, float *restrict buf,
             for (uint32_t i = 0; i < frames; i++) {
                 float in = buf[i];
                 float mod = pm * dsp_tanh_approx(in * 2.0f);
-                float wet = comb_read(line, mask, size_f,
-                                      (float)w - delay - mod);
+                float d = delay + mod;
+                float wet;
                 float y;
+
+                if (d < 1.0f) d = 1.0f;
+                else if (d > size_f - 2.0f) d = size_f - 2.0f;
+                wet = comb_read(line, mask, size_f, (float)w - d);
 
                 lp = dsp_flushf(lp * one_m_damp + wet * damp);
                 wet = lp;
@@ -335,9 +339,13 @@ ENGINE_RAMFUNC void dsp_comb2_process(dsp_comb2_t *c, float *restrict buf,
             for (uint32_t i = 0; i < frames; i++) {
                 float in = buf[i];
                 float mod = pm * dsp_tanh_approx(in * 2.0f);
-                float wet = comb_read(line, mask, size_f,
-                                      (float)w - delay - mod);
+                float d = delay + mod;
+                float wet;
                 float q, z, t, y;
+
+                if (d < 1.0f) d = 1.0f;
+                else if (d > size_f - 2.0f) d = size_f - 2.0f;
+                wet = comb_read(line, mask, size_f, (float)w - d);
 
                 lp = dsp_flushf(lp * one_m_damp + wet * damp);
                 q = lp;

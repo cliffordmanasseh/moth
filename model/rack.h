@@ -87,8 +87,11 @@ void rack_restore_service(void);
 void rack_reset_meta(void);
 
 /* Control-context live-engine sync (main installs the audio engine so an
- * unload can update the tracks' `sample` params). */
+ * unload can update the tracks' `sample` params; an optional command sink
+ * routes the update through g_cmd instead of touching engine_t from main). */
 void rack_bind_engine(engine_t *e);
+typedef void (*rack_param_fn)(void *user, int track, int param, float val);
+void rack_set_param_sink(rack_param_fn fn, void *user);
 
 /* Control-context reference remap helpers used by model/project.c.  They
  * are public so the project round-trip test can assert the exact rule. */

@@ -8,6 +8,7 @@
 #include "../env_ext.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 /* Control/block-rate code is compiled for size on the board (flash is the
@@ -100,11 +101,14 @@ static const sample_entry_t s_silent_entry = {
     .slices = { { 0, 32 } }
 };
 
+static _Atomic uint32_t s_pool_gen;
+
 void sample_pool_reset(void)
 {
     s_pool_allocated_words = 0;
     s_pool_count = 0;
     memset(s_entries, 0, sizeof s_entries);
+    atomic_fetch_add_explicit(&s_pool_gen, 1u, memory_order_release);
 }
 
 int sample_pool_count(void)
@@ -265,6 +269,7 @@ SMP_COLD int sample_pool_remove(int slot)
     for (i = slot; i < s_pool_count - 1; i++) s_entries[i] = s_entries[i + 1];
     memset(&s_entries[s_pool_count - 1], 0, sizeof s_entries[0]);
     s_pool_count--;
+    atomic_fetch_add_explicit(&s_pool_gen, 1u, memory_order_release);
     return s_pool_count;
 }
 
@@ -275,22 +280,29 @@ SMP_COLD int sample_pool_set_eco(int id, int eco)
 
     if (!e) return -1;
     if (!eco) {
-        if (e->pcm) { e->eco = 0; return 0; }
+        if (e->pcm) {
+            e->eco = 0;
+            atomic_fetch_add_explicit(&s_pool_gen, 1u, memory_order_release);
+            return 0;
+        }
         return -1;              /* needs the source file (rack reload) */
     }
     if (e->eco) return 0;
     if (!e->pcm || !e->pcm_dec) return -1;
     dec = e->dec_frames * (uint32_t)e->channels;
-    e->pcm = NULL;
+    /* Publish eco = 1 before clearing pcm so an audio preemption sees pcm_dec. */
     e->eco = 1;
+    atomic_signal_fence(memory_order_release);
+    atomic_fetch_add_explicit(&s_pool_gen, 1u, memory_order_release);
+    e->pcm = NULL;
     e->words = dec;
     sample_pool_compact();
+    atomic_fetch_add_explicit(&s_pool_gen, 1u, memory_order_release);
     return 0;
 }
 
-SMP_COLD int sample_pool_rebuild_dec(int id)
+static SMP_COLD int sample_pool_rebuild_dec_entry(sample_entry_t *entry)
 {
-    sample_entry_t *entry = sample_pool_get_mut(id);
     uint32_t ch, k;
 
     if (!entry || !entry->pcm || entry->frames == 0 ||
@@ -324,7 +336,15 @@ SMP_COLD int sample_pool_rebuild_dec(int id)
                 (int16_t)(sum >= 0.0f ? (sum + 0.5f) : (sum - 0.5f));
         }
     }
+    return 0;
+}
+
+SMP_COLD int sample_pool_rebuild_dec(int id)
+{
+    int rc = sample_pool_rebuild_dec_entry(sample_pool_get_mut(id));
+    if (rc != 0) return rc;
     sample_pool_build_overview(id);
+    atomic_fetch_add_explicit(&s_pool_gen, 1u, memory_order_release);
     return 0;
 }
 
@@ -534,7 +554,6 @@ SMP_COLD static int sample_pool_install(int id, const int16_t *pcm, uint32_t fra
         entry->channels = channels;
         entry->sample_rate = sr;
         entry->root_note = root_note ? root_note : 60;
-        entry->in_use = 1;
         entry->eco = 0;
         entry->words = total;
         entry->slice_count = 1;
@@ -546,11 +565,16 @@ SMP_COLD static int sample_pool_install(int id, const int16_t *pcm, uint32_t fra
     memcpy(entry->pcm, pcm,
            (size_t)frames * channels * sizeof(int16_t));
 
-    (void)sample_pool_rebuild_dec(id);
+    (void)sample_pool_rebuild_dec_entry(entry);
 
+    /* Publish PCM & decimated copy before exposing entry->in_use to audio ISR. */
+    atomic_signal_fence(memory_order_release);
+    entry->in_use = 1;
+    sample_pool_build_overview(id);
     sample_pool_transients(id);
     sample_pool_auto_slice(id, SAMPLE_MAX_SLICES);
     entry->auto_applied = 0xFFu;   /* load default, not an AUTO knob result */
+    atomic_fetch_add_explicit(&s_pool_gen, 1u, memory_order_release);
     return id;
 }
 
@@ -632,12 +656,12 @@ static int smp_roundf(float v)
     return (int)(v + (v < 0.0f ? -0.5f : 0.5f));
 }
 
-static void smp_env_default(smp_env_pack_t *x)
+static SMP_COLD void smp_env_default(smp_env_pack_t *x)
 {
     memcpy(x, &s_env_default, sizeof *x);
 }
 
-static void smp_env_ensure(int track)
+static SMP_COLD void smp_env_ensure(int track)
 {
     if (track < 0 || track >= ENGINE_MAX_TRACKS) return;
     if (smp_envx[track].ver != SMP_ENV_BLOB_VERSION) {
@@ -646,11 +670,19 @@ static void smp_env_ensure(int track)
     }
 }
 
-void smp_env_reset(int track)
+SAMPLE_ENTRY_SECTION
+static float s_par_cache[ENGINE_MAX_TRACKS][9];
+SAMPLE_ENTRY_SECTION
+static uint8_t s_par_slot[ENGINE_MAX_TRACKS];
+SAMPLE_ENTRY_SECTION
+static uint8_t s_par_valid[ENGINE_MAX_TRACKS];
+
+SMP_COLD void smp_env_reset(int track)
 {
     if (track < 0 || track >= ENGINE_MAX_TRACKS) return;
     smp_env_default(&smp_envx[track]);
     s_smp_curve_valid[track] = 0;
+    s_par_valid[track] = 0;
 }
 
 SMP_COLD void smp_env_set(int track, int target, int field, float value)
@@ -735,7 +767,7 @@ SMP_COLD float smp_env_get(int track, int target, int field)
     }
 }
 
-int smp_env_export(int track, uint8_t *buf, int len)
+SMP_COLD int smp_env_export(int track, uint8_t *buf, int len)
 {
     if (!buf || len < SMP_ENV_BLOB_BYTES || track < 0 ||
         track >= ENGINE_MAX_TRACKS)
@@ -747,7 +779,7 @@ int smp_env_export(int track, uint8_t *buf, int len)
     return 0;
 }
 
-int smp_env_import(int track, const uint8_t *buf, int len)
+SMP_COLD int smp_env_import(int track, const uint8_t *buf, int len)
 {
     smp_env_pack_t *x;
     int i;
@@ -777,7 +809,7 @@ int smp_env_import(int track, const uint8_t *buf, int len)
     return 0;
 }
 
-static __attribute__((noinline)) void smp_env_curve_build(int track)
+static SMP_COLD __attribute__((noinline)) void smp_env_curve_build(int track)
 {
     const smp_env_pack_t *x;
     int target;
@@ -811,7 +843,8 @@ static int smp_env_invert_bit(int track, int target)
     return (smp_envx[track].inv & (uint8_t)(1u << (unsigned)target)) ? 1 : 0;
 }
 
-/* 1 when the pitch target is configured (anything but an all-zero table). */
+/* 1 when the pitch target is configured.  smp_env_set clamps D and R to
+ * >= 1 ms, so zeroing all pitch fields leaves d_ms == 1 && r_ms == 1. */
 static int smp_pitch_active(int track)
 {
     const smp_env_pack_t *x;
@@ -819,21 +852,14 @@ static int smp_pitch_active(int track)
     smp_env_ensure(track);
     x = &smp_envx[track];
     return (x->a_ms[SMP_ENV_PITCH] || x->h_ms[SMP_ENV_PITCH] ||
-            x->d_ms[SMP_ENV_PITCH] || x->r_ms[SMP_ENV_PITCH] ||
+            x->d_ms[SMP_ENV_PITCH] > 1u || x->r_ms[SMP_ENV_PITCH] > 1u ||
             x->sus[SMP_ENV_PITCH]) ? 1 : 0;
 }
 
 /* Mirror the nine target-switched engine params into the packed table when
  * the operator edits them.  A target switch alone does not overwrite the
  * new target's stored envelope; the UI pushes that target's values. */
-SAMPLE_ENTRY_SECTION
-static float s_par_cache[ENGINE_MAX_TRACKS][9];
-SAMPLE_ENTRY_SECTION
-static uint8_t s_par_slot[ENGINE_MAX_TRACKS];
-SAMPLE_ENTRY_SECTION
-static uint8_t s_par_valid[ENGINE_MAX_TRACKS];
-
-static __attribute__((noinline)) void smp_mirror_params(int track, const float *p)
+static SMP_COLD __attribute__((noinline)) void smp_mirror_params(int track, const float *p)
 {
     static const int fields[9] = {
         ENVX_A, ENVX_D, ENVX_S, ENVX_R, ENVX_HOLD,
@@ -908,6 +934,7 @@ typedef struct {
     float env_t;                /* seconds since note-on                */
     float rel_t;                /* -1 while held                        */
     float rel_level;
+    float pitch_rel_level;
     float env_level;
     float env_start;
     float env_step;
@@ -924,11 +951,14 @@ typedef struct {
     float cents_st;
     const sample_entry_t *c_entry;
     uint32_t c_total;
+    uint32_t c_pool_gen;
+    uint32_t c_epoch;
     float c_smp, c_lm, c_ls, c_le, c_xf, c_st, c_en, c_sl, c_as;
     float c_tune, c_fine, c_ratio;
     uint8_t c_note;
     uint8_t c_ratio_ok;
     uint8_t c_setup_ok;
+    uint8_t c_eco;
 
     /* 2-grain overlap-add granular state (zero cost when grain_on == 0). */
     uint8_t grain_on;
@@ -961,8 +991,10 @@ _Static_assert(sizeof(sample_voice_t) <= ENGINE_MAX_VOICE_BYTES,
 #define SAMPLE_SCRATCH_CAP 512u
 #endif
 _Alignas(16) static int16_t s_scratch[SAMPLE_SCRATCH_CAP];   /* mono fold for the mixer path */
+#if SAMPLE_ENABLE_SINC_STEREO
 _Alignas(16) static int16_t s_scratch_l[SAMPLE_SCRATCH_CAP]; /* true-stereo API left          */
 _Alignas(16) static int16_t s_scratch_r[SAMPLE_SCRATCH_CAP]; /* true-stereo API right         */
+#endif
 
 /* ------------------------------------------------------------- helpers --- */
 
@@ -970,7 +1002,8 @@ static inline int16_t sample_read_pcm(const sample_entry_t *entry, uint8_t use_d
 {
     const int16_t *buf = (use_dec || entry->eco) ? entry->pcm_dec : entry->pcm;
     uint32_t max_f = (use_dec || entry->eco) ? entry->dec_frames : entry->frames;
-    if (f >= max_f) f = max_f ? (max_f - 1u) : 0;
+    if (!buf || max_f == 0u) return 0;
+    if (f >= max_f) f = max_f - 1u;
 
     if (entry->channels == 1) {
         return buf[f];
@@ -981,12 +1014,18 @@ static inline int16_t sample_read_pcm(const sample_entry_t *entry, uint8_t use_d
     }
 }
 
+#if SAMPLE_ENABLE_SINC_STEREO
 static inline void sample_read_pcm_stereo(const sample_entry_t *entry, uint8_t use_dec, uint32_t f,
                                           int16_t *out_l, int16_t *out_r)
 {
     const int16_t *buf = (use_dec || entry->eco) ? entry->pcm_dec : entry->pcm;
     uint32_t max_f = (use_dec || entry->eco) ? entry->dec_frames : entry->frames;
-    if (f >= max_f) f = max_f ? (max_f - 1u) : 0;
+    if (!buf || max_f == 0u) {
+        *out_l = 0;
+        *out_r = 0;
+        return;
+    }
+    if (f >= max_f) f = max_f - 1u;
 
     if (entry->channels == 1) {
         int16_t s = buf[f];
@@ -997,6 +1036,7 @@ static inline void sample_read_pcm_stereo(const sample_entry_t *entry, uint8_t u
         *out_r = buf[f * 2u + 1u];
     }
 }
+#endif
 
 static __attribute__((noinline)) int16_t sample_fetch_frame(const sample_voice_t *v, const sample_entry_t *entry, int32_t f)
 {
@@ -1013,6 +1053,11 @@ static __attribute__((noinline)) int16_t sample_fetch_frame(const sample_voice_t
     } else if (v->loop_mode == 1) {
         if (f < (int32_t)v->loop_start) {
             if (f < (int32_t)v->play_start) return 0;
+            if (v->direction < 0) {
+                int32_t rf = (int32_t)v->play_end - 1 - (f - (int32_t)v->play_start);
+                if (rf < (int32_t)v->play_start || rf >= (int32_t)v->play_end) return 0;
+                return sample_read_pcm(entry, v->use_decimated, (uint32_t)rf);
+            }
             return sample_read_pcm(entry, v->use_decimated, (uint32_t)f);
         }
         uint32_t len = v->loop_end - v->loop_start;
@@ -1022,38 +1067,67 @@ static __attribute__((noinline)) int16_t sample_fetch_frame(const sample_voice_t
             uint32_t P = len - xfade;
             if (P == 0) P = 1;
             uint32_t k = (uint32_t)(f - (int32_t)v->loop_start) % P;
-            if (k < P - xfade) {
-                return sample_read_pcm(entry, v->use_decimated, v->loop_start + xfade + k);
+            if (v->direction > 0) {
+                if (k < P - xfade) {
+                    return sample_read_pcm(entry, v->use_decimated, v->loop_start + xfade + k);
+                } else {
+                    uint32_t d = k - (P - xfade);
+                    float alpha = (float)d / (float)xfade;
+                    float s_end = (float)sample_read_pcm(entry, v->use_decimated, v->loop_end - xfade + d);
+                    float s_st = (float)sample_read_pcm(entry, v->use_decimated, v->loop_start + d);
+                    float b = (1.0f - alpha) * s_end + alpha * s_st;
+                    return (int16_t)(b >= 0.0f ? (b + 0.5f) : (b - 0.5f));
+                }
             } else {
-                uint32_t d = k - (P - xfade);
-                float alpha = (float)d / (float)xfade;
-                float s_end = (float)sample_read_pcm(entry, v->use_decimated, v->loop_end - xfade + d);
-                float s_st = (float)sample_read_pcm(entry, v->use_decimated, v->loop_start + d);
-                float b = (1.0f - alpha) * s_end + alpha * s_st;
-                return (int16_t)(b >= 0.0f ? (b + 0.5f) : (b - 0.5f));
+                if (k < P - xfade) {
+                    return sample_read_pcm(entry, v->use_decimated, v->loop_end - 1u - xfade - k);
+                } else {
+                    uint32_t d = k - (P - xfade);
+                    float alpha = (float)d / (float)xfade;
+                    float s_st = (float)sample_read_pcm(entry, v->use_decimated, v->loop_start + xfade - 1u - d);
+                    float s_end = (float)sample_read_pcm(entry, v->use_decimated, v->loop_end - 1u - d);
+                    float b = (1.0f - alpha) * s_st + alpha * s_end;
+                    return (int16_t)(b >= 0.0f ? (b + 0.5f) : (b - 0.5f));
+                }
             }
         } else {
             if (len == 0) len = 1;
             uint32_t k = (uint32_t)(f - (int32_t)v->loop_start) % len;
-            return sample_read_pcm(entry, v->use_decimated, v->loop_start + k);
+            uint32_t idx = (v->direction > 0) ? (v->loop_start + k)
+                                              : (v->loop_end - 1u - k);
+            return sample_read_pcm(entry, v->use_decimated, idx);
         }
     } else {
         if (f < (int32_t)v->loop_start) {
             if (f < (int32_t)v->play_start) return 0;
+            if (v->direction < 0) {
+                int32_t rf = (int32_t)v->play_end - 1 - (f - (int32_t)v->play_start);
+                if (rf < (int32_t)v->play_start || rf >= (int32_t)v->play_end) return 0;
+                return sample_read_pcm(entry, v->use_decimated, (uint32_t)rf);
+            }
             return sample_read_pcm(entry, v->use_decimated, (uint32_t)f);
         }
         uint32_t len = v->loop_end - v->loop_start;
         if (len == 0) len = 1;
         uint32_t cycle = len << 1;
         uint32_t k = (uint32_t)(f - (int32_t)v->loop_start) % cycle;
-        if (k < len) {
-            return sample_read_pcm(entry, v->use_decimated, v->loop_start + k);
+        if (v->direction > 0) {
+            if (k < len) {
+                return sample_read_pcm(entry, v->use_decimated, v->loop_start + k);
+            } else {
+                return sample_read_pcm(entry, v->use_decimated, v->loop_end - (k - len));
+            }
         } else {
-            return sample_read_pcm(entry, v->use_decimated, v->loop_end - (k - len));
+            if (k < len) {
+                return sample_read_pcm(entry, v->use_decimated, v->loop_end - 1u - k);
+            } else {
+                return sample_read_pcm(entry, v->use_decimated, v->loop_start + (k - len));
+            }
         }
     }
 }
 
+#if SAMPLE_ENABLE_SINC_STEREO
 static __attribute__((noinline)) void sample_fetch_frame_stereo(const sample_voice_t *v, const sample_entry_t *entry,
                                              int32_t f, int16_t *out_l, int16_t *out_r)
 {
@@ -1077,6 +1151,16 @@ static __attribute__((noinline)) void sample_fetch_frame_stereo(const sample_voi
                 *out_r = 0;
                 return;
             }
+            if (v->direction < 0) {
+                int32_t rf = (int32_t)v->play_end - 1 - (f - (int32_t)v->play_start);
+                if (rf < (int32_t)v->play_start || rf >= (int32_t)v->play_end) {
+                    *out_l = 0;
+                    *out_r = 0;
+                    return;
+                }
+                sample_read_pcm_stereo(entry, v->use_decimated, (uint32_t)rf, out_l, out_r);
+                return;
+            }
             sample_read_pcm_stereo(entry, v->use_decimated, (uint32_t)f, out_l, out_r);
             return;
         }
@@ -1087,29 +1171,57 @@ static __attribute__((noinline)) void sample_fetch_frame_stereo(const sample_voi
             uint32_t P = len - xfade;
             if (P == 0) P = 1;
             uint32_t k = (uint32_t)(f - (int32_t)v->loop_start) % P;
-            if (k < P - xfade) {
-                sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + xfade + k, out_l, out_r);
+            if (v->direction > 0) {
+                if (k < P - xfade) {
+                    sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + xfade + k, out_l, out_r);
+                } else {
+                    uint32_t d = k - (P - xfade);
+                    float alpha = (float)d / (float)xfade;
+                    int16_t el, er, sl, sr;
+                    sample_read_pcm_stereo(entry, v->use_decimated, v->loop_end - xfade + d, &el, &er);
+                    sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + d, &sl, &sr);
+                    float bl = (1.0f - alpha) * (float)el + alpha * (float)sl;
+                    float br = (1.0f - alpha) * (float)er + alpha * (float)sr;
+                    *out_l = (int16_t)(bl >= 0.0f ? (bl + 0.5f) : (bl - 0.5f));
+                    *out_r = (int16_t)(br >= 0.0f ? (br + 0.5f) : (br - 0.5f));
+                }
             } else {
-                uint32_t d = k - (P - xfade);
-                float alpha = (float)d / (float)xfade;
-                int16_t el, er, sl, sr;
-                sample_read_pcm_stereo(entry, v->use_decimated, v->loop_end - xfade + d, &el, &er);
-                sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + d, &sl, &sr);
-                float bl = (1.0f - alpha) * (float)el + alpha * (float)sl;
-                float br = (1.0f - alpha) * (float)er + alpha * (float)sr;
-                *out_l = (int16_t)(bl >= 0.0f ? (bl + 0.5f) : (bl - 0.5f));
-                *out_r = (int16_t)(br >= 0.0f ? (br + 0.5f) : (br - 0.5f));
+                if (k < P - xfade) {
+                    sample_read_pcm_stereo(entry, v->use_decimated, v->loop_end - 1u - xfade - k, out_l, out_r);
+                } else {
+                    uint32_t d = k - (P - xfade);
+                    float alpha = (float)d / (float)xfade;
+                    int16_t sl, sr, el, er;
+                    sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + xfade - 1u - d, &sl, &sr);
+                    sample_read_pcm_stereo(entry, v->use_decimated, v->loop_end - 1u - d, &el, &er);
+                    float bl = (1.0f - alpha) * (float)sl + alpha * (float)el;
+                    float br = (1.0f - alpha) * (float)sr + alpha * (float)er;
+                    *out_l = (int16_t)(bl >= 0.0f ? (bl + 0.5f) : (bl - 0.5f));
+                    *out_r = (int16_t)(br >= 0.0f ? (br + 0.5f) : (br - 0.5f));
+                }
             }
         } else {
             if (len == 0) len = 1;
             uint32_t k = (uint32_t)(f - (int32_t)v->loop_start) % len;
-            sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + k, out_l, out_r);
+            uint32_t idx = (v->direction > 0) ? (v->loop_start + k)
+                                              : (v->loop_end - 1u - k);
+            sample_read_pcm_stereo(entry, v->use_decimated, idx, out_l, out_r);
         }
     } else {
         if (f < (int32_t)v->loop_start) {
             if (f < (int32_t)v->play_start) {
                 *out_l = 0;
                 *out_r = 0;
+                return;
+            }
+            if (v->direction < 0) {
+                int32_t rf = (int32_t)v->play_end - 1 - (f - (int32_t)v->play_start);
+                if (rf < (int32_t)v->play_start || rf >= (int32_t)v->play_end) {
+                    *out_l = 0;
+                    *out_r = 0;
+                    return;
+                }
+                sample_read_pcm_stereo(entry, v->use_decimated, (uint32_t)rf, out_l, out_r);
                 return;
             }
             sample_read_pcm_stereo(entry, v->use_decimated, (uint32_t)f, out_l, out_r);
@@ -1119,13 +1231,22 @@ static __attribute__((noinline)) void sample_fetch_frame_stereo(const sample_voi
         if (len == 0) len = 1;
         uint32_t cycle = len << 1;
         uint32_t k = (uint32_t)(f - (int32_t)v->loop_start) % cycle;
-        if (k < len) {
-            sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + k, out_l, out_r);
+        if (v->direction > 0) {
+            if (k < len) {
+                sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + k, out_l, out_r);
+            } else {
+                sample_read_pcm_stereo(entry, v->use_decimated, v->loop_end - (k - len), out_l, out_r);
+            }
         } else {
-            sample_read_pcm_stereo(entry, v->use_decimated, v->loop_end - (k - len), out_l, out_r);
+            if (k < len) {
+                sample_read_pcm_stereo(entry, v->use_decimated, v->loop_end - 1u - k, out_l, out_r);
+            } else {
+                sample_read_pcm_stereo(entry, v->use_decimated, v->loop_start + (k - len), out_l, out_r);
+            }
         }
     }
 }
+#endif
 
 /* ----------------------------------------------------------- vtable hooks --- */
 
@@ -1195,7 +1316,9 @@ SMP_COLD static void sample_note_on(void *state, const void *track_cache, const 
     v->env_t = 0.0f;
     v->rel_t = -1.0f;
     v->rel_level = 0.0f;
+    v->pitch_rel_level = 0.0f;
     v->env_level = 0.0f;
+    v->c_epoch = 0xFFFFFFFEu;
     v->env_start = 0.0f;
     v->env_step = 0.0f;
     v->pitch_start = 0.0f;
@@ -1271,8 +1394,17 @@ static void sample_note_off(void *state, const float *p, int note)
     (void)p;
     (void)note;
     if (v->active && !v->done && v->rel_t < 0.0f) {
+        const env_curve_t *ca = smp_env_curve_get(v->track, SMP_ENV_AMP);
         v->rel_t = 0.0f;
-        v->rel_level = v->env_level;
+        /* Latch raw (uninverted) envelope levels for AMP and PITCH separately
+         * so release does not double-invert AMP or inject AMP level into PITCH. */
+        v->rel_level = env_eval(ca, v->env_t, -1.0f, 0.0f);
+        if (smp_pitch_active(v->track)) {
+            const env_curve_t *cp = smp_env_curve_get(v->track, SMP_ENV_PITCH);
+            v->pitch_rel_level = env_eval(cp, v->env_t, -1.0f, 0.0f);
+        } else {
+            v->pitch_rel_level = 0.0f;
+        }
     }
 }
 
@@ -1397,6 +1529,8 @@ const sample_entry_t *sample_prepare_setup(sample_voice_t *v, const float *p,
     }
     v->c_entry = entry;
     v->c_total = *total_frames;
+    v->c_pool_gen = atomic_load_explicit(&s_pool_gen, memory_order_acquire);
+    v->c_eco = entry->eco;
     v->c_smp = p[SMP_PARAM_SAMPLE];
     v->c_as = p[SMP_PARAM_AUTO_SLICE];
     v->c_lm = p[SMP_PARAM_LOOP_MODE];
@@ -1416,6 +1550,7 @@ void sample_fetch_slow(const sample_voice_t *v, const sample_entry_t *entry,
                        const int16_t *buf, int32_t base_frame,
                        uint32_t span_frames)
 {
+#if SAMPLE_ENABLE_SINC_STEREO
     if (v->stereo) {
         int16_t l, r;
 
@@ -1425,7 +1560,9 @@ void sample_fetch_slow(const sample_voice_t *v, const sample_entry_t *entry,
             s_scratch_r[j] = r;
             s_scratch[j] = (int16_t)(((int32_t)l + (int32_t)r) >> 1);
         }
-    } else if (v->direction > 0 && v->loop_mode == 1 &&
+    } else
+#endif
+    if (v->direction > 0 && v->loop_mode == 1 &&
                v->xfade_len == 0 && entry->channels == 1 &&
                base_frame >= (int32_t)v->loop_start &&
                v->loop_end > v->loop_start) {
@@ -1608,6 +1745,8 @@ ENGINE_RAMFUNC_HI static void sample_prepare(void *state, uint32_t frames, const
     }
 
     if (v->c_setup_ok && v->c_entry && v->c_entry->in_use &&
+        v->c_pool_gen == atomic_load_explicit(&s_pool_gen, memory_order_acquire) &&
+        v->c_eco == v->c_entry->eco &&
         p[SMP_PARAM_SAMPLE] == v->c_smp &&
         p[SMP_PARAM_AUTO_SLICE] == v->c_as &&
         p[SMP_PARAM_LOOP_MODE] == v->c_lm &&
@@ -1633,24 +1772,36 @@ ENGINE_RAMFUNC_HI static void sample_prepare(void *state, uint32_t frames, const
 
     if (v->phase < (((uint64_t)v->play_start) << 32))
         v->phase = ((uint64_t)v->play_start) << 32;
-    if ((v->phase >> 32) >= v->play_end)
-        v->phase = ((uint64_t)(v->play_end > 0 ? v->play_end - 1u : 0)) << 32;
-
-    if (v->loop_mode == 1 && v->xfade_len == 0 && v->direction > 0 &&
-        v->loop_end > v->loop_start &&
-        (uint32_t)(v->phase >> 32) >= v->loop_end) {
+    if (v->loop_mode == SMP_LOOP_OFF) {
+        if ((v->phase >> 32) >= v->play_end)
+            v->phase = ((uint64_t)(v->play_end > 0 ? v->play_end - 1u : 0)) << 32;
+    } else if (v->loop_mode == SMP_LOOP_FWD && v->loop_end > v->loop_start) {
         uint32_t len = v->loop_end - v->loop_start;
+        uint32_t xfade = v->xfade_len;
+        if (xfade >= (len >> 1)) xfade = len >> 1;
+        uint32_t P = (xfade > 0u) ? (len - xfade) : len;
+        if (P == 0u) P = 1u;
         uint32_t cur_p = (uint32_t)(v->phase >> 32);
-        uint32_t k = (cur_p - v->loop_start) % len;
-
-        v->phase = (((uint64_t)(v->loop_start + k)) << 32) |
-                   (v->phase & 0xFFFFFFFFu);
+        if (cur_p >= v->loop_start + P) {
+            uint32_t k = (cur_p - v->loop_start) % P;
+            v->phase = (((uint64_t)(v->loop_start + k)) << 32) |
+                       (v->phase & 0xFFFFFFFFu);
+        }
+    } else if (v->loop_mode == SMP_LOOP_PPONG && v->loop_end > v->loop_start) {
+        uint32_t len = v->loop_end - v->loop_start;
+        uint32_t cycle = len << 1;
+        uint32_t cur_p = (uint32_t)(v->phase >> 32);
+        if (cycle > 0u && cur_p >= v->loop_start + cycle) {
+            uint32_t k = (cur_p - v->loop_start) % cycle;
+            v->phase = (((uint64_t)(v->loop_start + k)) << 32) |
+                       (v->phase & 0xFFFFFFFFu);
+        }
     }
 
     /* Pitch envelope first: the ratio for this block depends on it. */
     if (smp_pitch_active(v->track)) {
         const env_curve_t *cp = smp_env_curve_get(v->track, SMP_ENV_PITCH);
-        float rl = v->rel_t >= 0.0f ? v->rel_level : 0.0f;
+        float rl = v->rel_t >= 0.0f ? v->pitch_rel_level : 0.0f;
         float t0 = v->env_t;
         float t1 = t0 + dt;
         float e0, e1;
@@ -1705,19 +1856,29 @@ ENGINE_RAMFUNC_HI static void sample_prepare(void *state, uint32_t frames, const
     v->env_t += dt;
     if (v->rel_t >= 0.0f) v->rel_t += dt;
 
-    /* Voice gain: level * velocity depth * choke fade. */
+    /* Voice gain: level * velocity depth * choke fade (ramped per sample). */
     {
         float vel_gain = 1.0f - p[SMP_PARAM_VEL_AMP] +
                          p[SMP_PARAM_VEL_AMP] * v->vel;
         float base_gain = p[SMP_PARAM_LEVEL] * vel_gain;
 
         if (v->fading) {
-            base_gain *= v->fade;
-            v->fade -= v->fade_step * (float)frames;
-            if (v->fade <= 0.0f) {
-                v->fade = 0.0f;
+            float f0 = v->fade;
+            float f1 = f0 - v->fade_step * (float)frames;
+            float e0, e1;
+            float inv_n = (frames == ENGINE_BLOCK_FRAMES)
+                              ? (1.0f / (float)ENGINE_BLOCK_FRAMES)
+                              : (1.0f / (float)frames);
+
+            if (f1 <= 0.0f) {
+                f1 = 0.0f;
                 v->done = 2u;
             }
+            e0 = v->env_start * f0;
+            e1 = v->env_level * f1;
+            v->env_start = e0;
+            v->env_step = (e1 - e0) * inv_n;
+            v->fade = f1;
         }
         v->gain = base_gain;
     }
@@ -1763,10 +1924,10 @@ ENGINE_RAMFUNC_HI static void sample_prepare(void *state, uint32_t frames, const
         uint32_t cur_frac = (uint32_t)(v->phase & 0xFFFFFFFFu);
 #if PLAY
         int32_t base_frame = (int32_t)cur_pos;
-        uint32_t span_frames = (uint32_t)((float)frames * (v->use_decimated ? ratio * 2.0f : ratio)) + 3u;
+        uint32_t span_frames = (uint32_t)((float)frames * ratio) + 3u;
 #else
         int32_t base_frame = (int32_t)cur_pos - 3;
-        uint32_t span_frames = (uint32_t)((float)frames * (v->use_decimated ? ratio * 2.0f : ratio)) + 12u;
+        uint32_t span_frames = (uint32_t)((float)frames * ratio) + 12u;
 #endif
         int fast_path = 0;
         uint32_t fast_src_frame = 0;
@@ -1774,8 +1935,10 @@ ENGINE_RAMFUNC_HI static void sample_prepare(void *state, uint32_t frames, const
 
         if (span_frames > SAMPLE_SCRATCH_CAP - 12u) span_frames = SAMPLE_SCRATCH_CAP - 12u;
         {
-            float max_ratio = (float)(SAMPLE_SCRATCH_CAP - 16u) /
-                              (float)(frames > 0u ? frames : 32u);
+            float max_ratio = (frames == ENGINE_BLOCK_FRAMES)
+                ? (float)(SAMPLE_SCRATCH_CAP - 16u) * (1.0f / (float)ENGINE_BLOCK_FRAMES)
+                : (float)(SAMPLE_SCRATCH_CAP - 16u) /
+                  (float)(frames > 0u ? frames : 32u);
             if (ratio > max_ratio) ratio = max_ratio;
         }
 
@@ -1821,8 +1984,17 @@ ENGINE_RAMFUNC_HI static void sample_prepare(void *state, uint32_t frames, const
             }
         }
 
-        buf = v->use_decimated ? entry->pcm_dec : entry->pcm;
+        buf = (v->use_decimated || entry->eco) ? entry->pcm_dec : entry->pcm;
+        if (!buf) {
+            v->active = 0;
+            v->done = 1;
+            v->gain = 0.0f;
+            v->env_start = 0.0f;
+            v->env_step = 0.0f;
+            return;
+        }
         if (fast_path) {
+#if SAMPLE_ENABLE_SINC_STEREO
             if (v->stereo) {
                 const int16_t *src = buf + fast_src_frame * 2u;
                 for (uint32_t j = 0; j < span_frames; j++) {
@@ -1833,7 +2005,9 @@ ENGINE_RAMFUNC_HI static void sample_prepare(void *state, uint32_t frames, const
                     s_scratch_r[j] = (int16_t)r;
                     s_scratch[j] = (int16_t)((l + r) >> 1);
                 }
-            } else if (entry->channels == 1) {
+            } else
+#endif
+            if (entry->channels == 1) {
                 const int16_t *src = buf + fast_src_frame;
 #if defined(__arm__) && PLAY
                 if (((uintptr_t)src & 3u) == 0u &&
@@ -1913,8 +2087,22 @@ ENGINE_RAMFUNC_HI static void sample_prepare(void *state, uint32_t frames, const
     }
 }
 
+ENGINE_RAMFUNC_HI static void sample_prepare_ep(void *state, uint32_t frames,
+                                                const float *p, uint32_t epoch)
+{
+    sample_voice_t *v = state;
+
+    if (__builtin_expect(v->c_epoch != epoch, 0)) {
+        v->c_epoch = epoch;
+        if (v->active && !v->done && v->c_setup_ok)
+            smp_mirror_params((int)v->track, p);
+    }
+    sample_prepare(state, frames, p);
+}
+
 /* -------------------------------------------------- .ramfunc render loops --- */
 
+#if SAMPLE_ENABLE_SINC_STEREO
 #if PLAY
 ENGINE_FLASHFUNC void sample_sinc_render(void *state, float *restrict out,
                                        uint32_t frames, const float *params)
@@ -2018,6 +2206,7 @@ ENGINE_RAMFUNC_HI void sample_sinc_render(void *state, float *restrict out,
     }
 #endif
 }
+#endif /* SAMPLE_ENABLE_SINC_STEREO */
 
 ENGINE_RAMFUNC_HI static void sample_linear_render(void *state, float *restrict out,
                                                 uint32_t frames, const float *params)
@@ -2114,6 +2303,7 @@ ENGINE_RAMFUNC_HI static void sample_linear_render(void *state, float *restrict 
 #endif
 }
 
+#if SAMPLE_ENABLE_SINC_STEREO
 void sample_render_stereo(void *state, float *restrict out_l, float *restrict out_r,
                           uint32_t frames, const float *params)
 {
@@ -2166,6 +2356,7 @@ void sample_render_stereo(void *state, float *restrict out_l, float *restrict ou
     }
     v->blk_phase = ph;
 }
+#endif /* SAMPLE_ENABLE_SINC_STEREO */
 
 ENGINE_FLASHFUNC static void sample_silent_render(void *state, float *restrict out,
                                                 uint32_t frames, const float *params)
@@ -2311,7 +2502,11 @@ const engine_vtable_t engine_sample = {
     sample_select_render,
     sample_note_on,
     sample_note_off,
+#if PLAY
+    sample_linear_render,
+#else
     sample_sinc_render,
+#endif
     sample_level,
     sample_done,
     sample_set_param,
@@ -2319,7 +2514,7 @@ const engine_vtable_t engine_sample = {
     14,
     sample_voice_weight,
     NULL,                       /* track_prepare */
-    NULL,                       /* prepare_ep */
+    sample_prepare_ep,          /* prepare_ep */
     NULL,                       /* render_voice */
     sample_retune,
     NULL,                       /* free_state: voices reference the shared

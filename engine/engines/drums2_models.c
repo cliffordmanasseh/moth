@@ -1,6 +1,7 @@
 #include "drums2_models.h"
 
 #include "../dsp_lut.h"
+#include "../ram.h"
 
 /* ------------------------------------------------------------- models --- */
 const drum_model_desc_t drum_models[DRUM_MODEL_COUNT] = {
@@ -107,7 +108,7 @@ static const float model_core_defaults[DRUM_MODEL_COUNT][14] = {
     { 240.0f, 18.0f, 0.055f, 0.68f, 0.88f, 0.54f, 0.25f, 0.64f, 0.32f, 0.32f,  0.74f, 0.18f,  0.62f, 0.50f }
 };
 
-void drum_model_defaults(int model, float out[DRUM_PARAM_COUNT])
+ENGINE_COLD void drum_model_defaults(int model, float out[DRUM_PARAM_COUNT])
 {
     int i;
 
@@ -170,7 +171,7 @@ static float drum_round_steps(float v, float scale)
     return -(float)(int)(-v * scale + 0.5f) / scale;
 }
 
-void drum_randomize(int model, int step, float out[DRUM_PARAM_COUNT])
+ENGINE_COLD void drum_randomize(int model, int step, float out[DRUM_PARAM_COUNT])
 {
     drum_rng_t rng;
     float seed;

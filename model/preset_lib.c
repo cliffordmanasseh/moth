@@ -31,6 +31,15 @@ static preset_record_t g_banks[PRESET_LIB_ENGINES][PRESET_LIB_SLOTS] PRESET_SDRA
 static preset_bank_file_t g_io_buf PRESET_SDRAM;
 static const preset_lib_fs_t *g_fs;
 static uint8_t g_ready;
+/* A bank may be written back only when its RAM copy is the card's content:
+ * it loaded cleanly, or (factory generator) its factory slots were stored
+ * here.  A bank whose load failed is zeroed, and saving it would replace the
+ * card's 64 factory presets with empty slots. */
+static uint8_t g_bank_valid[PRESET_LIB_ENGINES];
+/* Deferred writes: banks with an unwritten request, and each bank's
+ * PRESET_SAVE_* state. */
+static uint8_t g_save_dirty;
+static uint8_t g_save_state[PRESET_LIB_ENGINES];
 
 static const char *const s_bank_paths[PRESET_LIB_ENGINES] = {
     "PRESET_W.BNK",
@@ -48,6 +57,7 @@ static void ensure_init(void)
 {
     if (g_ready) return;
     memset(g_banks, 0, sizeof g_banks);
+    memset(g_bank_valid, 0, sizeof g_bank_valid);
     g_ready = 1;
 }
 
@@ -60,7 +70,17 @@ void preset_lib_set_fs(const preset_lib_fs_t *fs)
 void preset_lib_reset(void)
 {
     memset(g_banks, 0, sizeof g_banks);
+    memset(g_bank_valid, 0, sizeof g_bank_valid);
+    g_save_dirty = 0;
+    memset(g_save_state, 0, sizeof g_save_state);
     g_ready = 1;
+}
+
+int preset_lib_bank_loaded(int bank)
+{
+    ensure_init();
+    if (bank < 0 || bank >= PRESET_LIB_ENGINES) return 0;
+    return g_bank_valid[bank] != 0;
 }
 
 int preset_lib_bank_for_engine(int engine_id)
@@ -117,6 +137,13 @@ int preset_lib_load_bank(int bank)
 
     ensure_init();
     if (bank < 0 || bank >= PRESET_LIB_ENGINES) return -1;
+    /* Until this load succeeds the RAM copy is not the card's bank (a
+     * remount with another card, a read error): it must not be saved.  A
+     * request for the old RAM copy is dropped with it.  (The caller makes
+     * sure no deferred write of this bank is in flight: g_io_buf.) */
+    g_bank_valid[bank] = 0;
+    g_save_dirty &= (uint8_t)~(1u << bank);
+    g_save_state[bank] = PRESET_SAVE_IDLE;
     if (!g_fs || !g_fs->read_file) return -1;
     engine_id = preset_lib_engine_for_bank(bank);
     if (engine_id < 0) return -1;
@@ -136,6 +163,7 @@ int preset_lib_load_bank(int bank)
         g_banks[bank][i] = g_io_buf.rec[i];
         sanitise_record(&g_banks[bank][i], engine_id, i < PRESET_LIB_FACTORY);
     }
+    g_bank_valid[bank] = 1;
     return 0;
 }
 
@@ -147,13 +175,14 @@ void preset_lib_load_all(void)
         (void)preset_lib_load_bank(b);
 }
 
-int preset_lib_save_bank(int bank)
+/* Pack the bank into g_io_buf, the file image. */
+static int pack_bank(int bank)
 {
     int engine_id, i;
 
     ensure_init();
     if (bank < 0 || bank >= PRESET_LIB_ENGINES) return -1;
-    if (!g_fs || !g_fs->write_file) return -1;
+    if (!g_bank_valid[bank]) return PRESET_LIB_ERR_NOT_LOADED;
     engine_id = preset_lib_engine_for_bank(bank);
     if (engine_id < 0) return -1;
 
@@ -167,8 +196,91 @@ int preset_lib_save_bank(int bank)
         g_io_buf.rec[i] = g_banks[bank][i];
         sanitise_record(&g_io_buf.rec[i], engine_id, i < PRESET_LIB_FACTORY);
     }
+    return 0;
+}
+
+int preset_lib_save_bank(int bank)
+{
+    int rc;
+
+    ensure_init();
+    if (bank >= 0 && bank < PRESET_LIB_ENGINES && !g_bank_valid[bank])
+        return PRESET_LIB_ERR_NOT_LOADED;
+    if (!g_fs || !g_fs->write_file) return -1;
+    rc = pack_bank(bank);
+    if (rc != 0) return rc;
     return g_fs->write_file(g_fs->user, s_bank_paths[bank], &g_io_buf,
                             (uint32_t)sizeof g_io_buf);
+}
+
+int preset_lib_request_save(int bank)
+{
+    ensure_init();
+    if (bank < 0 || bank >= PRESET_LIB_ENGINES) return -1;
+    if (!g_bank_valid[bank]) return PRESET_LIB_ERR_NOT_LOADED;
+    g_save_dirty |= (uint8_t)(1u << bank);
+    g_save_state[bank] = PRESET_SAVE_PENDING;
+    return 0;
+}
+
+int preset_lib_save_pending(void)
+{
+    int b;
+
+    for (b = 0; b < PRESET_LIB_ENGINES; b++)
+        if (g_save_dirty & (1u << b)) return b;
+    return -1;
+}
+
+int preset_lib_save_snapshot(int bank, const void **buf, uint32_t *len)
+{
+    int rc;
+
+    if (!buf || !len) return -1;
+    rc = pack_bank(bank);
+    if (rc != 0) return rc;
+    /* Edits from here on are a new request (another write). */
+    g_save_dirty &= (uint8_t)~(1u << bank);
+    *buf = &g_io_buf;
+    *len = (uint32_t)sizeof g_io_buf;
+    return 0;
+}
+
+void preset_lib_save_finish(int bank, int rc)
+{
+    if (bank < 0 || bank >= PRESET_LIB_ENGINES) return;
+    if (rc != 0) {
+        /* Not retried on its own (no endless card writes); the next
+         * request writes the whole bank again. */
+        g_save_dirty &= (uint8_t)~(1u << bank);
+        g_save_state[bank] = PRESET_SAVE_ERR;
+    } else {
+        g_save_state[bank] = (g_save_dirty & (1u << bank))
+                                 ? PRESET_SAVE_PENDING : PRESET_SAVE_DONE;
+    }
+}
+
+int preset_lib_save_state(int bank)
+{
+    if (bank < 0 || bank >= PRESET_LIB_ENGINES) return PRESET_SAVE_IDLE;
+    return g_save_state[bank];
+}
+
+int preset_lib_save_service(void)
+{
+    const void *buf;
+    uint32_t len;
+    int bank = preset_lib_save_pending();
+    int rc;
+
+    if (bank < 0) return 0;
+    rc = preset_lib_save_snapshot(bank, &buf, &len);
+    if (rc == 0)
+        rc = (g_fs && g_fs->write_file)
+                 ? g_fs->write_file(g_fs->user, s_bank_paths[bank], buf, len)
+                 : -1;
+    preset_lib_save_finish(bank, rc);
+    return 1;
 }
 
 const preset_record_t *preset_lib_get(int bank, int slot)
@@ -204,6 +316,9 @@ static int store_slot(int bank, int slot, const preset_record_t *rec,
     g_banks[bank][slot] = *rec;
     g_banks[bank][slot].used = 1;
     sanitise_record(&g_banks[bank][slot], engine_id, is_factory);
+    /* The factory generator builds a bank from scratch: what it stores is
+     * the bank, so it may be saved. */
+    if (is_factory) g_bank_valid[bank] = 1;
     return 0;
 }
 

@@ -15,6 +15,7 @@
 #include "engine.h"
 #include "engine/engines/wavetable.h"
 #include "seq/lane.h"
+#include "seq/mod/mod.h"
 #include "seq/out.h"
 #include "seq/stepseq.h"
 
@@ -1265,6 +1266,160 @@ static void test_synced_glide_bpm(void)
     }
 }
 
+typedef struct {
+    engine_t *e;
+    seq_out_state_t *st;
+} out_sink_t;
+
+static void out_sink_emit(void *user, const seq_event_t *ev)
+{
+    out_sink_t *s = user;
+
+    seq_apply_event_state(s->e, ev, s->st);
+}
+
+/* seq-4: SLIDE/TIE suppresses SEQ_EVF_OFF for the outgoing note so the lane
+ * voice retargets cleanly; seq/out.c must not leak MOD envelope held count. */
+static void test_slide_tie_mod_env_release(void)
+{
+    static engine_t eng;
+    static seq_out_state_t ost;
+    static seq_lane_pattern_t pat;
+    static seq_stepseq_t ss;
+    seq_stepseq_cfg_t cfg;
+    out_sink_t sink = { &eng, &ost };
+    mod_env_cfg_t ec;
+    float mout[MOD_DEST_COUNT];
+    float lbuf[32], rbuf[32];
+    int i, t;
+
+    engine_config_t ecfg;
+
+    engine_config_defaults(&ecfg);
+    ecfg.max_voices = 16;
+    ecfg.voice_budget = ENGINE_BUDGET_UNLIMITED;
+    ecfg.track_type[0] = (uint8_t)engine_type_find("wavetable");
+    ecfg.track_polyphony[0] = 8;
+    (void)engine_init(&eng, &ecfg);
+    engine_flush_params(&eng);
+    seq_out_state_init(&ost);
+    mod_init(44100.0f, 1u);
+
+    memset(&ec, 0, sizeof ec);
+    ec.a_ms = 1.0f;
+    ec.d_ms = 5.0f;
+    ec.s = 0.7f;
+    ec.r_ms = 5.0f;
+    ec.shape = MOD_ENV_LIN;
+    ec.trig = MOD_TRIG_RETRIG;
+    ec.loop = MOD_ENV_LOOP_OFF;
+    (void)mod_env_cfg_set(0, 0, &ec);
+
+    seq_lane_pattern_defaults(&pat);
+    pat.steps = 8;
+    pat.zoom = SEQ_LANE_ZOOM_16;
+    /* Step 0: note 60, length 200% (ties across step 1) */
+    pat.step[0][0].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][0].note = 60;
+    pat.step[0][0].velocity = 100;
+    pat.step[0][0].length = 200;
+    /* Step 1: note 64, glide 100ms, length 50% (OFF at tick 36) */
+    pat.step[0][1].flags = SEQ_LANE_FLAG_ON;
+    pat.step[0][1].note = 64;
+    pat.step[0][1].velocity = 100;
+    pat.step[0][1].glide = 10;
+    pat.step[0][1].length = 50;
+
+    seq_stepseq_cfg_defaults(&cfg);
+    cfg.track = 0;
+    seq_stepseq_bind(&ss, &pat, &cfg);
+    seq_stepseq_start(&ss, 0, out_sink_emit, &sink);
+
+    /* Advance through steps 0..1 (ticks 0..47): note ON at 0, slide at 24,
+     * note OFF at 36.  Render 1 block per tick so voices stay alive. */
+    for (t = 0; t < 48; t++) {
+        seq_stepseq_advance(&ss, 1, out_sink_emit, &sink);
+        engine_render(&eng, lbuf, rbuf, 32);
+        mod_eval_track(0, mout);
+        if (t == 26)
+            CHECK(mod_source(0, MOD_SRC_E1) > 0.0f,
+                  "seq-4: MOD E1 active during slide/tie");
+    }
+    /* Step 1 released at tick 36; advance 200 blocks (~145 ms >> 5 ms release). */
+    for (i = 0; i < 200; i++)
+        mod_eval_track(0, mout);
+    /* MOD_SRC_E1 outputs 2*level - 1, so IDLE (level == 0) is -1.0f. */
+    CHECK(mod_source(0, MOD_SRC_E1) <= -0.99f,
+          "seq-4: MOD E1 releases to IDLE after SLIDE/TIE note-off (no held leak)");
+}
+
+/* seq-15 part 1 & seq-14 part 3:
+ * - SEQ_PH_2F_1B reaches all N steps up to N=256 (cycle 4*N = 1024).
+ * - seq_stepseq_start() fires mod_step() on Step 0. */
+static void test_2f1b_long_and_step0_mod(void)
+{
+    static seq_lane_pattern_t pat;
+    static seq_stepseq_t ss;
+    seq_stepseq_cfg_t cfg;
+    uint8_t seen[256];
+    int i, visited = 0;
+
+    /* seq-15: 2F_1B on N=160 and N=256 visits every step 0..N-1. */
+    seq_lane_pool_init();
+    seq_lane_pattern_defaults(&pat);
+    (void)seq_lane_pattern_resize(&pat, 160);
+    pat.zoom = SEQ_LANE_ZOOM_16;
+    pat.playhead = SEQ_PH_2F_1B;
+    seq_stepseq_cfg_defaults(&cfg);
+    seq_stepseq_bind(&ss, &pat, &cfg);
+    seq_stepseq_start(&ss, 0, NULL, NULL);
+    CHECK(ss.seq_len == 640u, "seq-15: 2F_1B N=160 has seq_len=640");
+    memset(seen, 0, sizeof seen);
+    seen[seq_stepseq_step(&ss)] = 1;
+    for (i = 0; i < 640; i++) {
+        seq_stepseq_advance(&ss, 24, NULL, NULL);
+        seen[seq_stepseq_step(&ss)] = 1;
+    }
+    for (i = 0; i < 160; i++) visited += seen[i];
+    CHECK(visited == 160, "seq-15: 2F_1B N=160 visits all 160 steps");
+
+    (void)seq_lane_pattern_resize(&pat, 256);
+    seq_stepseq_bind(&ss, &pat, &cfg);
+    seq_stepseq_start(&ss, 0, NULL, NULL);
+    CHECK(ss.seq_len == 1024u, "seq-15: 2F_1B N=256 has seq_len=1024");
+    memset(seen, 0, sizeof seen);
+    visited = 0;
+    seen[seq_stepseq_step(&ss)] = 1;
+    for (i = 0; i < 1024; i++) {
+        seq_stepseq_advance(&ss, 24, NULL, NULL);
+        seen[seq_stepseq_step(&ss)] = 1;
+    }
+    for (i = 0; i < 256; i++) visited += seen[i];
+    CHECK(visited == 256, "seq-15: 2F_1B N=256 visits all 256 steps");
+
+    /* seq-14 part 3: Step 0 updates MOD_SRC_STEP immediately on start. */
+    (void)seq_lane_pattern_resize(&pat, 16);
+    pat.playhead = SEQ_PH_FWD;
+    seq_stepseq_bind(&ss, &pat, &cfg);
+    {
+        mod_step_cfg_t sc;
+        float mout[MOD_DEST_COUNT];
+
+        mod_init(44100.0f, 1u);
+        memset(&sc, 0, sizeof sc);
+        sc.dir = MOD_STEP_REV;
+        sc.divider = 1u;
+        sc.smooth_ms = 0.0f;
+        (void)mod_step_cfg_set(0, &sc);
+        seq_stepseq_start(&ss, 0u, NULL, NULL);
+        mod_eval_track(0, mout);
+        /* In REV mode step 0 maps to 1.0 -> MOD_SRC_STEP outputs +1.0. */
+        CHECK(mod_source(0, MOD_SRC_STEP) > 0.9f,
+              "seq-14: Step 0 updates MOD_SRC_STEP immediately on start");
+    }
+    seq_lane_pattern_release(&pat);
+}
+
 int main(void)
 {
     test_length_survives_sanitise();
@@ -1289,6 +1444,8 @@ int main(void)
     test_mid_song_start_aligns_to_clock();
     test_boundary_edit_does_not_drop_step();
     test_start_refreshes_stale_settings();
+    test_slide_tie_mod_env_release();
+    test_2f1b_long_and_step0_mod();
     printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

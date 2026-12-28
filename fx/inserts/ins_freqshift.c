@@ -101,7 +101,7 @@ void fx_ins_freqshift_process(fx_track_insert_t *ins, float *restrict bus,
                 x2 = x1;
                 x1 = in_i;
                 y = yI * oc;
-                fbp = ins_clampf(fb * y, -8.0f, 8.0f);
+                fbp = ins_clampf(y, -8.0f, 8.0f);
                 bus[i] = dry_g * x + mix * y;
                 nc = oc * cs - os * sn;
                 ns = os * cs + oc * sn;
@@ -206,7 +206,7 @@ void fx_ins_freqshift_process(fx_track_insert_t *ins, float *restrict bus,
                 q = qd;
                 qd = yQ;
                 y = yI * oc - q * os;
-                fbp = ins_clampf(fb * y, -8.0f, 8.0f);
+                fbp = ins_clampf(y, -8.0f, 8.0f);
                 bus[i] = dry_g * x + mix * y;
                 nc = oc * cs - os * sn;
                 ns = os * cs + oc * sn;

@@ -46,7 +46,6 @@
 #include "model/session.h"
 #include "model/boundary.h"
 #include "model/sample_lib.h"
-#include "model/sample_edit.h"
 #include "model/rack.h"
 #include "model/metronome.h"
 #include "cmd.h"
@@ -359,6 +358,8 @@ extern int mount_sd(void);
 extern void project_v2_apply(void);
 extern int save_active(void);
 extern void save_service(void);
+extern int preset_bank_active(void);
+extern void preset_bank_service(void);
 extern int save_project(void);
 extern int proj_swap_apply(int is_redo);
 extern int load_project(void);

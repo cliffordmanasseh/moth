@@ -854,6 +854,246 @@ static void test_clip_new(void)
     }
 }
 
+static void test_audit_seq_model_fixes(void)
+{
+    ses_t *s = &s_a;
+    ses_bank_t *b;
+    ses_view_t v;
+    proj_project_t *p = proj_get();
+    int i, used_auto;
+
+    /* seq-3 / store-4: pre-PLAY automation (33 points + L03) survives PLAY
+     * and ses_live_sync, and empty tracks do not leak auto_slots. */
+    fresh(s);
+    proj_init(p);
+    proj_set_session(s);
+    {
+        proj_pattern_t *pat = &p->track[0].pattern[p->track[0].active];
+        int l0 = proj_lane_add(pat, PROJ_DEST_LEVEL, 0);
+        int l1 = proj_lane_add(pat, PROJ_DEST_PAN, 0);
+        int l2 = proj_lane_add(pat, PROJ_DEST_SEND_A, 0);
+
+        CHECK(l0 == 0 && l1 == 1 && l2 == 2, "seq-3: 3 lanes added");
+        for (i = 0; i < 33; i++)
+            (void)proj_lane_event_add(&pat->lane[0], (uint16_t)(i * 11),
+                                      (float)i / 32.0f);
+        (void)proj_lane_event_add(&pat->lane[2], 0, 0.5f);
+        (void)proj_lane_event_add(&pat->lane[2], 96, 0.9f);
+    }
+    CHECK(ses_transport_start(s, 0u) == SES_OK, "seq-3: start");
+    ses_transport_tick(s, 1u);
+    {
+        proj_pattern_t *pat = &p->track[0].pattern[p->track[0].active];
+
+        CHECK(pat->lane[0].used && pat->lane[0].count == 33u,
+              "seq-3: 33-point L01 survives PLAY and sync");
+        CHECK(pat->lane[2].used && pat->lane[2].count == 2u,
+              "seq-3: L03 survives PLAY and sync");
+    }
+    b = ses_active(s);
+    used_auto = 0;
+    for (i = 0; i < SES_AUTO_SLOTS; i++)
+        if (b->auto_slot[i].used) used_auto++;
+    CHECK(used_auto <= 1, "seq-3: empty tracks consume 0 auto_slots");
+    proj_set_session(NULL);
+
+    /* seq-8: STOP clip not inflated by adopt_shape; generator grow sets refill. */
+    fresh(s);
+    proj_init(p);
+    proj_set_session(s);
+    b = ses_active(s);
+    (void)make_clip_on(b, 0, 0, 1, SES_CLIP_STOP); /* 16 steps */
+    (void)make_clip_on(b, 1, 0, 4, SES_CLIP_LOOP); /* 64 steps -> pattern = 4 bars */
+    b->pat[0].clip[0] = 0;
+    b->pat[0].clip[1] = 0;
+    (void)ses_transport_start(s, 0u);
+    ses_transport_tick(s, 1u);
+    ses_live_adopt_shape(s, 0);
+    CHECK(b->clip[ses_clip_index(0, 0)].steps == 16u,
+          "seq-8: STOP clip length not inflated to 64 by adopt_shape");
+    p->track[0].ugen.source = 1u;
+    p->track[0].pattern[p->track[0].active].lanes.steps = 32u;
+    b->clip[ses_clip_index(0, 0)].end_mode = SES_CLIP_LOOP;
+    ses_live_adopt_shape(s, 0);
+    CHECK(b->clip[ses_clip_index(0, 0)].steps == 32u &&
+          ses_live_take_refill(s, 0) == 1,
+          "seq-8: generator STEPS grow triggers refill");
+    proj_set_session(NULL);
+
+    /* seq-9: ses_transport_locate backward realigns next_bar & clears resting. */
+    fresh(s);
+    b = ses_active(s);
+    (void)make_clip_on(b, 0, 0, 1, SES_CLIP_STOP);
+    (void)make_clip_on(b, 0, 1, 1, SES_CLIP_LOOP);
+    b->pat[0].clip[0] = 0;
+    b->pat[0].used = 1u;
+    b->slot[0].pat = 0;
+    b->slot[0].reps = SES_REPS_INF;
+    (void)ses_transport_start(s, 0u);
+    ses_transport_tick(s, BAR * 10u);
+    ses_transport_locate(s, 0u);
+    CHECK(s->tr.next_bar == BAR && s->tr.resting[0] == 0u,
+          "seq-9: backward locate realigns next_bar and clears resting");
+    CHECK(ses_cmd_clip_launch(s, 0, 1, 0) == SES_OK, "seq-9: queue C002");
+    ses_transport_tick(s, BAR);
+    CHECK(s->tr.playing[0] == ses_clip_index(0, 1),
+          "seq-9: queued BAR launch fires at bar 1 after locate(0)");
+
+    /* seq-10: deleting non-playing C002 keeps playing C001 alive in b->live. */
+    fresh(s);
+    b = ses_active(s);
+    (void)make_clip_on(b, 0, 0, 1, SES_CLIP_LOOP);
+    (void)make_clip_on(b, 0, 1, 1, SES_CLIP_LOOP);
+    b->pat[0].clip[0] = 0;
+    b->pat[0].used = 1u;
+    b->slot[0].pat = 0;
+    b->slot[0].reps = SES_REPS_INF;
+    (void)ses_transport_start(s, 0u);
+    CHECK(ses_cmd_clip_delete(s, 0, 1) == SES_OK, "seq-10: delete unused C002");
+    CHECK(b->live[0] == 0, "seq-10: b->live[0] stays C001");
+    ses_transport_tick(s, BAR);
+    CHECK(s->tr.playing[0] == ses_clip_index(0, 0),
+          "seq-10: C001 survives pattern wrap");
+
+    /* seq-11: queued BAR launch does not mutate b->live early, and stop_queued
+     * shows SES_TRK_QUEUED in ses_view_snapshot. */
+    fresh(s);
+    b = ses_active(s);
+    (void)ses_clip_resize(b, ses_clip_index(0, 0), 8, SEQ_LANE_ZOOM_16);
+    (void)ses_clip_resize(b, ses_clip_index(0, 1), 8, SEQ_LANE_ZOOM_16);
+    b->pat[0].clip[0] = 0;
+    b->pat[0].used = 1u;
+    b->slot[0].pat = 0;
+    b->slot[0].reps = SES_REPS_INF;
+    (void)ses_cmd_swap_quant(s, SES_QUANT_BAR);
+    (void)ses_transport_start(s, 0u);
+    CHECK(ses_cmd_clip_launch(s, 0, 1, 0) == SES_OK, "seq-11: queue C002 BAR");
+    CHECK(b->live[0] == 0, "seq-11: b->live unchanged before BAR");
+    ses_transport_tick(s, 192u); /* half-bar pattern wrap */
+    CHECK(s->tr.playing[0] == ses_clip_index(0, 0),
+          "seq-11: C002 does not trigger early on 8-step wrap");
+    ses_transport_tick(s, BAR);
+    CHECK(s->tr.playing[0] == ses_clip_index(0, 1) && b->live[0] == 1,
+          "seq-11: C002 triggers cleanly at BAR");
+    CHECK(ses_cmd_clip_stop(s, 0, 0) == SES_OK, "seq-11: queue stop");
+    CHECK(ses_view_snapshot(s, &v) == 0 && v.track_state[0] == SES_TRK_QUEUED,
+          "seq-11: stop_queued reports SES_TRK_QUEUED in view");
+
+    /* seq-12: SONG LOOP stays strictly within [loop_start..loop_end]. */
+    fresh(s);
+    b = ses_active(s);
+    (void)make_clip_on(b, 0, 0, 1, SES_CLIP_LOOP);
+    b->pat[0].clip[0] = 0;
+    b->pat[0].used = 1u;
+    b->slot[0].pat = 0; b->slot[0].reps = 1u;
+    b->slot[1].pat = SES_NONE;
+    b->slot[2].pat = 0; b->slot[2].reps = 1u;
+    b->slot[3].pat = 0; b->slot[3].reps = 1u;
+    (void)ses_cmd_play_mode(s, SES_PLAY_LOOP);
+    (void)ses_cmd_loop_range(s, 1, 2);
+    (void)ses_transport_start(s, 0u);
+    CHECK(s->tr.slot_pos == 2u, "seq-12: LOOP skips empty loop_start to slot 2");
+    ses_transport_tick(s, BAR);
+    CHECK(s->tr.slot_pos == 2u, "seq-12: LOOP wraps inside [1..2], not slot 3");
+
+    /* seq-13: SONG tempo ramp advances by elapsed ticks, not PendSV calls. */
+    fresh(s);
+    b = ses_active(s);
+    (void)make_clip_on(b, 0, 0, 1, SES_CLIP_LOOP);
+    b->pat[0].clip[0] = 0; b->pat[0].used = 1u;
+    b->slot[0].pat = 0; b->slot[0].reps = SES_REPS_INF;
+    b->bpm = 60.0f;
+    s->bpm = 60.0f;
+    s->bank[1] = *b;
+    s->bank[1].bpm = 120.0f;
+    s->bank[1].valid = 1u;
+    atomic_store_explicit(&s->standby_ready, 1u, memory_order_release);
+    (void)ses_cmd_tempo_sync(s, SES_SYNC_SONG);
+    (void)ses_cmd_swap_quant(s, SES_QUANT_NOW);
+    (void)ses_transport_start(s, 0u);
+    (void)ses_cmd_arm(s, 1);
+    ses_transport_tick(s, 10u);
+    CHECK(s->active_deck == 1u && s->tr.ramp_len == BAR, "seq-13: ramp armed");
+    for (i = 0; i < 200; i++) ses_transport_tick(s, 10u); /* dt == 0 */
+    CHECK(s->tr.ramp_pos == 0u && fabsf(ses_bpm(s) - 60.0f) < 0.01f,
+          "seq-13: zero-tick calls do not advance ramp");
+    ses_transport_tick(s, 10u + BAR / 2u);
+    CHECK(fabsf(ses_bpm(s) - 90.0f) < 0.5f, "seq-13: half bar = midpoint BPM");
+    ses_transport_tick(s, 10u + BAR);
+    CHECK(fabsf(ses_bpm(s) - 120.0f) < 0.01f && s->tr.ramp_len == 0u,
+          "seq-13: full bar completes ramp");
+
+    /* store-8: ses_file_stream_step streams SONG B when active_deck == 1. */
+    {
+        seq_persist_writer_t w;
+        ses_t *r = &s_b;
+        size_t n;
+        int ev = 1;
+
+        fresh(s);
+        s->bank[0].bpm = 100.0f;
+        s->bank[1].bpm = 142.0f;
+        s->bank[1].valid = 1u;
+        s->active_deck = 1u;
+        (void)make_clip_on(&s->bank[1], 0, 0, 1, SES_CLIP_LOOP);
+        seq_persist_writer_init(&w, s_file, sizeof s_file);
+        CHECK(ses_file_add_chunks(&w, s) == 0, "store-8: write SONG B active");
+        n = seq_persist_finish(&w);
+        fresh(r);
+        CHECK(ses_bg_begin(r, s_file, n) == SES_OK, "store-8: bg begin");
+        while (ev == 1) ev = ses_bg_step(r, 8192u);
+        CHECK(ev == 0 && fabsf(r->bank[1].bpm - 142.0f) < 0.01f &&
+              r->bank[1].clip[ses_clip_index(0, 0)].used,
+              "store-8: streamed SONG B into standby deck");
+    }
+
+    /* store-4 / verifier #71: switching stopped live clip C001 -> C002 must
+     * not leak C001's automation lanes into C002 on PLAY or adopt_autom(). */
+    {
+        static proj_project_t sp;
+        ses_bank_t *sb;
+        int c0, c1, l0;
+        proj_pattern_t *m;
+
+        fresh(s);
+        proj_init(&sp);
+        ses_attach_project(s, &sp);
+        sb = ses_active(s);
+        c0 = ses_clip_index(0, 0);
+        c1 = make_clip_on(sb, 0, 1, 1, SES_CLIP_LOOP);
+        sb->live[0] = (int16_t)c0;
+        ses_live_sync(s);
+
+        /* Edit automation on Track 0 while stopped on C001. */
+        m = &sp.track[0].pattern[sp.track[0].active];
+        l0 = proj_lane_add(m, PROJ_DEST_ENGINE, 1u);
+        CHECK(l0 >= 0 && proj_lane_event_add(&m->lane[l0], 0u, 0.75f) == 0,
+              "stopped C001: added automation lane");
+        ses_live_sync(s);
+        CHECK(sb->clip[c0].autom >= 0 && sb->clip[c1].autom < 0,
+              "stopped C001: adopted into C001 only");
+
+        /* Switch stopped live clip (and start pattern slot) to empty C002,
+         * then press PLAY on C002. */
+        sb->live[0] = (int16_t)c1;
+        sb->pat[0].clip[0] = (int16_t)c1;
+        ses_live_sync(s);
+        m = &sp.track[0].pattern[sp.track[0].active];
+        CHECK(m->lane_mask == 0u && !m->lane[0].used,
+              "stopped C001->C002: mirror clears stale C001 lanes");
+        (void)ses_transport_start(s, 0u);
+        ses_live_sync(s);
+        m = &sp.track[0].pattern[sp.track[0].active];
+        CHECK(s->tr.playing[0] == c1 && m->lane_mask == 0u && !m->lane[0].used,
+              "PLAY C002: no stale C001 automation on mirror");
+        proj_autom_bump();
+        ses_live_sync(s);
+        CHECK(sb->clip[c1].autom < 0 && sb->clip[c0].autom >= 0,
+              "PLAY C002: adopt_autom leaves C002 empty and C001 intact");
+        ses_attach_project(s, NULL);
+    }
+}
+
 int main(void)
 {
     test_longest_loop_stop();
@@ -867,6 +1107,7 @@ int main(void)
     test_track_phase();
     test_clear_undo();
     test_clip_new();
+    test_audit_seq_model_fixes();
 
     printf("session: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

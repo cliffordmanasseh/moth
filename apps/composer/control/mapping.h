@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "seq.h"
 #include "model/project.h"
+#include "fx/fx_params.h"
 
 struct engine;
 struct fx;
@@ -108,8 +109,6 @@ typedef struct composer_ui_state_s {
     uint8_t autom_dest_idx;         /* destination cursor in dest catalogue */
     int8_t autom_held_row;          /* held grid pad row 0..7 or -1 */
     int8_t autom_held_col;          /* held grid pad col 0..15 or -1 */
-    uint8_t autom_menu_open;        /* 0=normal, 1=lane menu */
-    uint8_t autom_menu_idx;         /* 0..AUTOM_MENU_COUNT-1 in lane menu */
     int8_t autom_playhead_col;      /* 0..15 on current page or -1 */
     uint16_t autom_event_mask;      /* 16-bit col mask of explicit events */
     uint8_t autom_col_row[16];      /* 0..7 quantized curve row or 0xFF */
@@ -263,9 +262,11 @@ void composer_undo_push(int track, int pat_idx, const proj_pattern_t *before,
  * project header/sections/song/macros.  Push BEFORE the edit. */
 void composer_undo_push_track(int track, uint32_t group_id, const char *label);
 void composer_undo_push_global(uint32_t group_id, const char *label);
-/* Optional app state that lives outside proj_track_t/engine/seq/fx, e.g. the
- * prepared track-compressor params.  The blob is copied at push and handed
- * back at restore; `size` must be <= 96. */
+/* Optional app state that lives outside proj_track_t/engine/seq/fx: the
+ * track FX row (sends, insert type, bypass and params).  The blob is copied
+ * at push and handed back at restore; `size` must be <=
+ * COMPOSER_UNDO_TRACK_EXTRA_MAX (a larger blob is not snapshotted). */
+#define COMPOSER_UNDO_TRACK_EXTRA_MAX (FX_PARAM_TRK_COUNT * sizeof(float))
 typedef void (*composer_undo_extra_get_fn)(int track, void *out, size_t cap);
 typedef void (*composer_undo_extra_set_fn)(int track, const void *in, size_t size);
 void composer_undo_set_track_extra(composer_undo_extra_get_fn get,
@@ -303,17 +304,6 @@ uint32_t composer_rec_looper_finish(composer_ui_state_t *st,
                                     proj_pattern_t *pat, uint32_t end_tick);
 
 /* AUTOM mode helpers. */
-enum {
-    AUTOM_MENU_MUTE = 0,
-    AUTOM_MENU_CLEAR,
-    AUTOM_MENU_DELETE,
-    AUTOM_MENU_COPY,
-    AUTOM_MENU_PASTE,
-    AUTOM_MENU_DEFAULT,
-    AUTOM_MENU_LOCK,
-    AUTOM_MENU_COUNT
-};
-
 int composer_autom_dest_count(int track_type);
 int composer_autom_dest_at(int track_type, int idx, int *out_kind,
                            uint16_t *out_addr, const char **out_name);
@@ -350,17 +340,10 @@ int composer_autom_tap_pad(composer_ui_state_t *st, proj_pattern_t *pat,
                            int col, int row, int delete_held);
 int composer_autom_draw_ramp(composer_ui_state_t *st, proj_pattern_t *pat,
                              int col_a, int row_a, int col_b, int row_b);
-/* The lane menu may materialise an empty lane when MUTE is turned; until
- * then the cell says NO DATA. */
-#define COMPOSER_HAS_AUTOM_LANE_MENU 1
-proj_lane_t *composer_autom_menu_lane(composer_ui_state_t *st,
-                                      proj_pattern_t *pat);
 /* A lane value 0..1 -> the curve bar height in px (4..107).  No event
  * (or a value outside 0..1) returns 0: the column stays empty. */
 int composer_autom_curve_h(float pv);
 
-int composer_autom_fine_adjust(composer_ui_state_t *st, proj_pattern_t *pat,
-                               int col, float norm_val);
 int composer_autom_lane_delete_all_patterns(proj_project_t *proj, int track,
                                             int lane_idx);
 int composer_autom_lane_copy(const proj_lane_t *src, proj_lane_t *clipboard);

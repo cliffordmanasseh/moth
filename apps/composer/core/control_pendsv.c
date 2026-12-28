@@ -66,6 +66,18 @@ void composer_block_prep_init(void)
 
 /* -------------------------------------------------------------- control --- */
 
+cpu_guard_acct_t g_cpu_acct;
+
+static uint32_t pendsv_clock(void *user)
+{
+    (void)user;
+#ifdef SIM_BUILD
+    return hal_timer_cycles();
+#else
+    return DWT_CYCCNT;
+#endif
+}
+
 void step_lookahead_refresh(uint32_t audio)
 {
     if (g_la.seq.running) (void)seq_la_reset(&g_la, audio);
@@ -83,20 +95,81 @@ void composer_pendsv_kick(void)
 #endif
 }
 
+static inline uint32_t pendsv_take_dirty(volatile uint32_t *p)
+{
+    if (*p == 0u) return 0u;
+    return __atomic_exchange_n(p, 0u, __ATOMIC_ACQ_REL);
+}
+
+static void pendsv_set_tempo(float bpm)
+{
+    uint32_t prev = g_la.seq.bpm_milli;
+
+    seq_set_tempo(&g_la.seq, bpm);
+    if (g_la.seq.bpm_milli != prev &&
+        fx_global_values()[FX_PARAM_GLOB_DEL_SYNC] >= 0.5f) {
+        (void)fx_global_control_apply_all((float)g_la.seq.bpm_milli * 0.001f);
+    }
+}
+
+int composer_ses_tick_hook(uint32_t tick);
+static uint8_t s_ses_end_pend;
+
+static void ses_end_finish(void)
+{
+    uint32_t audio = atomic_load_explicit(&g_la.audio, memory_order_acquire);
+
+    s_ses_end_pend = 0u;
+    seq_stop(&g_la.seq);
+    seq_locate(&g_la.seq, 0u);
+    play_set_running(&g_play, 0);
+    step_play_stop(g_step_play, &g_la, audio);
+    seq_la_cancel_ramp(&g_la);
+    (void)seq_la_reset(&g_la, audio);
+    atomic_store_explicit(&g_song_ended, 1u, memory_order_release);
+}
+
+/* Per-block session boundary hook invoked from lookahead's tick_hook
+ * (step_play_hook in main.c) right before step_play_run(), so song/clip
+ * transitions land on the exact tick even during multi-tick catch-up pumps.
+ * Returns non-zero once SES_EV_SONG_END fires (caller skips step_play_run;
+ * control_pendsv finishes the reset outside seq_la_pump_max). */
+int composer_ses_tick_hook(uint32_t tick)
+{
+    uint8_t was_ramping;
+    uint8_t was_ses_running;
+
+    if (s_ses_end_pend) return 1;
+    if (!g_la.seq.running && !g_ses.tr.running &&
+        !(g_ses.tr.started &&
+          (g_ses.tr.ramp_len > 0u || g_ses.tr.xfade_frames > 0u)))
+        return 0;
+    was_ramping = (g_ses.tr.ramp_len > 0u);
+    was_ses_running = g_ses.tr.running;
+    ses_transport_tick(&g_ses, tick);
+    if (was_ramping || g_ses.tr.ramp_len > 0u)
+        pendsv_set_tempo(ses_bpm(&g_ses));
+    if (was_ses_running && !g_ses.tr.running && g_la.seq.running) {
+        s_ses_end_pend = 1u;
+        return 1;
+    }
+    return 0;
+}
+
 void control_pendsv(void)
 {
-    uint32_t t0 = DWT_CYCCNT, dt;
+    cpu_guard_pendsv_span_t span;
+    uint32_t dt;
     uint32_t processed = 0;
-    int need_la_refresh = 0;
     int did_reset = 0;
     cmd_t c;
 
+    cpu_guard_pendsv_begin(&g_cpu_acct, pendsv_clock, NULL, &span);
     g_control_count++;
     {   /* W-14: master-FX automation values the audio ISR left for us (no undo entry) */
-        uint32_t dirty = g_fxa_dirty;
+        uint32_t dirty = pendsv_take_dirty(&g_fxa_dirty);
 
         if (dirty) {
-            g_fxa_dirty &= ~dirty;
             for (int a = 0; a < 32; a++) {
                 if (dirty & (1u << a))
                     (void)fx_global_control_set_scoped(
@@ -106,10 +179,9 @@ void control_pendsv(void)
         }
     }
     {   /* Track compressor THRESH / RATIO automation (bit 2*track + which). */
-        uint32_t dirty = g_fxt_dirty;
+        uint32_t dirty = pendsv_take_dirty(&g_fxt_dirty);
 
         if (dirty) {
-            g_fxt_dirty &= ~dirty;
             for (int b = 0; b < 32; b++) {
                 if (dirty & (1u << b))
                     (void)fx_track_control_set(
@@ -125,6 +197,7 @@ void control_pendsv(void)
 
         switch (c.type) {
         case CMD_SEQ_START:
+            s_ses_end_pend = 0u;
             atomic_store_explicit(&g_song_ended, 0u, memory_order_relaxed);
             seq_locate(&g_la.seq, 0u);
             seq_start(&g_la.seq);
@@ -145,6 +218,7 @@ void control_pendsv(void)
             did_reset = 1;
             break;
         case CMD_SEQ_STOP:
+            s_ses_end_pend = 0u;
             atomic_store_explicit(&g_song_ended, 0u, memory_order_relaxed);
             seq_stop(&g_la.seq);
             seq_locate(&g_la.seq, 0u);
@@ -157,89 +231,18 @@ void control_pendsv(void)
         case CMD_SEQ_TEMPO: {
             proj_project_t *p = proj_get();
             composer_undo_push_global(0u, "TEMPO");
-            seq_set_tempo(&g_la.seq, c.value);
+            pendsv_set_tempo(c.value);
             if (p) p->tempo = c.value;
             break;
         }
-        case CMD_TAP_TEMPO: {
-            proj_project_t *p = proj_get();
-            float bpm = 0.0f;
-            int rc;
-
-            if (c.a) {
-                memset(g_tap_ms, 0, sizeof g_tap_ms);
-                g_tap_n = 0;
-                strcpy(g_status, "TAP RESET");
-                g_ui_sent_sig = 0;
-                break;
-            }
-            rc = composer_tap_tempo_step(g_tap_ms, &g_tap_n,
-                                         c.pad ? (uint32_t)c.pad
-                                               : hal_millis(), &bpm);
-            if (rc == 1) {
-                composer_undo_push_global(0u, "TEMPO");
-                seq_set_tempo(&g_la.seq, bpm);
-                if (p) p->tempo = bpm;
-                ui_snprintf(g_status, sizeof g_status, "TAP %d BPM",
-                            (int)(bpm + 0.5f));
-                g_ui_sent_sig = 0;
-            } else if (rc == 0) {
-                strcpy(g_status, "TAP TEMPO (1)");
-                g_ui_sent_sig = 0;
-            }
-            break;
-        }
-        case CMD_TEMPO_NUDGE: {
-            proj_project_t *p = proj_get();
-            float cur = p ? p->tempo
-                          : (float)g_la.seq.bpm_milli * 0.001f;
-            float next = composer_tempo_nudge(cur, c.value);
-
-            if (fabsf(next - cur) > 0.0005f) {
-                composer_undo_push_global(0u, "TEMPO NUDGE");
-                seq_set_tempo(&g_la.seq, next);
-                if (p) p->tempo = next;
-                ui_snprintf(g_status, sizeof g_status, "TEMPO %d",
-                            (int)(next + 0.5f));
-                g_ui_sent_sig = 0;
-            }
-            break;
-        }
-        case CMD_MUTE_GROUP: {
-            proj_project_t *p = proj_get();
-            uint16_t before = 0u;
-            uint16_t after;
-            uint16_t changed;
-            uint32_t gid;
-
+        case CMD_MUTE_GROUP:
             if (c.b == CMD_MUTE_AUDIBLE) {
                 /* MIX audibility (mute/solo/momentary): sequencer only.
-                 * Every track is set, so un-soloing always un-mutes. */
-                /* Every LEVEL detent re-sends the mask: rebuild the
-                 * lookahead only when a mute really changed, or each
-                 * fader move restarts the sequencer's window (lag). */
-                if (composer_seq_mute_sync(&g_la.seq, (uint16_t)c.a) > 0)
-                    need_la_refresh = 1;
-                break;
-            }
-            if (!p) break;
-            for (int t = 0; t < PROJ_TRACKS; t++)
-                before |= (uint16_t)((p->track[t].muted & 1u) << t);
-            after = composer_mute_mask_next(before, (uint16_t)c.a, (int)c.b);
-            changed = (uint16_t)(before ^ after);
-            if (changed) {
-                gid = ++g_u3_next_group_id;
-                for (int t = 0; t < PROJ_TRACKS; t++)
-                    if ((changed >> t) & 1u)
-                        composer_undo_push_track(t, gid, "MUTE GROUP");
-                (void)composer_mute_mask_apply(p, &g_la.seq, after);
-                need_la_refresh = 1;
-                ui_snprintf(g_status, sizeof g_status, "MUTE %04X",
-                            (unsigned)after);
-                g_ui_sent_sig = 0;
+                 * seq_set_mute() already queues per-track ALL_OFF without
+                 * resetting all 16 tracks' lookahead window. */
+                (void)composer_seq_mute_sync(&g_la.seq, (uint16_t)c.a);
             }
             break;
-        }
         case CMD_ENGINE: {
             proj_project_t *p = proj_get();
             composer_undo_push_track(c.scope, 0u, "ENGINE");
@@ -264,8 +267,11 @@ void control_pendsv(void)
             }
             break;
         }
-        case CMD_SEQ_LOCATE:
-            seq_locate(&g_la.seq, ((uint32_t)c.b << 16) | c.a);
+        case CMD_SEQ_LOCATE: {
+            uint32_t tick = ((uint32_t)c.b << 16) | c.a;
+
+            seq_locate(&g_la.seq, tick);
+            ses_transport_locate(&g_ses, tick);
             seq_la_cancel_ramp(&g_la);
             if (g_la.seq.running) {
                 step_play_stop(g_step_play, &g_la, audio);
@@ -274,6 +280,7 @@ void control_pendsv(void)
             (void)seq_la_reset(&g_la, seq_la_audio_block_now(&g_la));
             did_reset = 1;
             break;
+        }
         case CMD_PARAM_SET:
             if (c.domain == CMD_DOMAIN_FX) {
                 if (c.scope < PROJ_TRACKS)
@@ -310,12 +317,6 @@ void control_pendsv(void)
             g_trk_fx_project_valid = 0;
             g_trk_fx_cmd_sent = 0;
             break;
-        case CMD_PLAY_LAUNCH:
-            if (c.b & CMD_PLAY_NOW)
-                (void)play_launch_now(&g_play, c.scope, c.a);
-            else
-                (void)play_queue_pattern(&g_play, c.scope, c.a);
-            break;
         case CMD_MOD:
             /* MOD matrix edits: the UI only ever sends these.  The apply is
              * pure model code (seq/mod/mod.c); we just record dirtiness. */
@@ -327,7 +328,6 @@ void control_pendsv(void)
                     composer_undo_push_track(c.scope, 0u, "MOD");
                     proj_mark_dirty();
                     g_ui_sent_sig = 0;
-                    need_la_refresh = 1;
                 }
             }
             break;
@@ -369,12 +369,6 @@ void control_pendsv(void)
         }
         case CMD_SES_CLIP_END_MODE:
             (void)ses_cmd_clip_end_mode(&g_ses, c.scope, c.a, c.b);
-            break;
-        case CMD_SES_CLIP_STEPS:
-            (void)ses_cmd_clip_steps(&g_ses, c.scope, c.a, c.b);
-            break;
-        case CMD_SES_CLIP_ZOOM:
-            (void)ses_cmd_clip_zoom(&g_ses, c.scope, c.a, c.b);
             break;
         case CMD_SES_CAPTURE:
             (void)ses_cmd_capture(&g_ses, c.a == 0xFFu ? SES_NONE : (int)c.a);
@@ -427,25 +421,6 @@ void control_pendsv(void)
         case CMD_SES_ARM:
             (void)ses_cmd_arm(&g_ses, (c.b & 1u) ? SES_NONE : (int)c.a);
             break;
-        case CMD_SES_FOCUS:
-            (void)ses_cmd_focus(&g_ses, c.scope);
-            break;
-        case CMD_SAMPLE_EDIT: {
-            int id = sample_lib_slot_sample(c.scope);
-
-            if (id < 0) break;
-            switch (c.a) {
-            case 0: (void)sample_edit_slice_equal(id, c.b); break;  /* equal */
-            case 1: (void)sample_edit_slice_add(id, c.b); break;    /* add */
-            case 2: (void)sample_edit_slice_clear(id); break;       /* clear */
-            case 3: (void)sample_edit_normalize(id, 0.98f); break;  /* norm */
-            case 4: (void)sample_edit_reverse(id); break;           /* rev */
-            case 5: (void)sample_edit_slice_transient(id, 16,
-                        c.b > 0u ? (float)c.b * 0.01f : 0.5f); break;
-            default: break;
-            }
-            break;
-        }
         case CMD_TRACK_MUTE:
             if (c.domain == 4)
                 composer_undo_push_global(0u, "SCALE");
@@ -453,18 +428,14 @@ void control_pendsv(void)
                 composer_undo_push_track(c.scope, 0u, "TRACK EDIT");
             if (c.domain == 4) {
                 seq_scale_init(&g_la.seq.scale, (int)c.a, (int)c.b);
-                need_la_refresh = 1;
             } else {
                 seq_set_mute(&g_la.seq, c.scope, c.a ? 1 : 0);
-                need_la_refresh = 1;
             }
             break;
         case CMD_STEP_REFRESH:
             /* Every STEP/GEN edit writes the lane grid; the lane player is
-             * the track's only emitter, so it rescans the track.  Domain 3
-             * (an undo restore, a STEPS or PLAYHEAD change) also restarts
-             * the lookahead so the new timing plays at once. */
-            if (c.domain == 3u) need_la_refresh = 1;
+             * the track's only emitter, so it rescans the track live without
+             * resetting the global 16-track lookahead window. */
             step_play_touch(g_step_play, c.scope);
             (void)step_play_scan_track(g_step_play, proj_get(), c.scope);
             break;
@@ -472,43 +443,26 @@ void control_pendsv(void)
             break;
         }
         processed++;
-        if ((DWT_CYCCNT - t0) >= 90000u) break;
+        if (cpu_guard_pendsv_elapsed(&g_cpu_acct, pendsv_clock, NULL, &span) >=
+            90000u)
+            break;
     }
-    if (need_la_refresh) {
-        uint32_t audio = atomic_load_explicit(&g_la.audio,
-                                              memory_order_acquire);
-        step_lookahead_refresh(audio);
-        did_reset = 1;
-    }
-    /* Session boundary engine: only run when transport or transitions are
-     * active so stopped boot state never auto-starts session playback. */
-    if (g_la.seq.running || g_ses.tr.running ||
-        (g_ses.tr.started &&
-         (g_ses.tr.ramp_len > 0u || g_ses.tr.xfade_frames > 0u))) {
-        uint8_t was_ramping = (g_ses.tr.ramp_len > 0u);
-        uint8_t was_ses_running = g_ses.tr.running;
-
-        ses_transport_tick(&g_ses, g_la.seq.tick);
-        if (was_ramping || g_ses.tr.ramp_len > 0u)
-            seq_set_tempo(&g_la.seq, ses_bpm(&g_ses));
-        if (was_ses_running && !g_ses.tr.running && g_la.seq.running) {
-            /* Finite song ended (SES_EV_SONG_END): stop the sequencer and
-             * notify the main loop so transport, screen and LEDs agree. */
-            uint32_t audio = atomic_load_explicit(&g_la.audio,
-                                                  memory_order_acquire);
-
-            seq_stop(&g_la.seq);
-            seq_locate(&g_la.seq, 0u);
-            play_set_running(&g_play, 0);
-            step_play_stop(g_step_play, &g_la, audio);
-            seq_la_cancel_ramp(&g_la);
-            (void)seq_la_reset(&g_la, audio);
-            atomic_store_explicit(&g_song_ended, 1u, memory_order_release);
-            did_reset = 1;
-        }
-    } else if (g_ses.live.attached &&
+    /* Session boundary engine: while running, step_play_hook advances
+     * ses_transport_tick() per produced block so boundaries land on their
+     * exact tick even during multi-tick catch-up pumps.  While stopped, run
+     * it here only if a transition ramp/crossfade is still finishing. */
+    if (!g_la.seq.running &&
+        (g_ses.tr.running ||
+         (g_ses.tr.started &&
+          (g_ses.tr.ramp_len > 0u || g_ses.tr.xfade_frames > 0u)))) {
+        (void)composer_ses_tick_hook(g_la.seq.tick);
+    } else if (!g_la.seq.running && g_ses.live.attached &&
                g_ses.live.autom_rev_seen != proj_autom_rev) {
         ses_live_sync(&g_ses);
+    }
+    if (s_ses_end_pend) {
+        ses_end_finish();
+        did_reset = 1;
     }
     if (!did_reset) {
         static uint32_t s_cue_prev_tick;
@@ -547,7 +501,6 @@ void control_pendsv(void)
 
                     g_ses.bpm = (float)g_la.seq.bpm_milli * 0.001f;
                     g_ses.tr.cue_slot = 0u;
-                    g_ses.tr.tail_mode = SES_TAIL_RING;
                     seq_scale_init(&g_la.seq.scale, np->scale_root,
                                    np->scale_type);
                     play_set_project(&g_play, np);
@@ -580,8 +533,9 @@ void control_pendsv(void)
                     }
                     if (g_ses.tr.tempo_sync == SES_SYNC_SONG &&
                         g_ses.tr.ramp_len == 0u) {
-                        seq_set_tempo(&g_la.seq, np->tempo);
+                        pendsv_set_tempo(np->tempo);
                     }
+                    s_ses_end_pend = 0u;
                     step_play_stop(g_step_play, &g_la, audio);
                     seq_la_cancel_ramp(&g_la);
                     if (g_la.seq.running)
@@ -602,6 +556,8 @@ void control_pendsv(void)
             s_cue_tick_init = 0;
             (void)seq_la_pump_max(&g_la, SEQ_LA_BLOCKS, 8);
         }
+        if (s_ses_end_pend)
+            ses_end_finish();
     }
     if (processed) g_seq_ack += processed;
     /* Re-pend immediately if more commands remain (the 8-command cap can
@@ -611,8 +567,8 @@ void control_pendsv(void)
     /* Block prep last: bounded, and the audio ISR re-pends while a job
      * still has work (block_prep_pending). */
     (void)block_prep_run(&g_block_prep);
-    dt = DWT_CYCCNT - t0;
-    g_pendsv_last_cycles += dt;
+    dt = cpu_guard_pendsv_end(&g_cpu_acct, pendsv_clock, NULL, &span);
+    g_pendsv_last_cycles = dt;
     g_control_sum += dt;
     if (g_control_count >= 2048u) {   /* pump mean window */
         g_control_sum = 0;

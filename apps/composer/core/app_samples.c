@@ -79,10 +79,34 @@ const sample_lib_fs_t g_sample_fs = {
     sample_board_close
 };
 
+UI_SIZE static void sample_audio_quiesce(void)
+{
+    uint32_t n;
+    uint32_t t0;
+
+    if (g_engine_hold) return;
+    n = hal_audio_cb_count;
+    t0 = hal_millis();
+    g_engine_hold = 1;
+    while (hal_audio_cb_count == n && (uint32_t)(hal_millis() - t0) < 30u)
+        ;
+}
+
+UI_SIZE static void rack_cmd_param_sink(void *user, int track, int id,
+                                        float value)
+{
+    (void)user;
+    push_param(track, id, value);
+}
+
 static void sample_restore_begin(void)
 {
+    int was_hold = g_engine_hold;
+
+    sample_audio_quiesce();
     sample_pool_reset();
     sample_lib_clear_slots();
+    g_engine_hold = was_hold;
     g_sample_restore_track = 0;
 }
 
@@ -398,7 +422,7 @@ UI_SIZE static int rack_be_load_folder(void *user, int folder, int first)
         char path[40];
 
         if (!nm) continue;
-        if (rack_count() + (n - i) > RACK_MAX_SLOTS) break;
+        if (rack_count() + made >= RACK_MAX_SLOTS) break;
         ui_snprintf(path, sizeof path, "%.12s/%s", g_rack_be.folders[folder],
                     nm);
         if (rack_add(path) >= 0) made++;
@@ -417,23 +441,30 @@ UI_SIZE static int rack_be_toggle_eco(void *user, int slot)
     m = rack_slot(slot);
     if (!m) return -1;
     if (!m->eco) {
-        if (rack_set_eco(slot, 1) != 0) return -1;
+        int was_hold = g_engine_hold;
+        int rc;
+
+        sample_audio_quiesce();
+        rc = rack_set_eco(slot, 1);
+        g_engine_hold = was_hold;
+        if (rc != 0) return -1;
         return 1;
     }
     /* Back to full rate: the model reloads the file from its source path,
      * so point sample_lib's listing at the file's own directory first. */
     {
         const char *p = m->path;
-        const char *slash = strrchr(p, '/');
+        const char *slash;
         char folder[13];
 
         folder[0] = 0;
-        if (slash && slash - p > 8) {
-            const char *f = p + 8;         /* past "SAMPLES/" */
-            size_t len = (size_t)(slash - f);
+        if (strncmp(p, "SAMPLES/", 8) == 0) p += 8;
+        slash = strrchr(p, '/');
+        if (slash && slash > p) {
+            size_t len = (size_t)(slash - p);
 
             if (len > 12) len = 12;
-            memcpy(folder, f, len);
+            memcpy(folder, p, len);
             folder[len] = 0;
         }
         (void)rack_list_use(folder);
@@ -445,18 +476,30 @@ UI_SIZE static int rack_be_toggle_eco(void *user, int slot)
 
 UI_SIZE static int rack_be_unload_compact(void *user, int slot)
 {
+    int was_hold;
+    int rc;
+
     (void)user;
     if (rack_status() == RACK_LOADING) return -2;
-    if (rack_unload(slot) != 0) return -1;
+    was_hold = g_engine_hold;
+    sample_audio_quiesce();
+    rc = rack_unload(slot);
+    g_engine_hold = was_hold;
+    if (rc != 0) return -1;
     g_rack_be.repoint = 0;
     return 0;
 }
 
 UI_SIZE static int rack_be_clear(void *user)
 {
+    int was_hold;
+
     (void)user;
     if (rack_status() == RACK_LOADING) return -2;
+    was_hold = g_engine_hold;
+    sample_audio_quiesce();
     rack_clear();
+    g_engine_hold = was_hold;
     g_rack_be.repoint = 0;
     return 0;
 }
@@ -536,5 +579,6 @@ UI_SIZE void u4_rack_backend_install(void)
     /* No rack_reset_meta() here: the boot project load has already filled
      * the rack metadata and its restore queue by the time the UI backend
      * is installed. */
+    rack_set_param_sink(rack_cmd_param_sink, NULL);
     ui_sample_rack_set_backend(&s_rack_backend, NULL);
 }

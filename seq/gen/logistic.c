@@ -67,13 +67,13 @@ static int logistic_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_logistic = {
-    "logistic", "LOGISTIC", "CHAOS", "Chaotic logistic map curve",
+    "LOGISTIC",
     {
         logistic_ugen_params[0], logistic_ugen_params[1],
         logistic_ugen_params[2], logistic_ugen_params[3],
         logistic_ugen_params[4], logistic_ugen_params[5],
         logistic_ugen_params[6]
     },
-    logistic_fill, NULL
+    logistic_fill
 };
 

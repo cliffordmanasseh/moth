@@ -11,13 +11,21 @@ _Static_assert(sizeof(InsertTinyState) == FX_INS_TINY_BYTES,
 static uint32_t fx_insert_seed(int track);
 
 /* Heavy pool: max 2 instances (Liquid + Shatter combined, storage in
- * fx/inserts/ins_liquid.c and ins_shatter.c).  Every Liquid slot has its
- * own history and never touches the engine's s_liquid_hist. */
+ * fx/inserts/ins_liquid.c and ins_shatter.c).  On PLAY=1 Liquid's Dissolve
+ * mode (the sole reader/writer of hist) is compiled out, so skip both
+ * 128 KiB history buffers. */
+#if !PLAY
 static int16_t s_heavy_liq_hist1[FX_LIQUID_HIST_FRAMES] FX_INS_SDRAM;
+#endif
 
 static int16_t *liquid_hist_for_slot(int slot)
 {
+#if PLAY
+    (void)slot;
+    return NULL;
+#else
     return slot == 0 ? fx_liquid_engine_hist() : s_heavy_liq_hist1;
+#endif
 }
 
 /* Pool ownership (-1 = free, 0..15 = track) */
@@ -25,6 +33,11 @@ static int8_t s_slap_owner[FX_INS_SLAP_POOL_SLOTS] FX_INS_SDRAM;
 static int8_t s_reso_owner[FX_INS_RESO_POOL_SLOTS] FX_INS_SDRAM;
 static int8_t s_chorus_owner[FX_INS_CHORUS_POOL_SLOTS] FX_INS_SDRAM;
 static int8_t s_heavy_owner[FX_INS_HEAVY_MAX] FX_INS_SDRAM;
+/* Audio-side active pool owners (written only by audio_sync/init, read in
+ * control prepare so PendSV never memsets a buffer still rendered by audio). */
+static _Atomic int8_t s_audio_slap_owner[FX_INS_SLAP_POOL_SLOTS] FX_INS_SDRAM;
+static _Atomic int8_t s_audio_reso_owner[FX_INS_RESO_POOL_SLOTS] FX_INS_SDRAM;
+static _Atomic int8_t s_audio_chorus_owner[FX_INS_CHORUS_POOL_SLOTS] FX_INS_SDRAM;
 /* Set by audio_sync when the old owner has left the slot. */
 static uint8_t s_heavy_free[FX_INS_HEAVY_MAX] FX_INS_SDRAM;
 
@@ -46,37 +59,25 @@ typedef struct {
      * prepared coefficients.  The audio copy lives in fx_ins_audio_ui below. */
     float ui[FX_INS_PARAM_MAX];
     uint8_t ui_n;
-    uint8_t type_changed;
+    uint32_t reset_gen;
+    uint32_t clear_gen;
 } fx_ins_shadow_t;
 
 static fx_ins_shadow_t s_ins_shadow[2][FX_MAX_TRACKS] FX_INS_SDRAM;
 static _Atomic uint8_t s_ins_pub[FX_MAX_TRACKS] FX_INS_SDRAM;
 static _Atomic uint32_t s_ins_seq[FX_MAX_TRACKS] FX_INS_SDRAM;
 static uint32_t s_ins_seen[FX_MAX_TRACKS] FX_INS_SDRAM;
+static uint32_t s_ins_gen_seen[FX_MAX_TRACKS] FX_INS_SDRAM;
+static uint32_t s_ins_clear_seen[FX_MAX_TRACKS] FX_INS_SDRAM;
 static _Atomic uint32_t s_ins_any_seq;
 static uint32_t s_ins_any_seen;
 static uint8_t s_track_type[FX_MAX_TRACKS] FX_INS_SDRAM;
 static int8_t s_track_slot[FX_MAX_TRACKS] FX_INS_SDRAM;
+static uint32_t s_track_gen[FX_MAX_TRACKS] FX_INS_SDRAM;
+static uint32_t s_track_clear_gen[FX_MAX_TRACKS] FX_INS_SDRAM;
 static uint8_t s_pool_ready;
 
 /* ------------------------------------------------------------------ sink -- */
-
-static void reset_liquid_slot(int slot, int track)
-{
-    if (slot < 0 || slot >= FX_INS_HEAVY_MAX) return;
-    fx_liquid_init_slot(&fx_ins_heavy_liq[slot], FX_SAMPLE_RATE,
-                        0x12340000u + (uint32_t)track,
-                        liquid_hist_for_slot(slot));
-    s_heavy_free[slot] = 0;
-}
-
-static void reset_shatter_slot(int slot, int track)
-{
-    if (slot < 0 || slot >= FX_INS_HEAVY_MAX) return;
-    fx_shatter_init(&fx_ins_heavy_sha[slot], FX_SAMPLE_RATE,
-                    0x56780000u + (uint32_t)track);
-    s_heavy_free[slot] = 0;
-}
 
 /* Pool family: 0 none, 1 slap, 2 reso, 3 chorus, 4 heavy.  Two types of the
  * same family share their slot (LIQUID <-> SHATTER reuse one heavy slot). */
@@ -99,10 +100,20 @@ static int alloc_heavy_slot(int track){
     return -1;
 }
 
-static int alloc_pool_slot(int8_t *owners, int cap, int track)
+static int alloc_pool_slot(int8_t *owners, const _Atomic int8_t *audio_owners,
+                           int cap, int track)
 {
     for (int i = 0; i < cap; i++) {
         if (owners[i] == track) return i;
+    }
+    /* Prefer a slot already retired on the audio side so PendSV can clear it
+     * without deferring a memset into audio_sync(). */
+    for (int i = 0; i < cap; i++) {
+        if (owners[i] < 0 &&
+            atomic_load_explicit(&audio_owners[i], memory_order_acquire) < 0) {
+            owners[i] = (int8_t)track;
+            return i;
+        }
     }
     for (int i = 0; i < cap; i++) {
         if (owners[i] < 0) {
@@ -119,21 +130,44 @@ static void release_audio_slot(int track, int type, int slot)
     if (slot < 0) return;
     if (type == FX_INS_SLAP && slot < FX_INS_SLAP_POOL_SLOTS) {
         if (s_slap_owner[slot] == track) s_slap_owner[slot] = -1;
+        if (atomic_load_explicit(&s_audio_slap_owner[slot],
+                                 memory_order_relaxed) == track)
+            atomic_store_explicit(&s_audio_slap_owner[slot], -1,
+                                  memory_order_release);
     } else if (type == FX_INS_RESO && slot < FX_INS_RESO_POOL_SLOTS) {
         if (s_reso_owner[slot] == track) s_reso_owner[slot] = -1;
+        if (atomic_load_explicit(&s_audio_reso_owner[slot],
+                                 memory_order_relaxed) == track)
+            atomic_store_explicit(&s_audio_reso_owner[slot], -1,
+                                  memory_order_release);
     } else if (type == FX_INS_CHORUS && slot < FX_INS_CHORUS_POOL_SLOTS) {
         if (s_chorus_owner[slot] == track) s_chorus_owner[slot] = -1;
+        if (atomic_load_explicit(&s_audio_chorus_owner[slot],
+                                 memory_order_relaxed) == track)
+            atomic_store_explicit(&s_audio_chorus_owner[slot], -1,
+                                  memory_order_release);
     } else if (fx_ins_is_heavy(type) && slot < FX_INS_HEAVY_MAX) {
-        if (s_heavy_owner[slot] == track) s_heavy_owner[slot] = -1;
-        s_heavy_free[slot] = 1;
+        if (s_heavy_owner[slot] == track) {
+            s_heavy_owner[slot] = -1;
+            s_heavy_free[slot] = 1;
+        }
     }
 }
 
 void fx_insert_control_init(void)
 {
-    for (int i = 0; i < FX_INS_SLAP_POOL_SLOTS; i++) s_slap_owner[i] = -1;
-    for (int i = 0; i < FX_INS_RESO_POOL_SLOTS; i++) s_reso_owner[i] = -1;
-    for (int i = 0; i < FX_INS_CHORUS_POOL_SLOTS; i++) s_chorus_owner[i] = -1;
+    for (int i = 0; i < FX_INS_SLAP_POOL_SLOTS; i++) {
+        s_slap_owner[i] = -1;
+        atomic_store_explicit(&s_audio_slap_owner[i], -1, memory_order_relaxed);
+    }
+    for (int i = 0; i < FX_INS_RESO_POOL_SLOTS; i++) {
+        s_reso_owner[i] = -1;
+        atomic_store_explicit(&s_audio_reso_owner[i], -1, memory_order_relaxed);
+    }
+    for (int i = 0; i < FX_INS_CHORUS_POOL_SLOTS; i++) {
+        s_chorus_owner[i] = -1;
+        atomic_store_explicit(&s_audio_chorus_owner[i], -1, memory_order_relaxed);
+    }
     for (int i = 0; i < FX_INS_HEAVY_MAX; i++) {
         s_heavy_owner[i] = -1;
         s_heavy_free[i] = 1;
@@ -146,8 +180,12 @@ void fx_insert_control_init(void)
         atomic_store_explicit(&s_ins_pub[t], 0u, memory_order_relaxed);
         atomic_store_explicit(&s_ins_seq[t], 0u, memory_order_relaxed);
         s_ins_seen[t] = 0u;
+        s_ins_gen_seen[t] = 0u;
+        s_ins_clear_seen[t] = 0u;
         s_track_type[t] = FX_INS_OFF;
         s_track_slot[t] = -1;
+        s_track_gen[t] = 0u;
+        s_track_clear_gen[t] = 0u;
     }
     s_pool_ready = 1;
     s_ins_any_seen = atomic_load_explicit(&s_ins_any_seq,
@@ -186,8 +224,10 @@ static void release_control_slot(int track, int type, int slot)
     } else if (type == FX_INS_CHORUS && slot < FX_INS_CHORUS_POOL_SLOTS) {
         if (s_chorus_owner[slot] == track) s_chorus_owner[slot] = -1;
     } else if (fx_ins_is_heavy(type) && slot < FX_INS_HEAVY_MAX) {
-        if (s_heavy_owner[slot] == track) s_heavy_owner[slot] = -1;
-        s_heavy_free[slot] = 1;
+        if (s_heavy_owner[slot] == track) {
+            s_heavy_owner[slot] = -1;
+            s_heavy_free[slot] = 1;
+        }
     }
 }
 
@@ -198,6 +238,7 @@ int fx_insert_control_prepare_track(int track, int type, const float *p,
     fx_ins_shadow_t *sh;
     int type_changed;
     int slot;
+    uint8_t defer_clear = 0u;
 
     if (track < 0 || track >= FX_MAX_TRACKS) return FX_INS_BAD_ARG;
     if (type < 0 || type >= FX_INS_COUNT) type = FX_INS_OFF;
@@ -212,40 +253,50 @@ int fx_insert_control_prepare_track(int track, int type, const float *p,
 
         /* Allocate first: a full pool returns POOL_FULL with nothing
          * changed.  Only then does the old slot leave the track:
-         * release before allocate, atomically. */
+         * release before allocate, atomically.  If the claimed slot is still
+         * rendered by an old audio-side track until the next audio_sync(),
+         * defer memset to audio_sync() so PendSV never wipes live audio. */
         switch (type) {
         case FX_INS_SLAP:
-            new_slot = alloc_pool_slot(s_slap_owner, FX_INS_SLAP_POOL_SLOTS,
-                                       track);
+            new_slot = alloc_pool_slot(s_slap_owner, s_audio_slap_owner,
+                                       FX_INS_SLAP_POOL_SLOTS, track);
             if (new_slot < 0) return FX_INS_POOL_FULL;
-            memset(fx_ins_slap_pool[new_slot], 0, sizeof(fx_ins_slap_pool[new_slot]));
+            if (atomic_load_explicit(&s_audio_slap_owner[new_slot],
+                                     memory_order_acquire) < 0)
+                memset(fx_ins_slap_pool[new_slot], 0, sizeof(fx_ins_slap_pool[new_slot]));
+            else
+                defer_clear = 1u;
             break;
         case FX_INS_RESO:
-            new_slot = alloc_pool_slot(s_reso_owner, FX_INS_RESO_POOL_SLOTS,
-                                       track);
+            new_slot = alloc_pool_slot(s_reso_owner, s_audio_reso_owner,
+                                       FX_INS_RESO_POOL_SLOTS, track);
             if (new_slot < 0) return FX_INS_POOL_FULL;
-            memset(fx_ins_reso_pool[new_slot], 0, sizeof(fx_ins_reso_pool[new_slot]));
+            if (atomic_load_explicit(&s_audio_reso_owner[new_slot],
+                                     memory_order_acquire) < 0)
+                memset(fx_ins_reso_pool[new_slot], 0, sizeof(fx_ins_reso_pool[new_slot]));
+            else
+                defer_clear = 1u;
             break;
         case FX_INS_CHORUS:
-            new_slot = alloc_pool_slot(s_chorus_owner,
+            new_slot = alloc_pool_slot(s_chorus_owner, s_audio_chorus_owner,
                                        FX_INS_CHORUS_POOL_SLOTS, track);
             if (new_slot < 0) return FX_INS_POOL_FULL;
-            memset(fx_ins_chorus_pool[new_slot], 0,
-                   sizeof(fx_ins_chorus_pool[new_slot]));
+            if (atomic_load_explicit(&s_audio_chorus_owner[new_slot],
+                                     memory_order_acquire) < 0)
+                memset(fx_ins_chorus_pool[new_slot], 0,
+                       sizeof(fx_ins_chorus_pool[new_slot]));
+            else
+                defer_clear = 1u;
             break;
         case FX_INS_LIQUID:
-            new_slot = alloc_heavy_slot(track);
-            if (new_slot < 0) return FX_INS_POOL_FULL;
-            if (s_heavy_owner[new_slot] != track)
-                s_heavy_owner[new_slot] = (int8_t)track;
-            if (s_heavy_free[new_slot]) reset_liquid_slot(new_slot, track);
-            break;
         case FX_INS_SHATTER:
             new_slot = alloc_heavy_slot(track);
             if (new_slot < 0) return FX_INS_POOL_FULL;
-            if (s_heavy_owner[new_slot] != track)
-                s_heavy_owner[new_slot] = (int8_t)track;
-            if (s_heavy_free[new_slot]) reset_shatter_slot(new_slot, track);
+            /* Claim ownership in control; runtime reset runs on the audio
+             * thread in fx_insert_audio_sync() via reset_gen so PendSV never
+             * clobbers a heavy slot that the audio ISR may still be using. */
+            s_heavy_owner[new_slot] = (int8_t)track;
+            s_heavy_free[new_slot] = 0;
             break;
         default:
             break;
@@ -255,6 +306,8 @@ int fx_insert_control_prepare_track(int track, int type, const float *p,
         slot = new_slot;
         s_track_type[track] = (uint8_t)type;
         s_track_slot[track] = (int8_t)slot;
+        s_track_gen[track]++;
+        if (defer_clear) s_track_clear_gen[track]++;
     }
 
     dst = (uint8_t)(atomic_load_explicit(&s_ins_pub[track],
@@ -265,7 +318,8 @@ int fx_insert_control_prepare_track(int track, int type, const float *p,
     sh->ins.pool_slot = (int8_t)slot;
     sh->ins.bypass = bypass ? 1u : 0u;
     sh->ins.rng = fx_insert_seed(track);
-    sh->type_changed = (uint8_t)type_changed;
+    sh->reset_gen = s_track_gen[track];
+    sh->clear_gen = s_track_clear_gen[track];
     sh->ui_n = (uint8_t)((n < 0) ? 0 : (n > FX_INS_PARAM_MAX ? FX_INS_PARAM_MAX : n));
     for (int k = 0; k < FX_INS_PARAM_MAX; k++) {
         sh->ui[k] = (p && k < n && p[k] == p[k]) ? p[k] : 0.0f;
@@ -328,7 +382,12 @@ void fx_insert_audio_sync(fx_t *fx)
         sh = &s_ins_shadow[pub][t];
         dst = &fx->trk_ins[t];
 
-        if (dst->type != sh->ins.type || dst->pool_slot != sh->ins.pool_slot) {
+        int need_reset = (dst->type != sh->ins.type ||
+                          dst->pool_slot != sh->ins.pool_slot ||
+                          sh->reset_gen != s_ins_gen_seen[t]);
+        int need_clear = (sh->clear_gen != s_ins_clear_seen[t]);
+
+        if (need_reset) {
             if (fx_ins_pool_family(dst->type) != fx_ins_pool_family(sh->ins.type))
                 release_audio_slot(t, dst->type, dst->pool_slot);
             memset(&dst->tiny, 0, sizeof dst->tiny);
@@ -338,8 +397,38 @@ void fx_insert_audio_sync(fx_t *fx)
             /* Fresh-state defaults: unity dropout gain, comparator up. */
             if (sh->ins.type == FX_INS_DROPOUT)
                 dst->tiny.dropout.gain = 1.0f;
-            else if (sh->ins.type == FX_INS_RECTIFIER)
+            else if (sh->ins.type == FX_INS_RECTIFIER) {
                 dst->tiny.rectifier.q = 1.0f;
+                dst->tiny.rectifier.armed = 0u;
+            }
+            if (need_clear && sh->ins.pool_slot >= 0) {
+                if (sh->ins.type == FX_INS_SLAP &&
+                    sh->ins.pool_slot < FX_INS_SLAP_POOL_SLOTS)
+                    memset(fx_ins_slap_pool[sh->ins.pool_slot], 0,
+                           sizeof(fx_ins_slap_pool[sh->ins.pool_slot]));
+                else if (sh->ins.type == FX_INS_RESO &&
+                         sh->ins.pool_slot < FX_INS_RESO_POOL_SLOTS)
+                    memset(fx_ins_reso_pool[sh->ins.pool_slot], 0,
+                           sizeof(fx_ins_reso_pool[sh->ins.pool_slot]));
+                else if (sh->ins.type == FX_INS_CHORUS &&
+                         sh->ins.pool_slot < FX_INS_CHORUS_POOL_SLOTS)
+                    memset(fx_ins_chorus_pool[sh->ins.pool_slot], 0,
+                           sizeof(fx_ins_chorus_pool[sh->ins.pool_slot]));
+            }
+            if (sh->ins.pool_slot >= 0) {
+                if (sh->ins.type == FX_INS_SLAP &&
+                    sh->ins.pool_slot < FX_INS_SLAP_POOL_SLOTS)
+                    atomic_store_explicit(&s_audio_slap_owner[sh->ins.pool_slot],
+                                          (int8_t)t, memory_order_release);
+                else if (sh->ins.type == FX_INS_RESO &&
+                         sh->ins.pool_slot < FX_INS_RESO_POOL_SLOTS)
+                    atomic_store_explicit(&s_audio_reso_owner[sh->ins.pool_slot],
+                                          (int8_t)t, memory_order_release);
+                else if (sh->ins.type == FX_INS_CHORUS &&
+                         sh->ins.pool_slot < FX_INS_CHORUS_POOL_SLOTS)
+                    atomic_store_explicit(&s_audio_chorus_owner[sh->ins.pool_slot],
+                                          (int8_t)t, memory_order_release);
+            }
         }
         dst->type = sh->ins.type;
         dst->pool_slot = sh->ins.pool_slot;
@@ -360,7 +449,7 @@ void fx_insert_audio_sync(fx_t *fx)
             liq->sr = FX_SAMPLE_RATE;
             liq->inv_sr = 1.0f / FX_SAMPLE_RATE;
             liq->hist = liquid_hist_for_slot(dst->pool_slot);
-            if (sh->type_changed)
+            if (need_reset)
                 fx_liquid_reset_runtime(liq, 0x12340000u + (uint32_t)t);
             liq->params = sh->liq_params;
             memcpy(liq->class_r, sh->liq_class_r, sizeof liq->class_r);
@@ -377,12 +466,14 @@ void fx_insert_audio_sync(fx_t *fx)
             s_heavy_free[dst->pool_slot] = 0;
         } else if (dst->type == FX_INS_SHATTER && dst->pool_slot >= 0 &&
                    dst->pool_slot < FX_INS_HEAVY_MAX) {
-            if (sh->type_changed)
+            if (need_reset)
                 fx_shatter_reset_runtime(&fx_ins_heavy_sha[dst->pool_slot],
                                          0x56780000u + (uint32_t)t);
             fx_ins_heavy_sha[dst->pool_slot].params = sh->sha_params;
             s_heavy_free[dst->pool_slot] = 0;
         }
+        s_ins_gen_seen[t] = sh->reset_gen;
+        s_ins_clear_seen[t] = sh->clear_gen;
         s_ins_seen[t] = seq;
     }
     s_ins_any_seen = any;

@@ -4,6 +4,13 @@
 
 #include <string.h>
 
+float fx_ins_onepole(float fc)
+{
+    if (fc < 1.0f) fc = 1.0f;
+    if (fc > FX_SAMPLE_RATE * 0.45f) fc = FX_SAMPLE_RATE * 0.45f;
+    return 1.0f - dsp_lut_exp((-2.0f * 3.14159265f / FX_SAMPLE_RATE) * fc);
+}
+
 void fx_insert_prepare(fx_track_insert_t *ins, const float *p, int n)
 {
     const float mix = ins_pv(p, n, 4, 100.0f) * 0.01f;

@@ -100,12 +100,12 @@ static int call_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_call = {
-    "call", "CALL", "PHRASE", "Call-and-response phrasing",
+    "CALL",
     {
         call_ugen_params[0], call_ugen_params[1], call_ugen_params[2],
         call_ugen_params[3], call_ugen_params[4], call_ugen_params[5],
         call_ugen_params[6]
     },
-    call_fill, NULL
+    call_fill
 };
 

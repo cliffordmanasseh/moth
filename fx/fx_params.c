@@ -124,147 +124,156 @@ static const fx_desc_entry_t trk_params[FX_PARAM_TRK_COUNT] = {
                                     PARAM_CURVE_LIN, FXF, 0, NULL },
 };
 
-/* Per-insert 3 x 5 dial board.  A NULL entry is an unpopulated slot: the
- * board renders it dimmed as "-" and ignores input. */
-static const fx_desc_entry_t ins_p_table[FX_INS_COUNT][FX_INS_PARAM_MAX] = {
-    [FX_INS_RESO] = {
-        { "pitch", "ptc", "Hz", 50.0f, 2000.0f, 220.0f, PARAM_CURVE_EXP, FXFM, 0, NULL },
-        { "decay", "dec", "%", 0.0f, 98.0f, 70.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "mix", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "damp", "dmp", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "freeze", "frz", NULL, 0.0f, 1.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 2, on_off_names },
-        { "chord", "chd", NULL, 0.0f, 4.0f, 1.0f, PARAM_CURVE_ENUM, FXF, 5, reso_chord_names },
-        { "bright", "brt", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-    },
-    [FX_INS_SLAP] = {
-        { "time", "tim", "ms", 5.0f, 180.0f, 80.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "fback", "fb", "%", 0.0f, 85.0f, 25.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "mix", "mix", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "tone", "tone", "Hz", 300.0f, 18000.0f, 12000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "low cut", "lcut", "Hz", 20.0f, 1500.0f, 20.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "high cut", "hcut", "Hz", 1200.0f, 18000.0f, 18000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "sat", "sat", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-    },
-    [FX_INS_LIQUID] = {
-        { "depth", "dep", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "rate", "rat", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "mix", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "root", "root", NULL, 0.0f, 127.0f, 60.0f, PARAM_CURVE_INT, FXF, 0, NULL },
-        { "pitch lk", "lock", NULL, 0.0f, 1.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 2, on_off_names },
-        { "width", "wid", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "spray", "spr", "%", 0.0f, 100.0f, 25.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "scale", "scl", NULL, 0.0f, 5.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 6, liq_scale_names },
-        { "chord", "chd", NULL, 0.0f, 4.0f, 1.0f, PARAM_CURVE_ENUM, FXF, 5, liq_chord_names },
-        { "grain", "grn", "ms", 15.0f, 350.0f, 95.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "damping", "dmp", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "freeze", "frz", NULL, 0.0f, 1.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 2, on_off_names },
-    },
-    [FX_INS_SHATTER] = {
-        { "density", "den", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "decay", "dec", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "mix", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "root", "root", NULL, 0.0f, 127.0f, 60.0f, PARAM_CURVE_INT, FXF, 0, NULL },
-        { "impact", "imp", "%", 0.0f, 100.0f, 35.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "shards", "shrd", NULL, 1.0f, 8.0f, 8.0f, PARAM_CURVE_INT, FXF, 0, NULL },
-        { "scatter", "sct", "%", 0.0f, 100.0f, 25.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "bright", "brt", "%", 0.0f, 100.0f, 35.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "freeze", "frz", NULL, 0.0f, 1.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 2, on_off_names },
-        { "material", "mat", NULL, 0.0f, 4.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 5, sha_material_names },
-        { "preset", "pre", NULL, 0.0f, 6.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 7, sha_preset_names },
-        { "scale", "scl", NULL, 0.0f, 4.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 5, sha_scale_names },
-    },
-    [FX_INS_CHORUS] = {
-        { "rate", "rate", "Hz", 0.05f, 5.0f, 0.6f, PARAM_CURVE_EXP, FXFM, 0, NULL },
-        { "depth", "dep", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "delay", "dly", "ms", 1.0f, 20.0f, 8.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "fdbk", "fb", "%", 0.0f, 70.0f, 20.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "width", "wid", "%", 0.0f, 100.0f, 60.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "tone", "tone", "Hz", 300.0f, 18000.0f, 9000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-    },
-    [FX_INS_WAVEFOLD] = {
-        { "fold", "fld", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "symmetry", "sym", "%", -100.0f, 100.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
-        { "pre-drive", "drv", "%", 0.0f, 100.0f, 30.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "stages", "stg", NULL, 1.0f, 4.0f, 2.0f, PARAM_CURVE_INT, FXF, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "post-lpf", "lpf", "Hz", 200.0f, 18000.0f, 12000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-    },
-    [FX_INS_BITCRUSH] = {
-        { "bits", "bit", "bit", 1.0f, 16.0f, 8.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "downsmp", "ds", "%", 0.0f, 100.0f, 35.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "jitter", "jit", "%", 0.0f, 50.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "noise", "noi", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "post-lpf", "lpf", "Hz", 200.0f, 18000.0f, 12000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-    },
-    [FX_INS_OVERDRIVE] = {
-        { "drive", "drv", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "curve", "crv", NULL, 0.0f, 3.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 4, curve_names },
-        { "bias", "bias", "%", -40.0f, 40.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
-        { "tone", "tone", "Hz", 200.0f, 18000.0f, 7000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "low cut", "hpf", "Hz", 20.0f, 1000.0f, 60.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "out gain", "gain", "dB", 0.0f, 24.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-    },
-    [FX_INS_PHASER] = {
-        { "rate", "rate", "Hz", 0.05f, 5.0f, 0.5f, PARAM_CURVE_EXP, FXFM, 0, NULL },
-        { "depth", "dep", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "feedback", "fb", "%", -85.0f, 85.0f, 40.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
-        { "center hz", "ctr", "Hz", 100.0f, 4000.0f, 600.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "stages", "stg", NULL, 0.0f, 2.0f, 1.0f, PARAM_CURVE_ENUM, FXF, 3, stages_names },
-        { "stereo", "st", "deg", 0.0f, 180.0f, 90.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-    },
-    [FX_INS_RINGMOD] = {
-        { "freq", "frq", "Hz", 10.0f, 5000.0f, 440.0f, PARAM_CURVE_EXP, FXFM, 0, NULL },
-        { "shape", "shp", NULL, 0.0f, 2.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 3, shape_names },
-        { "env>freq", "env", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "sub", "sub", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "tone", "tone", "Hz", 200.0f, 18000.0f, 9000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-    },
-    [FX_INS_FREQSHIFT] = {
-        { "shift hz", "shft", "Hz", -2000.0f, 2000.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "fine", "fine", "Hz", -500.0f, 500.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
-        { "feedback", "fb", "%", -92.0f, 92.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
-        { "mode", "mode", NULL, 0.0f, 2.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 3, fs_mode_names },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "l/r spread", "spr", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-    },
-    [FX_INS_FORMANT] = {
-        { "vowel", "vwl", NULL, 0.0f, 4.0f, 0.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "shift", "shft", "%", 50.0f, 200.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "resonance", "res", "%", 0.0f, 100.0f, 60.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "env>vowel", "env", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "drive", "drv", "%", 0.0f, 100.0f, 20.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-    },
-    [FX_INS_MELT] = {
-        { "rise slew", "rise", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "fall slew", "fall", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "bias", "bias", "%", -50.0f, 50.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
-        { "pre-gain", "gain", "%", 0.0f, 100.0f, 20.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "post-hpf", "hpf", "Hz", 20.0f, 2000.0f, 120.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-    },
-    [FX_INS_DROPOUT] = {
-        { "drop rate", "rate", "Hz", 0.0f, 20.0f, 4.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
-        { "drop len", "len", "ms", 5.0f, 250.0f, 60.0f, PARAM_CURVE_EXP, FXFM, 0, NULL },
-        { "depth", "dep", "%", 0.0f, 100.0f, 70.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "crackle", "crk", "%", 0.0f, 100.0f, 20.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "muffle", "muf", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-    },
-    [FX_INS_RECTIFIER] = {
-        { "mode", "mode", NULL, 0.0f, 2.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 3, rect_names },
-        { "sub oct", "sub", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "bias", "bias", "%", -50.0f, 50.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
-        { "tone", "tone", "Hz", 200.0f, 18000.0f, 8000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
-        { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-        { "gate", "gate", "dB", -60.0f, 0.0f, -60.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
-    },
+/* Per-insert populated dial entries, flattened into one dense array (107 vs
+ * 16x15 = 240 slots, saving ~4.2 KB of flash rodata).  Each insert type
+ * indexes a contiguous range [ins_p_off[t], ins_p_off[t + 1]) for p_idx
+ * 0..count-1; any p_idx >= count is an unpopulated dimmed "-" tile. */
+static const fx_desc_entry_t ins_p_entries[] = {
+    /* FX_INS_RESO (7: 0..6) */
+    { "pitch", "ptc", "Hz", 50.0f, 2000.0f, 220.0f, PARAM_CURVE_EXP, FXFM, 0, NULL },
+    { "decay", "dec", "%", 0.0f, 98.0f, 70.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "mix", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "damp", "dmp", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "freeze", "frz", NULL, 0.0f, 1.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 2, on_off_names },
+    { "chord", "chd", NULL, 0.0f, 4.0f, 1.0f, PARAM_CURVE_ENUM, FXF, 5, reso_chord_names },
+    { "bright", "brt", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    /* FX_INS_SLAP (7: 7..13) */
+    { "time", "tim", "ms", 5.0f, 180.0f, 80.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "fback", "fb", "%", 0.0f, 85.0f, 25.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "mix", "mix", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "tone", "tone", "Hz", 300.0f, 18000.0f, 12000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "low cut", "lcut", "Hz", 20.0f, 1500.0f, 20.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "high cut", "hcut", "Hz", 1200.0f, 18000.0f, 18000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "sat", "sat", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    /* FX_INS_LIQUID (12: 14..25) */
+    { "depth", "dep", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "rate", "rat", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "mix", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "root", "root", NULL, 0.0f, 127.0f, 60.0f, PARAM_CURVE_INT, FXF, 0, NULL },
+    { "pitch lk", "lock", NULL, 0.0f, 1.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 2, on_off_names },
+    { "width", "wid", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "spray", "spr", "%", 0.0f, 100.0f, 25.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "scale", "scl", NULL, 0.0f, 5.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 6, liq_scale_names },
+    { "chord", "chd", NULL, 0.0f, 4.0f, 1.0f, PARAM_CURVE_ENUM, FXF, 5, liq_chord_names },
+    { "grain", "grn", "ms", 15.0f, 350.0f, 95.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "damping", "dmp", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "freeze", "frz", NULL, 0.0f, 1.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 2, on_off_names },
+    /* FX_INS_SHATTER (12: 26..37) */
+    { "density", "den", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "decay", "dec", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "mix", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "root", "root", NULL, 0.0f, 127.0f, 60.0f, PARAM_CURVE_INT, FXF, 0, NULL },
+    { "impact", "imp", "%", 0.0f, 100.0f, 35.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "shards", "shrd", NULL, 1.0f, 8.0f, 8.0f, PARAM_CURVE_INT, FXF, 0, NULL },
+    { "scatter", "sct", "%", 0.0f, 100.0f, 25.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "bright", "brt", "%", 0.0f, 100.0f, 35.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "freeze", "frz", NULL, 0.0f, 1.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 2, on_off_names },
+    { "material", "mat", NULL, 0.0f, 4.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 5, sha_material_names },
+    { "preset", "pre", NULL, 0.0f, 6.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 7, sha_preset_names },
+    { "scale", "scl", NULL, 0.0f, 4.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 5, sha_scale_names },
+    /* FX_INS_CHORUS (7: 38..44) */
+    { "rate", "rate", "Hz", 0.05f, 5.0f, 0.6f, PARAM_CURVE_EXP, FXFM, 0, NULL },
+    { "depth", "dep", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "delay", "dly", "ms", 1.0f, 20.0f, 8.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "fdbk", "fb", "%", 0.0f, 70.0f, 20.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "width", "wid", "%", 0.0f, 100.0f, 60.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "tone", "tone", "Hz", 300.0f, 18000.0f, 9000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    /* FX_INS_WAVEFOLD (6: 45..50) */
+    { "fold", "fld", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "symmetry", "sym", "%", -100.0f, 100.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
+    { "pre-drive", "drv", "%", 0.0f, 100.0f, 30.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "stages", "stg", NULL, 1.0f, 4.0f, 2.0f, PARAM_CURVE_INT, FXF, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "post-lpf", "lpf", "Hz", 200.0f, 18000.0f, 12000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    /* FX_INS_BITCRUSH (6: 51..56) */
+    { "bits", "bit", "bit", 1.0f, 16.0f, 8.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "downsmp", "ds", "%", 0.0f, 100.0f, 35.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "jitter", "jit", "%", 0.0f, 50.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "noise", "noi", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "post-lpf", "lpf", "Hz", 200.0f, 18000.0f, 12000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    /* FX_INS_OVERDRIVE (7: 57..63) */
+    { "drive", "drv", "%", 0.0f, 100.0f, 40.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "curve", "crv", NULL, 0.0f, 3.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 4, curve_names },
+    { "bias", "bias", "%", -40.0f, 40.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
+    { "tone", "tone", "Hz", 200.0f, 18000.0f, 7000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "low cut", "hpf", "Hz", 20.0f, 1000.0f, 60.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "out gain", "gain", "dB", -12.0f, 24.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    /* FX_INS_PHASER (7: 64..70) */
+    { "rate", "rate", "Hz", 0.05f, 5.0f, 0.5f, PARAM_CURVE_EXP, FXFM, 0, NULL },
+    { "depth", "dep", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "feedback", "fb", "%", -85.0f, 85.0f, 40.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
+    { "center hz", "ctr", "Hz", 100.0f, 4000.0f, 600.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "stages", "stg", NULL, 0.0f, 2.0f, 1.0f, PARAM_CURVE_ENUM, FXF, 3, stages_names },
+    { "stereo", "st", "deg", 0.0f, 180.0f, 90.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    /* FX_INS_RINGMOD (6: 71..76) */
+    { "freq", "frq", "Hz", 10.0f, 5000.0f, 440.0f, PARAM_CURVE_EXP, FXFM, 0, NULL },
+    { "shape", "shp", NULL, 0.0f, 2.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 3, shape_names },
+    { "env>freq", "env", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "sub", "sub", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "tone", "tone", "Hz", 200.0f, 18000.0f, 9000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    /* FX_INS_FREQSHIFT (6: 77..82) */
+    { "shift hz", "shft", "Hz", -2000.0f, 2000.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "fine", "fine", "Hz", -500.0f, 500.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
+    { "feedback", "fb", "%", -92.0f, 92.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
+    { "mode", "mode", NULL, 0.0f, 2.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 3, fs_mode_names },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "l/r spread", "spr", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    /* FX_INS_FORMANT (6: 83..88) */
+    { "vowel", "vwl", NULL, 0.0f, 4.0f, 0.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "shift", "shft", "%", 50.0f, 200.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "resonance", "res", "%", 0.0f, 100.0f, 60.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "env>vowel", "env", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "drive", "drv", "%", 0.0f, 100.0f, 20.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    /* FX_INS_MELT (6: 89..94) */
+    { "rise slew", "rise", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "fall slew", "fall", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "bias", "bias", "%", -50.0f, 50.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
+    { "pre-gain", "gain", "%", 0.0f, 100.0f, 20.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "post-hpf", "hpf", "Hz", 20.0f, 2000.0f, 120.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    /* FX_INS_DROPOUT (6: 95..100) */
+    { "drop rate", "rate", "Hz", 0.0f, 20.0f, 4.0f, PARAM_CURVE_LIN, FXFM, 0, NULL },
+    { "drop len", "len", "ms", 5.0f, 250.0f, 60.0f, PARAM_CURVE_EXP, FXFM, 0, NULL },
+    { "depth", "dep", "%", 0.0f, 100.0f, 70.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "crackle", "crk", "%", 0.0f, 100.0f, 20.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "muffle", "muf", "%", 0.0f, 100.0f, 50.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    /* FX_INS_RECTIFIER (6: 101..106) */
+    { "mode", "mode", NULL, 0.0f, 2.0f, 0.0f, PARAM_CURVE_ENUM, FXF, 3, rect_names },
+    { "sub oct", "sub", "%", 0.0f, 100.0f, 0.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "bias", "bias", "%", -50.0f, 50.0f, 0.0f, PARAM_CURVE_BIPOLAR, FXF, 0, NULL },
+    { "tone", "tone", "Hz", 200.0f, 18000.0f, 8000.0f, PARAM_CURVE_EXP, FXF, 0, NULL },
+    { "dry/wet", "mix", "%", 0.0f, 100.0f, 100.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
+    { "gate", "gate", "dB", -60.0f, 0.0f, -60.0f, PARAM_CURVE_LIN, FXF, 0, NULL },
 };
+
+static const uint8_t ins_p_off[FX_INS_COUNT + 1] = {
+    [FX_INS_OFF]       = 0,
+    [FX_INS_RESO]      = 0,
+    [FX_INS_SLAP]      = 7,
+    [FX_INS_LIQUID]    = 14,
+    [FX_INS_SHATTER]   = 26,
+    [FX_INS_CHORUS]    = 38,
+    [FX_INS_WAVEFOLD]  = 45,
+    [FX_INS_BITCRUSH]  = 51,
+    [FX_INS_OVERDRIVE] = 57,
+    [FX_INS_PHASER]    = 64,
+    [FX_INS_RINGMOD]   = 71,
+    [FX_INS_FREQSHIFT] = 77,
+    [FX_INS_FORMANT]   = 83,
+    [FX_INS_MELT]      = 89,
+    [FX_INS_DROPOUT]   = 95,
+    [FX_INS_RECTIFIER] = 101,
+    [FX_INS_COUNT]     = 107,
+};
+_Static_assert(sizeof(ins_p_entries) / sizeof(ins_p_entries[0]) == 107,
+               "ins_p_off sentinel must match ins_p_entries length");
 
 static const fx_desc_entry_t glob_params[FX_PARAM_GLOB_COUNT] = {
     /* Reverb: Send A, 8-line tank (board of 9 parameters). */
@@ -366,15 +375,19 @@ int fx_param_desc(param_addr_t addr, param_desc_t *out)
 
 int fx_ins_param_desc(int ins_type, int p_idx, param_desc_t *out)
 {
+    uint8_t base, count;
+
     if (!out || ins_type < 0 || ins_type >= FX_INS_COUNT ||
         p_idx < 0 || p_idx >= FX_INS_PARAM_MAX) {
         return -1;
     }
-    if (!ins_p_table[ins_type][p_idx].name) {
+    base = ins_p_off[ins_type];
+    count = (uint8_t)(ins_p_off[ins_type + 1] - base);
+    if (p_idx >= (int)count) {
         return -1;      /* unpopulated: a dimmed "-" tile */
     }
     fill_desc(param_make(0, PARAM_DOMAIN_FX, FX_PARAM_TRK_INS_P1 + p_idx),
-              &ins_p_table[ins_type][p_idx], out);
+              &ins_p_entries[base + p_idx], out);
     return 0;
 }
 

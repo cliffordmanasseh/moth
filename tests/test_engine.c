@@ -1677,7 +1677,8 @@ static void test_note_cents(void)
 {
     static const char *names[3] = { "fm", "wavetable", "sample" };
     static const int16_t offsets[5] = { 0, 100, -100, 1200, -1200 };
-    static float out[CENTS_LEN];
+    _Static_assert(DRUM_LEN >= CENTS_LEN, "out holds both CENTS_LEN and DRUM_LEN");
+    static float out[DRUM_LEN];
     float base = 440.0f * exp2f((60.0f - 69.0f) / 12.0f);
     char what[128];
     int n, k, i;
@@ -2241,6 +2242,782 @@ static void test_comb_reset_skips_clean_line(void)
     check(line[7] == 0.0f, "reset clears a written line");
 }
 
+/* Master gain smoothing must snap to any target within epsilon so float32
+ * rounding never stalls before reaching a non-zero target and permanently
+ * disables the 4x unrolled steady-state fast path. */
+static void test_master_gain_snap(void)
+{
+    static const float targets[] = {
+        0.0f, 0.01f, 0.05f, 0.25f, 0.42f, 0.50f, 0.78f, 0.80f, 1.0f
+    };
+    float l[64], r[64];
+    size_t ti, i;
+
+    /* Prove the raw float32 recurrence stalls below 0.50f without snapping. */
+    {
+        float g = 0.25f;
+
+        for (i = 0; i < 100000u; i++)
+            g += (0.50f - g) * ENGINE_MASTER_GAIN_ALPHA;
+        check(g != 0.50f, "raw float32 smoothing stalls before 0.50f");
+    }
+
+    /* Sweep transitions (up and down) across all targets at 64-frame blocks. */
+    for (ti = 0; ti < sizeof targets / sizeof targets[0]; ti++) {
+        float start = (ti == 0u) ? 0.25f : targets[ti - 1u];
+        float target = targets[ti];
+        float g = start;
+        float sg = 0.0f;
+        int fast = 0;
+        int blocks = 0;
+
+        while (blocks < 200) {
+            for (i = 0; i < 64u; i++) {
+                l[i] = 0.25f;
+                r[i] = -0.50f;
+            }
+            fast = engine_master_gain_block(l, r, 64u, &g, target, 2.0f, &sg);
+            if (fast) break;
+            blocks++;
+        }
+        check(fast == 1, "steady-state fast path re-engages after volume move");
+        check(g == target, "master gain snaps exactly to target");
+        check(sg == target * 2.0f, "block makeup gain matches target * makeup");
+        check(l[0] == 0.25f * target * 2.0f && r[63] == -0.50f * target * 2.0f,
+              "steady-state fast path applies exact constant gain");
+    }
+
+    /* Ramp back down from 1.0f to 0.25f and then to 0.0f. */
+    {
+        float g = 1.0f;
+        float sg = 0.0f;
+        int fast = 0, b;
+
+        for (b = 0; b < 200 && !fast; b++) {
+            for (i = 0; i < 64u; i++) { l[i] = 0.5f; r[i] = 0.5f; }
+            fast = engine_master_gain_block(l, r, 64u, &g, 0.25f, 2.0f, &sg);
+        }
+        check(fast == 1 && g == 0.25f, "downward ramp 1.0 -> 0.25 re-engages fast path");
+
+        fast = 0;
+        for (b = 0; b < 200 && !fast; b++) {
+            for (i = 0; i < 64u; i++) { l[i] = 0.5f; r[i] = 0.5f; }
+            fast = engine_master_gain_block(l, r, 64u, &g, 0.0f, 2.0f, &sg);
+        }
+        check(fast == 1 && g == 0.0f, "downward ramp 0.25 -> 0.0 snaps to exact zero");
+    }
+}
+
+/* Regression tests for sample engine fixes (audio-2, 11, 15, 18, 26, race-3). */
+static void test_sample_bugfixes(void)
+{
+    static int16_t ramp_pcm[2048];
+    static int16_t sine_pcm[2000];
+    float l[64], r[64], prev[64];
+    engine_config_t cfg;
+    engine_t e;
+    int smp = engine_type_find("sample");
+    int i, b, sid_ramp, sid_sine;
+
+    for (i = 0; i < 2048; i++)
+        ramp_pcm[i] = (int16_t)(-16000 + (i * 32000) / 2047);
+    for (i = 0; i < 2000; i++)
+        sine_pcm[i] = (int16_t)(18000.0f * sinf(2.0f * 3.14159265f * 441.0f * (float)i / 44100.0f));
+
+    /* audio-2: FWD (LOOP_END=1.0), FWD+XFADE, and P-PONG must not lock at play_end-1. */
+    for (int mode = 0; mode < 3; mode++) {
+        float max_diff = 0.0f;
+
+        sample_pool_reset();
+        sid_ramp = sample_pool_add(ramp_pcm, 2048, 1, 44100.0f, 60);
+        smp_env_reset(0);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_A, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_HOLD, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_D, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_S, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_R, 0.0f);
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)smp;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, SMP_PARAM_SAMPLE, (float)sid_ramp);
+        engine_param(&e, 0, SMP_PARAM_LOOP_MODE, (mode == 2) ? (float)SMP_LOOP_PPONG : (float)SMP_LOOP_FWD);
+        engine_param(&e, 0, SMP_PARAM_LOOP_START, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_LOOP_END, (mode == 0) ? 1.0f : 0.95f);
+        engine_param(&e, 0, SMP_PARAM_LOOP_XFADE, (mode == 1) ? 0.25f : 0.0f);
+        engine_param(&e, 0, SMP_PARAM_SUSTAIN, 1.0f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 60, 1.0f);
+        /* Advance past play_end (2048 samples = 32 x 64-frame blocks). */
+        for (b = 0; b < 40; b++) engine_render(&e, l, r, 64);
+        memcpy(prev, l, sizeof prev);
+        engine_render(&e, l, r, 64);
+        for (i = 0; i < 64; i++) {
+            float d = fabsf(l[i] - prev[i]);
+            if (d > max_diff) max_diff = d;
+        }
+        check(max_diff > 0.01f, "sample loop keeps advancing past play_end (not buzz-locked)");
+    }
+
+    /* audio-18: REVERSE=1 in FWD and P-PONG loop starts at positive tail of ramp. */
+    for (int lm = SMP_LOOP_FWD; lm <= SMP_LOOP_PPONG; lm++) {
+        sample_pool_reset();
+        sid_ramp = sample_pool_add(ramp_pcm, 2048, 1, 44100.0f, 60);
+        smp_env_reset(0);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_A, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_HOLD, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_D, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_S, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_R, 0.0f);
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)smp;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, SMP_PARAM_SAMPLE, (float)sid_ramp);
+        engine_param(&e, 0, SMP_PARAM_LOOP_MODE, (float)lm);
+        engine_param(&e, 0, SMP_PARAM_LOOP_START, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_LOOP_END, 1.0f);
+        engine_param(&e, 0, SMP_PARAM_LOOP_XFADE, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_REVERSE, 1.0f);
+        engine_param(&e, 0, SMP_PARAM_ATTACK, 0.001f);
+        engine_param(&e, 0, SMP_PARAM_SUSTAIN, 1.0f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 60, 1.0f);
+        engine_render(&e, l, r, 64);
+        check(l[32] > 0.05f, "sample REVERSE loop reads descending from end of ramp");
+    }
+
+    /* audio-11: note-off must not jump pitch (+8st) or 4x-spike inverted AMP. */
+    {
+        float sus_peak = 0.0f, rel_peak = 0.0f;
+        int zc_before = 0, zc_after = 0;
+
+        sample_pool_reset();
+        sid_sine = sample_pool_add(sine_pcm, 2000, 1, 44100.0f, 60);
+        smp_env_reset(0);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_A, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_HOLD, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_D, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_S, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_R, 0.5f);
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)smp;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, SMP_PARAM_SAMPLE, (float)sid_sine);
+        engine_param(&e, 0, SMP_PARAM_LOOP_MODE, (float)SMP_LOOP_FWD);
+        engine_param(&e, 0, SMP_PARAM_LOOP_START, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_LOOP_END, 1.0f);
+        engine_param(&e, 0, SMP_PARAM_LOOP_XFADE, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_ATTACK, 0.001f);
+        engine_param(&e, 0, SMP_PARAM_HOLD, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_DECAY, 0.02f);
+        engine_param(&e, 0, SMP_PARAM_SUSTAIN, 0.72f);
+        engine_param(&e, 0, SMP_PARAM_RELEASE, 0.50f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 60, 1.0f);
+        for (b = 0; b < 20; b++) engine_render(&e, l, r, 64);
+        {
+            float last = 0.0f;
+            for (b = 0; b < 20; b++) {
+                engine_render(&e, l, r, 64);
+                for (i = 0; i < 64; i++) {
+                    if (last <= 0.0f && l[i] > 0.0f) zc_before++;
+                    last = l[i];
+                }
+            }
+            engine_note_off(&e, 0, 60);
+            last = 0.0f;
+            for (b = 0; b < 20; b++) {
+                engine_render(&e, l, r, 64);
+                for (i = 0; i < 64; i++) {
+                    if (last <= 0.0f && l[i] > 0.0f) zc_after++;
+                    last = l[i];
+                }
+            }
+        }
+        check(zc_before >= 10 && abs(zc_after - zc_before) <= 1,
+              "sample note-off does not jump pitch from AMP rel_level");
+
+        /* AMP INVERT=1 release continuity (no 4x jump). */
+        smp_env_reset(0);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_A, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_HOLD, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_D, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_S, 0.0f);
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_R, 0.0f);
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, SMP_PARAM_SAMPLE, (float)sid_sine);
+        engine_param(&e, 0, SMP_PARAM_LOOP_MODE, (float)SMP_LOOP_FWD);
+        engine_param(&e, 0, SMP_PARAM_LOOP_START, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_LOOP_END, 1.0f);
+        engine_param(&e, 0, SMP_PARAM_LOOP_XFADE, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_ATTACK, 0.001f);
+        engine_param(&e, 0, SMP_PARAM_HOLD, 0.0f);
+        engine_param(&e, 0, SMP_PARAM_DECAY, 0.02f);
+        engine_param(&e, 0, SMP_PARAM_SUSTAIN, 0.80f);
+        engine_param(&e, 0, SMP_PARAM_RELEASE, 0.50f);
+        engine_param(&e, 0, SMP_PARAM_INVERT, 1.0f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 60, 1.0f);
+        for (b = 0; b < 30; b++) engine_render(&e, l, r, 64);
+        for (i = 0; i < 64; i++) if (fabsf(l[i]) > sus_peak) sus_peak = fabsf(l[i]);
+        engine_note_off(&e, 0, 60);
+        engine_render(&e, l, r, 64);
+        for (i = 0; i < 64; i++) if (fabsf(l[i]) > rel_peak) rel_peak = fabsf(l[i]);
+        check(sus_peak > 0.01f && rel_peak < sus_peak * 1.5f,
+              "sample AMP INVERT release does not jump 4x on note-off");
+    }
+
+    /* audio-26 & race-3: live env param edit applies, and ECO switch is crash-free. */
+    {
+        sample_pool_reset();
+        sid_sine = sample_pool_add(sine_pcm, 2000, 1, 44100.0f, 60);
+        smp_env_reset(0);
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)smp;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, SMP_PARAM_SAMPLE, (float)sid_sine);
+        engine_param(&e, 0, SMP_PARAM_LOOP_MODE, (float)SMP_LOOP_FWD);
+        engine_param(&e, 0, SMP_PARAM_RELEASE, 0.50f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 60, 1.0f);
+        engine_render(&e, l, r, 32);
+        engine_param(&e, 0, SMP_PARAM_RELEASE, 0.01f);
+        for (b = 0; b < 64; b++) engine_render(&e, l, r, 32);
+        check(smp_env_get(0, SMP_ENV_AMP, ENVX_R) < 0.05f,
+              "sample live RELEASE edit applies to sounding voice");
+        check(sample_pool_set_eco(sid_sine, 1) == 0, "sample ECO switch succeeds");
+        engine_render(&e, l, r, 32);
+        check(e.nonfinite == 0, "sample ECO switch mid-voice is crash-free and finite");
+    }
+
+    smp_env_reset(0);
+    sample_pool_reset();
+}
+
+static int s_hook_calls;
+static void test_silent_hook(void *user, uint32_t frames)
+{
+    (void)user;
+    (void)frames;
+    s_hook_calls++;
+}
+
+/* Regression tests for audio-12, 13, 14, 21, 24, 25, 27, 28. */
+static void test_engine_dsp_bugfixes(void)
+{
+    static engine_t e, e2;
+    engine_config_t cfg;
+    float l1[64], r1[64], l2[64], r2[64];
+    int wt = engine_type_find("wavetable");
+    int fm = engine_type_find("fm");
+    int drm = engine_type_find("drums2");
+    int i, b;
+
+    /* audio-12: decay-only (A=0, D=200ms, S=0) WT & FM pitch env must engage. */
+    {
+        float max_d_wt = 0.0f, max_d_fm = 0.0f;
+
+        wt_env_reset_all();
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)wt;
+        engine_init(&e, &cfg);
+        engine_init(&e2, &cfg);
+        wt_env_set(0, WTENV_GLOBAL_PITCH, ENVX_A, 0.0f);
+        wt_env_set(0, WTENV_GLOBAL_PITCH, ENVX_D, 0.2f);
+        wt_env_set(0, WTENV_GLOBAL_PITCH, ENVX_S, 0.0f);
+        wt_env_set(0, WTENV_GLOBAL_PITCH, ENVX_R, 0.05f);
+        engine_flush_params(&e2);
+        engine_note_on(&e, 0, 60, 1.0f);
+        engine_note_on(&e2, 0, 60, 1.0f);
+        for (b = 0; b < 8; b++) {
+            engine_render(&e, l1, r1, 32);
+            engine_render(&e2, l2, r2, 32);
+            for (i = 0; i < 32; i++) {
+                float d = fabsf(l1[i] - l2[i]);
+                if (d > max_d_wt) max_d_wt = d;
+            }
+        }
+        check(max_d_wt > 0.02f, "WT decay-only (A=0, D>0, S=0) extension env engages");
+        wt_env_reset_all();
+
+        fm_env_reset_all();
+        cfg.track_type[0] = (uint8_t)fm;
+        engine_init(&e, &cfg);
+        engine_init(&e2, &cfg);
+        fm_env_set(0, FMENV_GLOBAL_PITCH, FMENV_A, 0.0f);
+        fm_env_set(0, FMENV_GLOBAL_PITCH, FMENV_D, 0.2f);
+        fm_env_set(0, FMENV_GLOBAL_PITCH, FMENV_S, 0.0f);
+        fm_env_set(0, FMENV_GLOBAL_PITCH, FMENV_R, 0.05f);
+        engine_flush_params(&e2);
+        engine_note_on(&e, 0, 60, 1.0f);
+        engine_note_on(&e2, 0, 60, 1.0f);
+        for (b = 0; b < 8; b++) {
+            engine_render(&e, l1, r1, 32);
+            engine_render(&e2, l2, r2, 32);
+            for (i = 0; i < 32; i++) {
+                float d = fabsf(l1[i] - l2[i]);
+                if (d > max_d_fm) max_d_fm = d;
+            }
+        }
+        check(max_d_fm > 0.02f, "FM decay-only (A=0, D>0, S=0) extension env engages");
+        fm_env_reset_all();
+    }
+
+    /* audio-13: engine_set_type mid-note fades smoothly without reading foreign xc. */
+    {
+        float rms_wt = 0.0f, rms_fm = 0.0f;
+
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)wt;
+        engine_init(&e, &cfg);
+        engine_note_on(&e, 0, 60, 1.0f);
+        for (b = 0; b < 8; b++) engine_render(&e, l1, r1, 32);
+        engine_set_type(&e, 0, fm);
+        engine_render(&e, l1, r1, 32);
+        for (i = 0; i < 32; i++) rms_wt += l1[i] * l1[i];
+        check(rms_wt > 1.0e-5f && e.nonfinite == 0,
+              "WT->FM engine_set_type fades smoothly (no hard-cut or foreign xc read)");
+
+        engine_init(&e, &cfg);
+        engine_set_type(&e, 0, fm);
+        engine_note_on(&e, 0, 60, 1.0f);
+        for (b = 0; b < 8; b++) engine_render(&e, l1, r1, 32);
+        engine_set_type(&e, 0, wt);
+        engine_render(&e, l1, r1, 32);
+        for (i = 0; i < 32; i++) rms_fm += l1[i] * l1[i];
+        check(rms_fm > 1.0e-5f && e.nonfinite == 0,
+              "FM->WT engine_set_type fades smoothly (no hard-cut or foreign xc read)");
+    }
+
+    /* audio-14: voice_victim uses budget deficit, and failed note_on doesn't leak filt_key_notes. */
+    {
+        engine_config_defaults(&cfg);
+        cfg.max_voices = 8;
+        cfg.voice_budget = 4000;
+        cfg.track_type[0] = (uint8_t)wt;
+        cfg.track_polyphony[0] = 1;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, WT_UNISON, 0.0f);
+        engine_flush_params(&e);
+        check(engine_note_on(&e, 0, 60, 1.0f) == 0, "MONO WT first note succeeds");
+        engine_param(&e, 0, WT_UNISON, 0.8f);
+        engine_flush_params(&e);
+        check(engine_note_on(&e, 0, 64, 1.0f) == 0,
+              "MONO WT note succeeds after raising UNISON weight");
+
+        /* max_voices full of light drums with ample budget admits heavy WT note. */
+        engine_config_defaults(&cfg);
+        cfg.max_voices = 4;
+        cfg.voice_budget = 4000;
+        cfg.track_type[0] = (uint8_t)drm;
+        cfg.track_type[1] = (uint8_t)wt;
+        cfg.track_polyphony[0] = 4;
+        cfg.track_polyphony[1] = 4;
+        engine_init(&e, &cfg);
+        for (i = 0; i < 4; i++) engine_note_on(&e, 0, 36 + i, 0.8f);
+        check(engine_note_on(&e, 1, 60, 1.0f) == 0,
+              "heavy WT note steals light drum when max_voices full and budget ample");
+
+        /* Rejected note must not leak filt_key_notes. */
+        e.voice_budget = 10; /* too small for any WT voice */
+        check(engine_note_on(&e, 1, 72, 1.0f) == -1, "over-budget note rejected");
+        check((e.tracks[1].filt_held[72 >> 5] & (1u << (72 & 31))) == 0u,
+              "rejected note does not leak filt_held / filt_key_notes");
+    }
+
+    /* audio-21: low FM high-mod & Drums2 FM_PERC max pitch stay finite (no float->int32 overflow). */
+    {
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)fm;
+        cfg.track_type[1] = (uint8_t)drm;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, 0, 13.0f); /* multi-mod alg 13 */
+        engine_param(&e, 0, 5, 1.0f);
+        engine_param(&e, 0, 6, 1.0f);
+        engine_param(&e, 0, 7, 1.0f);
+        engine_param(&e, 0, 8, 1.0f);
+        engine_param(&e, 0, 9, 1.0f);  /* max feedback */
+        engine_param(&e, 1, 4, 7.0f);  /* FM_PERC */
+        engine_param(&e, 1, 0, 900.0f);/* max TUNE */
+        engine_param(&e, 1, 1, 48.0f); /* max P_ENV */
+        engine_param(&e, 1, 3, 1.0f);  /* max HARM (ratio 8.0) */
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 24, 1.0f);
+        engine_note_on(&e, 1, 36, 1.0f);
+        for (b = 0; b < 8; b++) engine_render(&e, l1, r1, 32);
+        check(e.nonfinite == 0, "high-mod FM and max-pitch Drums2 FM_PERC stay finite");
+    }
+
+    /* audio-24: WT_LOOP saves v->inc_s so unison sub follows pitch env cleanly. */
+    {
+        float max_d = 0.0f;
+
+        wt_env_reset_all();
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)wt;
+        engine_init(&e, &cfg);
+        engine_init(&e2, &cfg);
+        wt_env_set(0, WTENV_GLOBAL_PITCH, ENVX_A, 0.05f);
+        wt_env_set(0, WTENV_GLOBAL_PITCH, ENVX_D, 0.2f);
+        wt_env_set(0, WTENV_GLOBAL_PITCH, ENVX_S, 0.5f);
+        engine_param(&e, 0, WT_O1_LEVEL, 0.0f);
+        engine_param(&e, 0, WT_O2_LEVEL, 0.0f);
+        engine_param(&e, 0, WT_SUB_LEVEL, 1.0f);
+        engine_param(&e, 0, WT_UNISON, 0.0f);
+        engine_param(&e2, 0, WT_O1_LEVEL, 0.0f);
+        engine_param(&e2, 0, WT_O2_LEVEL, 0.0f);
+        engine_param(&e2, 0, WT_SUB_LEVEL, 1.0f);
+        engine_param(&e2, 0, WT_UNISON, 0.4f); /* enters wt_free_fallback */
+        engine_flush_params(&e);
+        engine_flush_params(&e2);
+        engine_note_on(&e, 0, 60, 1.0f);
+        engine_note_on(&e2, 0, 60, 1.0f);
+        for (b = 0; b < 16; b++) {
+            engine_render(&e, l1, r1, 32);
+            engine_render(&e2, l2, r2, 32);
+            for (i = 0; i < 32; i++) {
+                float d = fabsf(l1[i] - l2[i]);
+                if (d > max_d) max_d = d;
+            }
+        }
+        check(max_d < 1.0e-3f, "WT_LOOP unison sub matches mono sub under pitch env");
+        wt_env_reset_all();
+    }
+
+    /* audio-25: FM GLOBAL_AMP attack + OP1 attack produces non-zero block 0. */
+    {
+        float pk0 = 0.0f;
+
+        fm_env_reset_all();
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)fm;
+        engine_init(&e, &cfg);
+        fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_A, 0.005f);
+        fm_env_set(0, FMENV_GLOBAL_AMP, FMENV_S, 1.0f);
+        engine_param(&e, 0, 10, 0.005f); /* OP1 attack 5 ms */
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 60, 1.0f);
+        engine_render(&e, l1, r1, 32);
+        for (i = 0; i < 32; i++) if (fabsf(l1[i]) > pk0) pk0 = fabsf(l1[i]);
+        check(pk0 > 1.0e-4f, "FM GLOBAL_AMP + OP1 attack renders non-zero block 0");
+        fm_env_reset_all();
+    }
+
+    /* audio-27: engine_mod_clear restores unmodulated WT pitch on sustained voice. */
+    {
+        int zc_base = 0, zc_mod = 0, zc_clr = 0;
+        float last;
+
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)wt;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, WT_O2_LEVEL, 0.0f);
+        engine_param(&e, 0, WT_A_SUSTAIN, 1.0f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 69, 1.0f); /* 440 Hz */
+        for (b = 0; b < 8; b++) engine_render(&e, l1, r1, 32);
+        last = 0.0f;
+        for (b = 0; b < 32; b++) {
+            engine_render(&e, l1, r1, 32);
+            for (i = 0; i < 32; i++) { if (last <= 0.0f && l1[i] > 0.0f) zc_base++; last = l1[i]; }
+        }
+        engine_mod_begin(&e, 0);
+        engine_param_mod(&e, 0, WT_O1_TUNE, 12.0f);
+        for (b = 0; b < 4; b++) engine_render(&e, l1, r1, 32);
+        last = 0.0f;
+        for (b = 0; b < 32; b++) {
+            engine_render(&e, l1, r1, 32);
+            for (i = 0; i < 32; i++) { if (last <= 0.0f && l1[i] > 0.0f) zc_mod++; last = l1[i]; }
+        }
+        engine_mod_clear(&e, 0);
+        for (b = 0; b < 4; b++) engine_render(&e, l1, r1, 32);
+        last = 0.0f;
+        for (b = 0; b < 32; b++) {
+            engine_render(&e, l1, r1, 32);
+            for (i = 0; i < 32; i++) { if (last <= 0.0f && l1[i] > 0.0f) zc_clr++; last = l1[i]; }
+        }
+        check(zc_mod > zc_base + 5 && abs(zc_clr - zc_base) <= 1,
+              "engine_mod_clear restores unmodulated pitch on sustained WT voice");
+    }
+
+    /* audio-28: idle track gain_dirty clears and block_hook runs while silent. */
+    {
+        engine_config_defaults(&cfg);
+        engine_init(&e, &cfg);
+        s_hook_calls = 0;
+        engine_set_block_hook(&e, test_silent_hook, NULL);
+        engine_set_volume(&e, 3, 0.5f);
+        for (b = 0; b < 200; b++) engine_render(&e, l1, r1, 32);
+        check(e.gain_dirty[3] == 0, "idle track gain_dirty clears while silent");
+        check(s_hook_calls == 200, "block_hook keeps running while silent");
+    }
+}
+
+/* Regression tests for audio-15 (drums2 fade), audio-22 (HARM), audio-23 (FLAM/CLAP/HUMAN). */
+static void test_drums2_bugfixes(void)
+{
+    static engine_t e, e2;
+    engine_config_t cfg;
+    float l1[64], r1[64], l2[64], r2[64];
+    int drm = engine_type_find("drums2");
+    int i, b;
+
+    /* audio-22: Kick (CHAR=0.58) and Tom HARM must be audible alongside body2. */
+    {
+        float max_d_kick = 0.0f, max_d_tom = 0.0f;
+
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)drm;
+        engine_init(&e, &cfg);
+        engine_init(&e2, &cfg);
+        engine_param(&e, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_CHAR, 0.58f);
+        engine_param(&e, 0, DRUM_PARAM_HARM, 0.0f);
+        engine_param(&e2, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e2, 0, DRUM_PARAM_CHAR, 0.58f);
+        engine_param(&e2, 0, DRUM_PARAM_HARM, 1.0f);
+        engine_flush_params(&e);
+        engine_flush_params(&e2);
+        engine_note_on(&e, 0, 36, 1.0f);
+        engine_note_on(&e2, 0, 36, 1.0f);
+        for (b = 0; b < 32; b++) {
+            engine_render(&e, l1, r1, 64);
+            engine_render(&e2, l2, r2, 64);
+            for (i = 0; i < 64; i++) {
+                float d = fabsf(l1[i] - l2[i]);
+                if (d > max_d_kick) max_d_kick = d;
+            }
+        }
+        check(max_d_kick > 0.05f, "drums2 Kick HARM is audible when CHAR > 0.01");
+
+        engine_init(&e, &cfg);
+        engine_init(&e2, &cfg);
+        engine_param(&e, 0, DRUM_PARAM_MODEL, (float)DRUM_MODEL_TOM);
+        engine_param(&e, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_HARM, 0.0f);
+        engine_param(&e2, 0, DRUM_PARAM_MODEL, (float)DRUM_MODEL_TOM);
+        engine_param(&e2, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e2, 0, DRUM_PARAM_HARM, 1.0f);
+        engine_flush_params(&e);
+        engine_flush_params(&e2);
+        engine_note_on(&e, 0, 48, 1.0f);
+        engine_note_on(&e2, 0, 48, 1.0f);
+        for (b = 0; b < 32; b++) {
+            engine_render(&e, l1, r1, 64);
+            engine_render(&e2, l2, r2, 64);
+            for (i = 0; i < 64; i++) {
+                float d = fabsf(l1[i] - l2[i]);
+                if (d > max_d_tom) max_d_tom = d;
+            }
+        }
+        check(max_d_tom > 0.05f, "drums2 Tom HARM is audible alongside body2");
+    }
+
+    /* audio-23 pt 1: FLAM > 15 ms keeps click transient on ghost strike. */
+    {
+        float pk1 = 0.0f, pk2 = 0.0f;
+
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)drm;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_BODY_LVL, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_NOISE_LVL, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_CLICK_LVL, 1.0f);
+        engine_param(&e, 0, DRUM_PARAM_FLAM, 0.030f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 36, 1.0f);
+        for (b = 0; b < 70; b++) {
+            engine_render(&e, l1, r1, 32);
+            for (i = 0; i < 32; i++) {
+                float a = fabsf(l1[i]);
+                if (b < 20 && a > pk1) pk1 = a;
+                if (b >= 38 && a > pk2) pk2 = a;
+            }
+        }
+        check(pk1 > 0.05f && pk2 > 0.02f, "drums2 FLAM=30ms ghost hit retains click transient");
+    }
+
+    /* audio-23 pt 2: CLAP final tail respects TIGHT and VEL_DEC. */
+    {
+        float e_long = 0.0f, e_short = 0.0f;
+
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)drm;
+        engine_init(&e, &cfg);
+        engine_init(&e2, &cfg);
+        engine_param(&e, 0, DRUM_PARAM_MODEL, (float)DRUM_MODEL_CLAP);
+        engine_param(&e, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_BODY_LVL, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_CLICK_LVL, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_NOISE_LVL, 1.0f);
+        engine_param(&e, 0, DRUM_PARAM_NOISE_DEC, 0.40f);
+        engine_param(&e, 0, DRUM_PARAM_TIGHT, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_VEL_DEC, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_VEL_LVL, 0.0f);
+
+        engine_param(&e2, 0, DRUM_PARAM_MODEL, (float)DRUM_MODEL_CLAP);
+        engine_param(&e2, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e2, 0, DRUM_PARAM_BODY_LVL, 0.0f);
+        engine_param(&e2, 0, DRUM_PARAM_CLICK_LVL, 0.0f);
+        engine_param(&e2, 0, DRUM_PARAM_NOISE_LVL, 1.0f);
+        engine_param(&e2, 0, DRUM_PARAM_NOISE_DEC, 0.40f);
+        engine_param(&e2, 0, DRUM_PARAM_TIGHT, 1.0f);
+        engine_param(&e2, 0, DRUM_PARAM_VEL_DEC, 1.0f);
+        engine_param(&e2, 0, DRUM_PARAM_VEL_LVL, 0.0f);
+        engine_flush_params(&e);
+        engine_flush_params(&e2);
+        engine_note_on(&e, 0, 39, 1.0f);
+        engine_note_on(&e2, 0, 39, 0.2f);
+        for (b = 0; b < 450; b++) {
+            engine_render(&e, l1, r1, 32);
+            engine_render(&e2, l2, r2, 32);
+            if (b >= 250) {
+                for (i = 0; i < 32; i++) {
+                    e_long += l1[i] * l1[i];
+                    e_short += l2[i] * l2[i];
+                }
+            }
+        }
+        check(e_long > 0.1f && e_short < e_long * 0.05f,
+              "drums2 CLAP tail decay scales with TIGHT and VEL_DEC");
+    }
+
+    /* audio-23 pt 3: HUMAN delay preserves initial transient peak. */
+    {
+        float pk_ref = 0.0f, pk_min_human = 1e9f;
+
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)drm;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_BODY_DEC, 0.025f);
+        engine_param(&e, 0, DRUM_PARAM_CLICK_LVL, 0.8f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 36, 1.0f);
+        for (b = 0; b < 12; b++) {
+            engine_render(&e, l1, r1, 32);
+            for (i = 0; i < 32; i++) if (fabsf(l1[i]) > pk_ref) pk_ref = fabsf(l1[i]);
+        }
+
+        engine_init(&e2, &cfg);
+        engine_param(&e2, 0, DRUM_PARAM_HUMAN, 1.0f);
+        engine_param(&e2, 0, DRUM_PARAM_BODY_DEC, 0.025f);
+        engine_param(&e2, 0, DRUM_PARAM_CLICK_LVL, 0.8f);
+        engine_flush_params(&e2);
+        for (int n = 0; n < 8; n++) {
+            float pk = 0.0f;
+            engine_note_on(&e2, 0, 36, 1.0f);
+            for (b = 0; b < 24; b++) {
+                engine_render(&e2, l2, r2, 32);
+                for (i = 0; i < 32; i++) if (fabsf(l2[i]) > pk) pk = fabsf(l2[i]);
+            }
+            if (pk < pk_min_human) pk_min_human = pk;
+        }
+        check(pk_ref > 0.1f && pk_min_human > pk_ref * 0.55f,
+              "drums2 HUMAN delay preserves transient peak");
+    }
+
+    /* audio-15: retrigger on 64-frame block fades smoothly instead of hard-zeroing. */
+    {
+        float last_s = 0.0f, jump = 0.0f, fade_pk = 0.0f;
+
+        engine_config_defaults(&cfg);
+        cfg.track_type[0] = (uint8_t)drm;
+        engine_init(&e, &cfg);
+        engine_param(&e, 0, DRUM_PARAM_HUMAN, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_ATK, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_CLICK_LVL, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_NOISE_LVL, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_DRIVE, 0.0f);
+        engine_param(&e, 0, DRUM_PARAM_VEL_LVL, 1.0f);
+        engine_flush_params(&e);
+        engine_note_on(&e, 0, 36, 1.0f);
+        for (b = 0; b < 3; b++) engine_render(&e, l1, r1, 64);
+        last_s = l1[63];
+        /* Retrigger quietly so the fading old voice dominates sample 0..31. */
+        engine_note_on(&e, 0, 36, 0.01f);
+        engine_render(&e, l1, r1, 64);
+        jump = fabsf(l1[0] - last_s);
+        for (i = 0; i < 32; i++) if (fabsf(l1[i]) > fade_pk) fade_pk = fabsf(l1[i]);
+        check(fabsf(last_s) > 0.05f && fade_pk > 0.05f && jump < 0.08f,
+              "drums2 64-frame retrigger renders smooth fade without hard cut");
+        check(engine_active_voices(&e) == 1,
+              "drums2 faded voice is reaped after fade block");
+    }
+}
+
+static int g_bus_tail_calls;
+static float g_bus_tail_max_in;
+
+static void bus_tail_cb(void *user, int track, const float *bus,
+                        float *left, float *right, uint32_t frames,
+                        float gl, float gr, float dl, float dr)
+{
+    (void)track; (void)gl; (void)gr; (void)dl; (void)dr;
+    engine_t *ep = user;
+    uint32_t k;
+
+    g_bus_tail_calls++;
+    for (k = 0; k < frames; k++) {
+        float a = fabsf(bus[k]);
+        if (a > g_bus_tail_max_in) g_bus_tail_max_in = a;
+        left[k] += 0.25f;
+        right[k] += 0.25f;
+    }
+    if (g_bus_tail_calls >= 3)
+        engine_set_bus_tail(ep, track, 0);
+}
+
+/* fx-3: engine_set_bus_tail keeps bus_mix running on a zeroed bus with no
+ * active voices, then sleeps cleanly once cleared. */
+static void test_bus_tail(void)
+{
+    static engine_t e;
+    engine_config_t cfg;
+    float l[32], r[32];
+
+    engine_config_defaults(&cfg);
+    engine_init(&e, &cfg);
+    engine_flush_params(&e);
+    engine_set_bus_mix(&e, bus_tail_cb, &e);
+    g_bus_tail_calls = 0;
+    g_bus_tail_max_in = 0.0f;
+
+    engine_set_bus_tail(&e, 0, 1);
+    for (int b = 0; b < 6; b++)
+        engine_render_raw(&e, l, r, 32);
+
+    check(g_bus_tail_calls == 3,
+          "engine_set_bus_tail keeps bus_mix alive until cleared then sleeps");
+    check(g_bus_tail_max_in == 0.0f,
+          "bus_tail-only pass feeds a zeroed track bus");
+    check(l[0] == 0.0f && r[0] == 0.0f,
+          "slept track after bus_tail clear outputs silence");
+}
+
+/* race-14 pt 2: engine_flush_track_params flushes only the target track. */
+static void test_flush_track_params_single(void)
+{
+    static engine_t e;
+    engine_config_t cfg;
+    float old_vol0, old_vol1;
+
+    engine_config_defaults(&cfg);
+    engine_init(&e, &cfg);
+    engine_flush_params(&e);
+    old_vol0 = e.tracks[0].volume;
+    old_vol1 = e.tracks[1].volume;
+    engine_set_volume(&e, 0, 0.25f);
+    engine_set_volume(&e, 1, 0.35f);
+    engine_flush_track_params(&e, 0);
+    check(fabsf(e.tracks[0].volume - 0.25f) < 1e-6f &&
+          e.params_dirty[0] == 0,
+          "engine_flush_track_params snaps target track 0");
+    check(fabsf(e.tracks[1].volume - old_vol1) < 1e-6f &&
+          old_vol0 != 0.25f,
+          "engine_flush_track_params leaves track 1 un-flushed");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "--update-golden") == 0) {
@@ -2249,6 +3026,12 @@ int main(int argc, char **argv)
 
     test_api();
     test_comb_reset_skips_clean_line();
+    test_bus_tail();
+    test_flush_track_params_single();
+    test_master_gain_snap();
+    test_sample_bugfixes();
+    test_engine_dsp_bugfixes();
+    test_drums2_bugfixes();
     test_golden();
     test_finite();
     test_determinism();

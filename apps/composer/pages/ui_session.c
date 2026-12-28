@@ -327,7 +327,8 @@ static void song_pad(ui_ctx_t *c, int idx)
         send_cmd(SESSION_CMD_SONG_CLEAR, idx, 0, 0);
     else
         send_cmd(SESSION_CMD_SONG_STAMP, idx, s.brush_pat,
-                 (uint8_t)s.slot_reps);
+                 s.slot_reps >= 32 ? (uint8_t)SESSION_REPS_INF
+                                   : (uint8_t)s.slot_reps);
 }
 
 void ui_session_pad(ui_ctx_t *c, int row, int col, int vel, bool down)
@@ -585,10 +586,15 @@ int ui_session_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
         return 0;
     }
     if (song) {
-        ui_knob_slot_t frame[15];
-
-        ui_frame_knob_fill(c, shift, frame);
-        out[0] = frame[0];
+        /* Fill K0 (VOL/CUE) and K5 (TEMPO) directly into `out` — no 900 B
+         * local frame[15] and no uninitialised frame[5] under Shift (pages-1).
+         * K5 stays TEMPO under Shift to match ui_session_knob() case 5. */
+        ui_frame_knob_fill(c, 0, out);
+        if (shift) {
+            ui_knob_slot_t tempo = out[5];
+            ui_frame_knob_fill(c, 1, out);
+            out[5] = tempo;
+        }
         out[0].field = 0;
         if (shift) {
             fmt_reps(val, sizeof val, s.slot_reps);
@@ -611,7 +617,6 @@ int ui_session_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
         ui_snprintf(val, sizeof val, "%s", sync_name(v->tempo_sync));
         ui_knob_slot_set_range(&out[4], "TEMPO SYN", val,
                                (float)v->tempo_sync, 0.0f, 1.0f, 4);
-        out[5] = frame[5];
         out[5].field = 5;
         return 1;
     }
@@ -1135,7 +1140,7 @@ static void draw_pattern_grid(ui_ctx_t *c, const session_view_t *v,
 
         if (session_view_pattern_pos(&pos, &len) == 0 && len > 0u) {
             int x = PG_X0 + ((int)v->active_pattern - first) * cw +
-                    (int)(((uint64_t)pos * (uint64_t)(cw - 2)) / len) + 1;
+                    (int)((pos * (uint32_t)(cw - 2)) / len) + 1;
 
             (void)bud_line(b, x, gy0, x, gy1, t->red, UI_ROLE_NOW);
         }
@@ -1200,7 +1205,7 @@ static void draw_song_arrange(ui_ctx_t *c, const session_view_t *v,
             (int)v->active_slot < left + ARR_SLOTS &&
             session_view_pattern_pos(&pos, &len) == 0 && len > 0u)
             ph_x = AR_X0 + ((int)v->active_slot - left) * sw + 2 +
-                   (int)(((uint64_t)pos * (uint64_t)(sw - 4)) / len);
+                   (int)((pos * (uint32_t)(sw - 4)) / len);
     }
 
     /* Track labels and the blocks. */
@@ -1271,10 +1276,8 @@ static void draw_song_arrange(ui_ctx_t *c, const session_view_t *v,
                     if (!cell || !(cell->flags & SEQ_LANE_FLAG_ON)) continue;
                     for (tk = (uint32_t)st * ci.step_ticks; tk < pticks;
                          tk += cticks) {
-                        int nx = x + 2 + (int)(((uint64_t)tk *
-                                                (uint64_t)(sw - 4)) / pticks);
-                        int nw = (int)(((uint64_t)ci.step_ticks *
-                                        (uint64_t)(sw - 4)) / pticks);
+                        int nx = x + 2 + (int)((tk * (uint32_t)(sw - 4)) / pticks);
+                        int nw = (int)((ci.step_ticks * (uint32_t)(sw - 4)) / pticks);
 
                         if (nw < 1) nw = 1;
                         if (nx > last_x && drawn < quota) {
@@ -1354,13 +1357,11 @@ uint32_t ui_session_anim_sig(const ui_ctx_t *c)
         if (c->page != (int)UI_SONG_PAGE_ARRANGE) return 0u;
         if (session_view_pattern_pos(&pos, &len) != 0 || len == 0u) return 0u;
         /* About one step of the block width per change. */
-        return 1u + (uint32_t)v->active_slot * 256u +
-               (uint32_t)(((uint64_t)pos * 64u) / len);
+        return 1u + (uint32_t)v->active_slot * 256u + (pos * 64u) / len;
     }
     if (page_of(c) == UI_SESSION_PAGE_PATTERNS) {
         if (session_view_pattern_pos(&pos, &len) != 0 || len == 0u) return 0u;
-        return 1u + (uint32_t)v->active_pattern * 256u +
-               (uint32_t)(((uint64_t)pos * 64u) / len);
+        return 1u + (uint32_t)v->active_pattern * 256u + (pos * 64u) / len;
     }
     return (uint32_t)(session_view_clip_step(clamp_track(c), s.clip_sel) + 1);
 }

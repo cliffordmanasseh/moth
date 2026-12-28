@@ -53,7 +53,7 @@ static void test_model(void)
     proj_lane_t *lane;
 
     proj_init(p);
-    CHECK(p->version == 13, "version 13");
+    CHECK(p->version == 14, "version 14");
     CHECK(p->tempo == 120.0f, "default tempo");
     CHECK(p->track[0].pattern[0].length == 16u * PROJ_STEP_TICKS,
           "default pattern is one bar");
@@ -79,10 +79,6 @@ static void test_model(void)
     CHECK(proj_lane_value(lane, 48) == 0.0f,
           "lanes play in steps: the midpoint holds the first value");
     CHECK(proj_lane_value(lane, 200) == 1.0f, "the last value holds at the end");
-    /* A lane saved with the retired RAMP flag still plays in steps. */
-    lane->legacy_interp = 1u;
-    CHECK(proj_lane_value(lane, 48) == 0.0f, "old RAMP lanes play in steps");
-    lane->legacy_interp = 0u;
     lane->res = 0u;
     CHECK(proj_lane_res_ticks(lane) == 24u, "res 0 (old files) is 1/16");
     lane->res = 1u;
@@ -140,9 +136,8 @@ static void test_save_load(void)
         int li = proj_lane_add(&p->track[5].pattern[4], PROJ_DEST_SEND_A, 1);
         int lj = proj_lane_add(&p->track[5].pattern[4], PROJ_DEST_PAN, 0);
 
-        /* RES and the retired interp byte through the raw P2PT copy. */
+        /* RES through the raw P2PT copy. */
         proj_lane_get(&p->track[5].pattern[4], li)->res = 6u;
-        proj_lane_get(&p->track[5].pattern[4], li)->legacy_interp = 1u;
         proj_lane_get(&p->track[5].pattern[4], lj)->res = 0xFFu;
         proj_lane_event_add(proj_lane_get(&p->track[5].pattern[4], li), 0, 0.1f);
         proj_lane_event_add(proj_lane_get(&p->track[5].pattern[4], li), 480, 0.9f);
@@ -192,13 +187,12 @@ static void test_save_load(void)
     }
 
     memcpy(copy, p, sizeof *copy);
-    /* The load sanitises lanes: the retired interp byte is zeroed and a junk
-     * RES falls back to the default (0); a valid RES is kept. */
+    /* The load sanitises lanes: a junk RES falls back to the default (0);
+     * a valid RES is kept. */
     {
         proj_pattern_t *cp = &copy->track[5].pattern[4];
 
         for (int l = 0; l < PROJ_LANES; l++) {
-            cp->lane[l].legacy_interp = 0u;
             if (cp->lane[l].res > PROJ_LANE_RES_COUNT) cp->lane[l].res = 0u;
         }
     }
@@ -219,8 +213,7 @@ static void test_save_load(void)
         const proj_lane_t *lp = proj_lane_find(&p->track[5].pattern[4],
                                                PROJ_DEST_PAN, 0);
 
-        CHECK(ls && ls->res == 6u && ls->legacy_interp == 0u,
-              "a lane's RES round-trips; the old interp byte loads as 0");
+        CHECK(ls && ls->res == 6u, "a lane's RES round-trips");
         CHECK(lp && lp->res == 0u, "a junk RES loads as the default");
     }
     CHECK(strcmp(p->track[5].sample_name, "KICK.WAV") == 0 &&
@@ -363,7 +356,7 @@ static void test_automation(void)
 {
     proj_project_t *p = proj_get();
     proj_pattern_t *pat;
-    proj_lane_t *ramp, *step, *muted;
+    proj_lane_t *ramp, *step, *empty;
     autom_state_t aut;
     int lr, ls, lm;
 
@@ -374,20 +367,20 @@ static void test_automation(void)
     lm = proj_lane_add(pat, PROJ_DEST_LEVEL, 0);
     ramp = proj_lane_get(pat, lr);
     step = proj_lane_get(pat, ls);
-    muted = proj_lane_get(pat, lm);
-    CHECK(ramp && step && muted, "automation lanes");
+    empty = proj_lane_get(pat, lm);
+    CHECK(ramp && step && empty, "automation lanes");
     proj_lane_event_add(ramp, 0, 0.0f);
     proj_lane_event_add(ramp, 96, 1.0f);
     proj_lane_event_add(step, 0, 0.2f);
     proj_lane_event_add(step, 96, 0.8f);
-    proj_lane_event_add(muted, 0, 0.5f);
-    muted->mute = 1;
     p->track[0].active = 0;
 
+    /* A lane with no events emits nothing: the parameter keeps its value. */
     autom_reset(&aut);
     ev_n = 0;
     CHECK(autom_eval_track(&aut, 0, pat, 0, autom_cb, NULL) == 2,
-          "two active lanes emit at tick 0");
+          "two lanes with events emit at tick 0, the empty one nothing");
+    CHECK(isnan(proj_lane_value(empty, 0)), "an empty lane has no value");
     ev_n = 0;
     autom_eval_track(&aut, 0, pat, 48, autom_cb, NULL);
     CHECK(ev_n == 0, "between events every lane holds its step");
@@ -1667,6 +1660,340 @@ static void test_extlen_and_sync_glide_roundtrip(void)
     free(buf);
 }
 
+static void test_audit_persistence_fixes(void)
+{
+    proj_project_t *p = proj_get();
+    size_t cap = 262144u;
+    uint8_t *buf = malloc(cap);
+    uint8_t *buf2 = malloc(cap);
+    size_t n, n2;
+
+    if (!buf || !buf2) { free(buf); free(buf2); return; }
+
+    /* store-21: empty P2PS slots are skipped on save and cleared on load. */
+    memset(s_fake_bank, 0, sizeof s_fake_bank);
+    s_fake_bank[0][2].used = 1;
+    s_fake_bank[0][2].engine = 0;
+    s_fake_bank[0][2].count = 1;
+    s_fake_bank[0][2].v[0] = 0.42f;
+    strcpy(s_fake_bank[0][2].name, "USED");
+    proj_set_preset_io(fake_preset_get, fake_preset_set, NULL);
+    proj_init(p);
+    p->tempo = 138.0f;
+    n = proj_save(p, buf, cap);
+    CHECK(n > 0 && n < 50000u,
+          "store-21: sparse P2PS skips 255 empty slots (< 50 KB vs 111 KB)");
+    /* Put a stale preset into slot 3; loading sparse file must clear it. */
+    s_fake_bank[0][3].used = 1;
+    CHECK(proj_load(p, buf, n) == 2, "store-21: sparse file loads");
+    CHECK(s_fake_bank[0][2].used == 1 && s_fake_bank[0][3].used == 0,
+          "store-21: used preset kept and stale unmentioned slot cleared");
+    proj_set_preset_io(NULL, NULL, NULL);
+
+    /* store-10: failed load (newer version) must not wipe live RAM project. */
+    proj_init(p);
+    p->tempo = 138.0f;
+    {
+        seq_persist_writer_t w;
+        struct { uint16_t version; float tempo; uint8_t rest[16]; } bad_hd;
+
+        memset(&bad_hd, 0, sizeof bad_hd);
+        bad_hd.version = 99u;
+        bad_hd.tempo = 90.0f;
+        seq_persist_writer_init(&w, buf2, cap);
+        (void)seq_persist_chunk(&w, T_P2HD, &bad_hd, sizeof bad_hd);
+        n2 = seq_persist_finish(&w);
+        CHECK(proj_load(p, buf2, n2) == -1, "store-10: newer version rejected");
+        CHECK(fabsf(p->tempo - 138.0f) < 1e-4f,
+              "store-10: failed load preserves live RAM project");
+    }
+
+    /* store-8: proj_bg_step handles oversized P2UI without looping forever. */
+    {
+        seq_persist_writer_t w;
+        uint8_t big_ui[96];
+        int guard = 0, rc = 1;
+
+        memset(big_ui, 0x5Au, sizeof big_ui);
+        proj_init(p);
+        seq_persist_writer_init(&w, buf, cap);
+        (void)proj_add_chunks(&w, p);
+        (void)seq_persist_chunk(&w, T_P2UI, big_ui, sizeof big_ui);
+        n = seq_persist_finish(&w);
+        CHECK(proj_bg_begin(buf, n) == 0, "store-8: bg begin");
+        while (rc == 1 && guard++ < 5000) rc = proj_bg_step(16u);
+        CHECK(rc == 0 && proj_bg_done() && guard < 5000,
+              "store-8: oversized P2UI completes without infinite loop");
+    }
+
+    /* store-23: NaN sends/params and unterminated sample_name sanitised. */
+    proj_init(p);
+    p->track[0].send_a = 0.0f / 0.0f;
+    p->track[0].send_b = -5.0f;
+    p->track[0].send_c = 5.0f;
+    p->track[0].param[0] = 0.0f / 0.0f;
+    memset(p->track[0].sample_name, 'X', PROJ_SAMPLE_NAME);
+    n = proj_save(p, buf, cap);
+    CHECK(n > 0 && proj_load(p, buf, n) == 2, "store-23: NaN file loads");
+    CHECK(isfinite(p->track[0].send_a) && p->track[0].send_a == 0.0f &&
+          p->track[0].send_b == 0.0f && p->track[0].send_c == 1.0f &&
+          isfinite(p->track[0].param[0]) &&
+          p->track[0].sample_name[PROJ_SAMPLE_NAME - 1] == '\0',
+          "store-23: sends, params, and sample_name NUL sanitised");
+
+    /* race-15 / store-20: project_file_build + seq_persist_finish matches
+     * project_file_save byte-for-byte. */
+    {
+        seq_persist_writer_t w;
+
+        proj_init(p);
+        p->tempo = 123.0f;
+        n = project_file_save(NULL, p, buf, cap);
+        CHECK(project_file_build(NULL, p, buf2, cap, &w) > 0,
+              "store-20: project_file_build succeeds");
+        n2 = seq_persist_finish(&w);
+        CHECK(n > 0 && n == n2 && memcmp(buf, buf2, n) == 0,
+              "store-20: split build+CRC matches project_file_save");
+    }
+
+    free(buf);
+    free(buf2);
+}
+
+/* ---- v13 files: automation lanes with MUTE/LOCK/DEFAULT -------------- */
+
+#define T_P2HD 0x44483250u
+#define T_P2PT 0x54503250u
+#define T_V13_LANE 532u
+
+static void put_u16le(uint8_t *d, uint16_t v) { memcpy(d, &v, 2); }
+
+/* Rewrite a current (v14 / session v4) file as the v13 firmware wrote it:
+ * the header says 13, every P2PT lane is the 532-byte v13 lane with MUTE,
+ * LOCK and DEFAULT set, the session chunks say v3 and their automation lane
+ * records are 12 bytes with a DEFAULT value. */
+static size_t make_v13_file(const uint8_t *src, size_t n, uint8_t *dst,
+                            size_t cap)
+{
+    uint8_t *chunk = malloc(cap);
+    size_t total;
+    seq_persist_reader_t r;
+    seq_persist_writer_t w;
+    const uint8_t *data;
+    size_t size;
+    uint32_t id;
+
+    if (!chunk || seq_persist_open(&r, src, n) != 0) { free(chunk); return 0; }
+    seq_persist_writer_init(&w, dst, cap);
+    while (seq_persist_next(&r, &id, &data, &size) > 0) {
+        size_t out = size;
+
+        if (size + PROJ_LANES * 16u > cap) { free(chunk); return 0; }
+        memcpy(chunk, data, size);
+        if (id == T_P2HD) {
+            put_u16le(chunk, 13u);
+        } else if (id == T_P2PT && size == sizeof(proj_pattern_t)) {
+            const size_t head = offsetof(proj_pattern_t, lane);
+            const proj_pattern_t *pp = (const proj_pattern_t *)data;
+            int l;
+
+            for (l = 0; l < PROJ_LANES; l++) {
+                const proj_lane_t *ln = &pp->lane[l];
+                uint8_t *o = chunk + head + (size_t)l * T_V13_LANE;
+                float def = 0.3f, sent = 0.0f;
+
+                memset(o, 0, T_V13_LANE);
+                o[0] = ln->kind;
+                o[1] = 1u;              /* retired RAMP byte */
+                o[2] = 1u;              /* mute */
+                o[3] = 1u;              /* lock */
+                o[4] = 1u;              /* has_default */
+                o[5] = ln->used;
+                o[7] = ln->res;
+                put_u16le(o + 8, ln->addr);
+                put_u16le(o + 10, ln->count);
+                memcpy(o + 12, &def, 4);
+                memcpy(o + 16, &sent, 4);
+                memcpy(o + 20, ln->ev, sizeof ln->ev);
+            }
+            out = head + PROJ_LANES * T_V13_LANE;
+        } else if (id == SES_CHUNK_TRANSPORT || id == SES_CHUNK_BANK_A ||
+                   id == SES_CHUNK_BANK_B) {
+            uint32_t v3 = 3u;
+
+            memcpy(chunk, &v3, 4);
+        } else if (id == SES_CHUNK_AUTO_A || id == SES_CHUNK_AUTO_B) {
+            const uint8_t *in = data, *end = data + size;
+            uint8_t *o = chunk;
+
+            while (in + 4 <= end) {
+                int k;
+
+                memcpy(o, in, 4);       /* slot index, mask, pad */
+                o += 4;
+                in += 4;
+                for (k = 0; k < SES_AUTO_LANES; k++) {
+                    float def = 0.6f;
+
+                    o[0] = in[0];
+                    o[1] = in[1];
+                    o[2] = in[2];
+                    o[3] = 0u;
+                    memcpy(o + 4, in + 3, 4);       /* addr, count */
+                    memcpy(o + 8, &def, 4);
+                    o += 12;
+                    in += 7;
+                }
+                memcpy(o, in, SES_AUTO_LANES * SES_AUTO_EVENTS * 6u);
+                o += SES_AUTO_LANES * SES_AUTO_EVENTS * 6u;
+                in += SES_AUTO_LANES * SES_AUTO_EVENTS * 6u;
+            }
+            out = (size_t)(o - chunk);
+        }
+        if (seq_persist_chunk(&w, id, chunk, out) != 0) { free(chunk); return 0; }
+    }
+    total = seq_persist_finish(&w);
+    free(chunk);
+    return total;
+}
+
+static int lanes_match(const proj_lane_t *a, const proj_lane_t *b)
+{
+    if (!a || !b) return 0;
+    return a->used == b->used && a->kind == b->kind && a->addr == b->addr &&
+           a->res == b->res && a->count == b->count &&
+           memcmp(a->ev, b->ev, sizeof(proj_lane_event_t) * a->count) == 0;
+}
+
+static void test_v13_autom_lanes_load(void)
+{
+    static ses_t ses;
+    static proj_lane_t want[2];
+    static ses_auto_lane_t want_ses;
+    proj_project_t *p = proj_get();
+    size_t cap = sizeof(proj_project_t) + 262144u;
+    uint8_t *buf = malloc(cap), *old = malloc(cap);
+    proj_pattern_t *pat;
+    proj_lane_t *l;
+    ses_auto_t *a;
+    size_t n, n13;
+    int li, guard;
+
+    CHECK(buf && old, "v13: buffers");
+    if (!buf || !old) { free(buf); free(old); return; }
+
+    proj_init(p);
+    ses_init(&ses);
+    ses_bank_defaults(&ses.bank[0], "A", 120.0f);
+    proj_set_session(&ses);
+    p->tempo = 121.0f;
+    pat = proj_pattern(p, 2, 0);
+    li = proj_lane_add(pat, PROJ_DEST_ENGINE, 3);
+    l = proj_lane_get(pat, li);
+    l->res = 3u;
+    proj_lane_event_add(l, 0, 0.25f);
+    proj_lane_event_add(l, 96, 0.75f);
+    want[0] = *l;
+    li = proj_lane_add(pat, PROJ_DEST_PAN, 0);  /* an empty lane */
+    want[1] = *proj_lane_get(pat, li);
+    pat->used = 1;
+    a = ses_clip_auto(&ses.bank[0], ses_clip_index(1, 0));
+    CHECK(a != NULL, "v13: a clip automation slot");
+    if (a) {
+        a->lane[0].used = 1u;
+        a->lane[0].kind = PROJ_DEST_SEND_A;
+        a->lane[0].res = 2u;
+        a->lane[0].addr = 0u;
+        a->lane[0].count = 2u;
+        a->lane[0].ev[0].tick = 0u;
+        a->lane[0].ev[0].value = 0.1f;
+        a->lane[0].ev[1].tick = 48u;
+        a->lane[0].ev[1].value = 0.9f;
+        a->mask = 1u;
+        want_ses = a->lane[0];
+    }
+    n = project_file_save(NULL, p, buf, cap);
+    CHECK(n > 0, "v13: source project saves");
+    n13 = make_v13_file(buf, n, old, cap);
+    CHECK(n13 > n, "v13: file rewritten in the v13 layout");
+
+    /* The synchronous load (LOAD).  The session's live binding owns the
+     * patterns of tracks it plays, so the pattern lanes are checked on a
+     * load without a session and the clip lanes on one with it. */
+    proj_set_session(NULL);
+    proj_init(p);
+    CHECK(project_file_load(NULL, p, old, n13) == 2, "v13: project loads");
+    pat = proj_pattern(p, 2, 0);
+    CHECK(p->tempo == 121.0f, "v13: header");
+    CHECK(lanes_match(proj_lane_find(pat, PROJ_DEST_ENGINE, 3), &want[0]),
+          "v13: a locked, muted lane loads with its events");
+    CHECK(lanes_match(proj_lane_find(pat, PROJ_DEST_PAN, 0), &want[1]),
+          "v13: an empty lane with a DEFAULT loads empty");
+    CHECK(isnan(proj_lane_value(proj_lane_find(pat, PROJ_DEST_PAN, 0), 0)),
+          "v13: its old DEFAULT is not played");
+
+    /* Saved again it is a v14 file of the same content. */
+    n = project_file_save(NULL, p, buf, cap);
+    proj_init(p);
+    CHECK(project_file_load(NULL, p, buf, n) == 2 &&
+          lanes_match(proj_lane_find(proj_pattern(p, 2, 0),
+                                     PROJ_DEST_ENGINE, 3), &want[0]),
+          "v13: re-saved as v14, the lane round-trips");
+
+    proj_init(p);
+    ses_init(&ses);
+    proj_set_session(&ses);
+    CHECK(project_file_load(NULL, p, old, n13) == 2,
+          "v13: project loads with a session");
+    a = ses_clip_auto(&ses.bank[0], ses_clip_index(1, 0));
+    CHECK(a && a->used && a->lane[0].used &&
+          a->lane[0].kind == want_ses.kind && a->lane[0].res == want_ses.res &&
+          a->lane[0].addr == want_ses.addr &&
+          a->lane[0].count == want_ses.count &&
+          a->lane[0].ev[1].tick == 48u &&
+          fabsf(a->lane[0].ev[1].value - 0.9f) < 1e-6f,
+          "v13: a session clip lane loads (v3 record, DEFAULT skipped)");
+    proj_set_session(NULL);
+
+    /* The background load (CUE), in small steps so the pattern head and
+     * the converted lanes arrive over several passes. */
+    proj_init(p);
+    CHECK(proj_bg_begin(old, n13) == 0, "v13: background load begins");
+    guard = 0;
+    while (proj_bg_step(300u) > 0 && guard++ < 1000000) { }
+    CHECK(proj_bg_done(), "v13: background load completes");
+    CHECK(proj_bg_try_swap(PROJ_BAR_TICKS) == 1, "v13: background swap");
+    pat = proj_pattern(proj_get(), 2, 0);
+    CHECK(proj_get()->tempo == 121.0f &&
+          lanes_match(proj_lane_find(pat, PROJ_DEST_ENGINE, 3), &want[0]) &&
+          lanes_match(proj_lane_find(pat, PROJ_DEST_PAN, 0), &want[1]),
+          "v13: background load converts the lanes");
+
+    /* Other versions stay rejected. */
+    {
+        uint16_t v;
+
+        for (v = 12; v <= 15; v += 3) {
+            n13 = make_v13_file(buf, n, old, cap);
+            /* patch the header version in place */
+            {
+                seq_persist_reader_t r;
+                const uint8_t *data;
+                size_t size;
+                uint32_t id;
+
+                (void)seq_persist_open(&r, old, n13);
+                while (seq_persist_next(&r, &id, &data, &size) > 0)
+                    if (id == T_P2HD) put_u16le((uint8_t *)data, v);
+            }
+            proj_init(p);
+            CHECK(proj_load(p, old, n13) < 0, "v12 and v15 files are rejected");
+        }
+    }
+    free(buf);
+    free(old);
+}
+
 int main(void)
 {
     test_model();
@@ -1689,6 +2016,8 @@ int main(void)
     test_engn_polyphony_roundtrip();
     test_load_errors();
     test_join_chunks();
+    test_audit_persistence_fixes();
+    test_v13_autom_lanes_load();
 
     printf("project model: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

@@ -235,6 +235,42 @@ void ui_mode_copy_fit(char *out, int cap, const char *src, int font_id, int max_
     if (max_w > 0) ui_truncate_utf8(out, max_w, font_id);
 }
 
+/* True when every codepoint in `s` has a populated glyph in `font_id` so
+ * uppercase-only display faces (BT_72/BT_40) never drop lowercase or symbol
+ * strings and silently draw blank (pages-8). */
+static int font_has_all_glyphs(int font_id, const char *s)
+{
+    const ui_font_t *f;
+    const char *p = s;
+
+    font_id = ui_font_face(font_id);
+    if (font_id < 0 || font_id >= UI_FONT_COUNT || !s) return 0;
+    f = &ui_fonts[font_id];
+    while (*p) {
+        int c = ui_font_remap_char(font_id, ui_font_decode_utf8(&p));
+        if (c < f->first_char || c > f->last_char || f->widths[c] == 0)
+            return 0;
+    }
+    return 1;
+}
+
+static void upper_ascii_copy(char *out, int cap, const char *src)
+{
+    int i = 0;
+
+    if (!out || cap <= 0) return;
+    if (!src) {
+        out[0] = '\0';
+        return;
+    }
+    while (i < cap - 1 && src[i]) {
+        char ch = src[i];
+        if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+        out[i++] = ch;
+    }
+    out[i] = '\0';
+}
+
 /* Fit `val` into the largest font in `fonts[0..nfonts-1]` alongside optional
  * `unit` (leaving room right up to `right_x`) and draw both baseline-aligned at
  * `base_y`. */
@@ -247,23 +283,31 @@ static void draw_fitted_value(ui_dl_t *dl, const ui_theme_t *t,
                               int selected)
 {
     char buf[64];
+    char up[64];
     int has_u = (unit && unit[0]);
     int uw = has_u ? gfx_text_w(unit_font, unit) : 0;
     int small_f = fonts[nfonts - 1];
     int hfont = small_f;
     int vx = left_x;
     int vw = 0;
+    const char *chosen = val;
     int i;
 
+    upper_ascii_copy(up, (int)sizeof up, val);
     for (i = 0; i < nfonts; i++) {
         int f = fonts[i];
         int cx = (f >= UI_FONT_BT_40) ? tight_x : left_x;
         int avail = right_x - cx - (has_u ? (uw + unit_gap) : 0);
-        int w = gfx_text_w(f, val);
+        const char *cand = (f >= UI_FONT_BT_40) ? up : val;
+        int w;
+
+        if (f >= UI_FONT_BT_40 && !font_has_all_glyphs(f, cand)) continue;
+        w = gfx_text_w(f, cand);
         if (w <= avail) {
             hfont = f;
             vx = cx;
             vw = w;
+            chosen = cand;
             break;
         }
     }
@@ -273,7 +317,7 @@ static void draw_fitted_value(ui_dl_t *dl, const ui_theme_t *t,
                          avail > min_avail ? avail : min_avail);
         vw = gfx_text_w(small_f, buf);
     } else {
-        ui_mode_copy_fit(buf, (int)sizeof(buf), val, hfont, 0);
+        ui_mode_copy_fit(buf, (int)sizeof(buf), chosen, hfont, 0);
     }
     if (selected) {
         gfx_rect(dl, left_x - 2, base_y - ui_fonts[hfont].ascent - 2,
@@ -593,9 +637,9 @@ static void knob_dot(ui_dl_t *dl, int x, int y, int width_16th,
     gfx_strip(dl, xy, 2, width_16th, rgb, role);
 }
 
-void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
-                        const ui_knob_slot_t *slot, int x0, int y0, int cw,
-                        int ch, int selected, int compact)
+static void knob_cell_draw(ui_dl_t *dl, const ui_theme_t *t, int k,
+                           const ui_knob_slot_t *slot, int x0, int y0, int cw,
+                           int ch, int selected, int draw_bg)
 {
     char buf[16];
     int x1 = x0 + cw;
@@ -610,15 +654,11 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
     int cy = y0 + 14 + (ch - 28) / 2;
     int xy[KNOB_ARC_PTS * 2];
 
-    (void)compact;
-
     /* The tile: dark and rounded (3 px corners erased back to the panel).
      * Selected cells get a 1 px ink border instead of the old full-ink
-     * takeover, so the dial stays the star.  The corner erases are only
-     * drawn on the selected tile: faint-tile corners are invisible on the
-     * dark panel, and skipping them keeps a full 15-dial page far inside
-     * the EVE display-list budget (four rects per cell add up to 300 DL
-     * words on a full board). */
+     * takeover, so the dial stays the star.  When called from the board
+     * loops, unselected backgrounds are emitted in one batched rect pass
+     * beforehand so backend_hal.c packs all 14 rects into a single BEGIN. */
     if (selected) {
         gfx_rect(dl, x0, y0, x1, y1, t->ink, UI_ROLE_INK);
         gfx_rect(dl, x0 + 1, y0 + 1, x1 - 1, y1 - 1, t->faint, UI_ROLE_FAINT);
@@ -626,7 +666,7 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
         gfx_rect(dl, x1 - 2, y0, x1, y0 + 2, t->paper, UI_ROLE_PAPER);
         gfx_rect(dl, x0, y1 - 2, x0 + 2, y1, t->paper, UI_ROLE_PAPER);
         gfx_rect(dl, x1 - 2, y1 - 2, x1, y1, t->paper, UI_ROLE_PAPER);
-    } else {
+    } else if (draw_bg) {
         gfx_rect(dl, x0, y0, x1, y1, t->faint, UI_ROLE_FAINT);
     }
 
@@ -655,7 +695,8 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
                  UI_FONT_BT_9, lbl_col, buf, lbl_role);
 
     /* The gauge ring: small and thin, centred in the band the label and
-     * value leave free.  Hairline 1 px track, 1 px value arc and dots. */
+     * value leave free.  Split track/value at m-1 so we never overdraw the
+     * covered part of the track (ui-13, saves ~90-180 RAM_DL words/frame). */
     if (ch >= 48) {
         r = 9; ring_w = 16;
     } else if (ch >= 40) {
@@ -665,7 +706,6 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
     }
     dot_w = 16;
     knob_arc_pts(cx, cy, r, KNOB_ARC_PTS, xy);
-    gfx_strip(dl, xy, KNOB_ARC_PTS, ring_w, t->deepInk, UI_ROLE_SPLIT);
 
     if (mapped) {
         float n = ui_mode_clampf(slot->norm, 0.0f, 1.0f);
@@ -673,7 +713,12 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
 
         if (m < 2) m = 2;
         if (m > KNOB_ARC_PTS) m = KNOB_ARC_PTS;
+        if (m < KNOB_ARC_PTS)
+            gfx_strip(dl, &xy[(m - 1) * 2], KNOB_ARC_PTS - m + 1, ring_w,
+                      t->deepInk, UI_ROLE_SPLIT);
         gfx_strip(dl, xy, m, dot_w, t->softInk, UI_ROLE_GREY);
+    } else {
+        gfx_strip(dl, xy, KNOB_ARC_PTS, ring_w, t->deepInk, UI_ROLE_SPLIT);
     }
     if (slot->has_ghost) {
         float gn = ui_mode_clampf(slot->ghost_norm, 0.0f, 1.0f);
@@ -683,6 +728,14 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
                  cy + (int)gfx_lroundf(fast_sinf(a) * (float)r),
                  32, t->red, UI_ROLE_NOW);
     }
+}
+
+void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
+                        const ui_knob_slot_t *slot, int x0, int y0, int cw,
+                        int ch, int selected, int compact)
+{
+    (void)compact;
+    knob_cell_draw(dl, t, k, slot, x0, y0, cw, ch, selected, 1);
 }
 
 /* The board: the mock-up's own header row (bank/section left in white, the
@@ -710,6 +763,27 @@ void ui_mode_knob_board_rows(ui_dl_t *dl, const ui_theme_t *t,
                             0, rows - 1);
 }
 
+static ui_knob_slot_t *s_cap_slot;
+static int8_t s_cap_knob = -1;
+static uint8_t s_cap_hit;
+
+void ui_mode_knob_capture_begin(int knob, ui_knob_slot_t *out)
+{
+    s_cap_knob = (out && knob >= 0 && knob < 15) ? (int8_t)knob : -1;
+    s_cap_slot = out;
+    s_cap_hit = 0;
+}
+
+int ui_mode_knob_capture_take(void)
+{
+    int hit = (int)s_cap_hit;
+
+    s_cap_knob = -1;
+    s_cap_slot = NULL;
+    s_cap_hit = 0;
+    return hit;
+}
+
 void ui_mode_knob_board_band(ui_dl_t *dl, const ui_theme_t *t,
                              const ui_knob_slot_t slots[15], int active_knob,
                              const char *hero_context, const char *hint,
@@ -722,6 +796,10 @@ void ui_mode_knob_board_band(ui_dl_t *dl, const ui_theme_t *t,
     int k;
 
     if (!dl || !t || !slots) return;
+    if (s_cap_slot && s_cap_knob >= 0 && s_cap_knob < 15) {
+        *s_cap_slot = slots[s_cap_knob];
+        s_cap_hit = 1;
+    }
 
     if (hero_context && hero_context[0]) {
         ui_mode_copy_fit(buf, (int)sizeof(buf), hero_context,
@@ -753,10 +831,18 @@ void ui_mode_knob_board_band(ui_dl_t *dl, const ui_theme_t *t,
 
     if (first_row < 0) first_row = 0;
     if (last_row > 2) last_row = 2;
+    /* Pass 1: emit all unselected tile backgrounds contiguously so
+     * backend_hal.c batches them into one BEGIN(RECTS) (ui-13). */
     for (k = first_row * 5; k <= last_row * 5 + 4; k++) {
-        ui_mode_knob_cell_(dl, t, k, &slots[k],
-                           6 + (k % 5) * 62, 50 + (k / 5) * 55, 59, 52,
-                           k == active_knob, 0);
+        if (k == active_knob) continue;
+        int x0 = 6 + (k % 5) * 62;
+        int y0 = 50 + (k / 5) * 55;
+        gfx_rect(dl, x0, y0, x0 + 59, y0 + 52, t->faint, UI_ROLE_FAINT);
+    }
+    for (k = first_row * 5; k <= last_row * 5 + 4; k++) {
+        knob_cell_draw(dl, t, k, &slots[k],
+                       6 + (k % 5) * 62, 50 + (k / 5) * 55, 59, 52,
+                       k == active_knob, 0);
     }
     if (hint && hint[0]) ui_mode_hint(dl, t, 224, hint);
 }
@@ -778,9 +864,15 @@ void ui_mode_knob_overlay(ui_dl_t *dl, const ui_theme_t *t,
         return;
     }
     for (k = 0; k < 15; k++) {
-        ui_mode_knob_cell_(dl, t, k, &slots[k],
-                           6 + (k % 5) * 62, 30 + (k / 5) * 58, 59, 54,
-                           k == active_knob, 0);
+        if (k == active_knob) continue;
+        int x0 = 6 + (k % 5) * 62;
+        int y0 = 30 + (k / 5) * 58;
+        gfx_rect(dl, x0, y0, x0 + 59, y0 + 54, t->faint, UI_ROLE_FAINT);
+    }
+    for (k = 0; k < 15; k++) {
+        knob_cell_draw(dl, t, k, &slots[k],
+                       6 + (k % 5) * 62, 30 + (k / 5) * 58, 59, 54,
+                       k == active_knob, 0);
     }
     ui_mode_hint(dl, t, 224,
                  shift_held ? "KNOB MAP  SHIFT LAYER 10%"

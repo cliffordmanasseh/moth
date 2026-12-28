@@ -28,7 +28,7 @@ _Static_assert(sizeof(ses_clip_t) == 16, "clip descriptor stays 16 bytes");
 _Static_assert(sizeof(ses_slot_t) == 4, "timeline slot stays 4 bytes");
 _Static_assert(sizeof(ses_pattern_t) == 36, "pattern stays 36 bytes");
 _Static_assert(sizeof(ses_patch_t) == 100, "patch snapshot stays 100 bytes");
-_Static_assert(sizeof(ses_auto_t) == 284, "automation slot stays 284 bytes");
+_Static_assert(sizeof(ses_auto_t) == 276, "automation slot stays 276 bytes");
 /* Two banks of 2.79 MiB fit the 6 MiB .session_bss window (app.ld). */
 _Static_assert(sizeof(ses_t) <= 6u * 1024u * 1024u,
                "session engine exceeds the 6 MiB SDRAM window");
@@ -605,7 +605,8 @@ void ses_view_publish(ses_t *s)
     for (t = 0; t < SES_TRACKS; t++) {
         v.clip[t] = tr->playing[t];
         v.queued[t] = tr->queued[t];
-        if (tr->queued[t] != SES_NONE) v.track_state[t] = SES_TRK_QUEUED;
+        if (tr->queued[t] != SES_NONE || tr->stop_queued[t])
+            v.track_state[t] = SES_TRK_QUEUED;
         else if (tr->playing[t] == SES_NONE) v.track_state[t] = SES_TRK_EMPTY;
         else if (tr->resting[t]) v.track_state[t] = SES_TRK_STOPPED;
         else v.track_state[t] = SES_TRK_PLAYING;

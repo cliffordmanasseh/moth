@@ -79,5 +79,7 @@ int sample_lib_poll(void);
 /* After DONE: the pool id loaded into `slot`, or -1. */
 int sample_lib_slot_sample(int slot);
 const char *sample_lib_slot_name(int slot);
+/* Shift slot tracking down after dense rack compaction (rack_unload). */
+void sample_lib_slot_removed(int slot);
 
 #endif /* MODEL_SAMPLE_LIB_H */

@@ -18,7 +18,11 @@ __attribute__((noinline)) int ui_sound_enum_legend(const char *unit, int index, 
         p++;
         i++;
     }
-    n = strcspn(p, "/");
+    {
+        const char *slash = strchr(p, '/');
+
+        n = slash ? (size_t)(slash - p) : strlen(p);
+    }
     if (n == 0 || n + 1 > cap) return 0;
     memcpy(buf, p, n);
     buf[n] = '\0';
@@ -955,7 +959,7 @@ static void draw_smp_waveform(ui_dl_t *dl, const ui_theme_t *t,
             uint8_t pk = a > b ? a : b;
             int h = 1 + ((int)pk * 20) / 255;
             int bx = wx0 + (i * ww) / 63;
-            uint32_t bf = (uint32_t)(((uint64_t)i * e->frames) / 63u);
+            uint32_t bf = ((uint32_t)i * e->frames) / 63u;
             uint32_t col = t->faint;
             ui_role_t role = UI_ROLE_FAINT;
 
@@ -977,13 +981,13 @@ static void draw_smp_waveform(ui_dl_t *dl, const ui_theme_t *t,
 
                 sample_compute_slice_bounds(e, start_p, end_p, chop, s + 1,
                                             &s_st, &s_en, NULL);
-                sx = wx0 + (int)(((uint64_t)s_st * (uint64_t)ww) / e->frames);
+                sx = wx0 + (int)((s_st * (uint32_t)ww) / e->frames);
                 gfx_line(dl, sx, y0 + 5, sx, y1 - 5, t->grey, UI_ROLE_GREY);
             }
         }
         {
-            int x_st = wx0 + (int)(((uint64_t)g_st * (uint64_t)ww) / e->frames);
-            int x_en = wx0 + (int)(((uint64_t)g_en * (uint64_t)ww) / e->frames);
+            int x_st = wx0 + (int)((g_st * (uint32_t)ww) / e->frames);
+            int x_en = wx0 + (int)((g_en * (uint32_t)ww) / e->frames);
 
             gfx_line(dl, x_st, y0 + 2, x_st, y1 - 2, t->ink, UI_ROLE_INK);
             gfx_line(dl, x_st, y0 + 2, x_st + 4, y0 + 2, t->ink, UI_ROLE_INK);
@@ -1009,8 +1013,8 @@ static void draw_smp_waveform(ui_dl_t *dl, const ui_theme_t *t,
             if (xf_f > 1024u) xf_f = 1024u;
         }
         for (int i = 0; i < 64; i++) {
-            uint32_t bf = reg_st + (uint32_t)(((uint64_t)i * reg_span) / 63u);
-            int oc = (int)(((uint64_t)bf * SAMPLE_OVERVIEW_COLS) / e->frames);
+            uint32_t bf = reg_st + ((uint32_t)i * reg_span) / 63u;
+            int oc = (int)((bf * SAMPLE_OVERVIEW_COLS) / e->frames);
             uint8_t pk;
             int h, bx;
             uint32_t col = t->ink;
@@ -1034,8 +1038,8 @@ static void draw_smp_waveform(ui_dl_t *dl, const ui_theme_t *t,
             gfx_line(dl, bx, cy - h, bx, cy + h, col, role);
         }
         if (loop_mode > 0) {
-            int x_ls = wx0 + (int)(((uint64_t)(ls_f - reg_st) * (uint64_t)ww) / reg_span);
-            int x_le = wx0 + (int)(((uint64_t)(le_f - reg_st) * (uint64_t)ww) / reg_span);
+            int x_ls = wx0 + (int)(((ls_f - reg_st) * (uint32_t)ww) / reg_span);
+            int x_le = wx0 + (int)(((le_f - reg_st) * (uint32_t)ww) / reg_span);
 
             gfx_line(dl, x_ls, y0 + 2, x_ls, y1 - 2, t->ink, UI_ROLE_INK);
             gfx_line(dl, x_ls, y0 + 2, x_ls + 4, y0 + 2, t->ink, UI_ROLE_INK);

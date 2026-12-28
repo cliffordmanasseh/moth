@@ -36,7 +36,8 @@ void fx_ins_prepare_shatter_params(fx_shatter_params_t *sp, const float *p,
     sp->root_note = (uint8_t)ins_clampf(ins_pv(p, n, 3, 60.0f), 0.0f, 127.0f);
     sp->bounce = 0.15f + 0.7f * ins_clampf(ins_pv(p, n, 4, 35.0f) * 0.01f, 0.0f, 1.0f);
     shards = ins_clampf(ins_pv(p, n, 5, 8.0f), 1.0f, 8.0f);
-    sp->eco = shards >= 7.5f ? 0u : 1u;
+    sp->eco = 1u; /* always bounded to <= 8 shards on insert */
+    sp->max_shards = (uint8_t)(shards + 0.5f);
     sp->scatter = ins_clampf(ins_pv(p, n, 6, 25.0f) * 0.01f, 0.0f, 1.0f);
     sp->glint = ins_clampf(ins_pv(p, n, 7, 35.0f) * 0.01f, 0.0f, 1.0f);
     sp->freeze = ins_pv(p, n, 8, 0.0f) >= 0.5f ? 1u : 0u;
@@ -65,25 +66,37 @@ void fx_ins_prepare_shatter_params(fx_shatter_params_t *sp, const float *p,
 
 void fx_ins_shatter_prepare(fx_track_insert_t *ins, const float *p, int n)
 {
+    /* Store P1/P2/mix in ins->p[] without touching live fx_ins_heavy_sha[]
+     * (control prepare must never race with the audio thread). */
+    ins->p[0] = ins_clampf(ins_pv(p, n, 0, 50.0f) * 0.01f, 0.0f, 1.0f);
+    ins->p[1] = 0.25f + 1.75f * ins_clampf(ins_pv(p, n, 1, 50.0f) * 0.01f,
+                                           0.0f, 1.0f);
     ins->mix = ins_clampf(ins_pv(p, n, 2, 50.0f) * 0.01f, 0.0f, 1.0f);
-    if (ins->pool_slot >= 0 && ins->pool_slot < FX_INS_HEAVY_MAX) {
-        fx_ins_heavy_sha[ins->pool_slot].params.shatter =
-            ins_clampf(ins_pv(p, n, 0, 50.0f) * 0.01f, 0.0f, 1.0f);
-        fx_ins_heavy_sha[ins->pool_slot].params.mix = ins->mix;
-    }
 }
 
 void fx_ins_shatter_process(fx_track_insert_t *ins, float *restrict bus,
                             uint32_t frames, float mix, float dry_g)
 {
-    (void)mix;
+    fx_shatter_t *sha;
+    float tmp_l[FX_SHATTER_BLOCK], tmp_r[FX_SHATTER_BLOCK];
+    uint32_t pos = 0u;
+
     (void)dry_g;
-    if (ins->pool_slot < 0 || ins->pool_slot >= FX_INS_HEAVY_MAX) return;
-    float tmp_l[FX_BLOCK_FRAMES], tmp_r[FX_BLOCK_FRAMES];
-    uint32_t n = frames > FX_BLOCK_FRAMES ? FX_BLOCK_FRAMES : frames;
-    fx_shatter_process(&fx_ins_heavy_sha[ins->pool_slot],
-                       bus, bus, tmp_l, tmp_r, n);
-    for (uint32_t i = 0; i < n; i++) {
-        bus[i] = 0.5f * (tmp_l[i] + tmp_r[i]);
+    if (mix <= 0.0f || ins->pool_slot < 0 ||
+        ins->pool_slot >= FX_INS_HEAVY_MAX)
+        return;
+    sha = &fx_ins_heavy_sha[ins->pool_slot];
+    sha->params.shatter = ins->p[0];
+    sha->params.length = ins->p[1];
+    sha->params.mix = mix;
+    while (pos < frames) {
+        uint32_t n = frames - pos;
+
+        if (n > FX_SHATTER_BLOCK) n = FX_SHATTER_BLOCK;
+        fx_shatter_process(sha, &bus[pos], &bus[pos], tmp_l, tmp_r, n);
+        for (uint32_t i = 0; i < n; i++) {
+            bus[pos + i] = 0.5f * (tmp_l[i] + tmp_r[i]);
+        }
+        pos += n;
     }
 }

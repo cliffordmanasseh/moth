@@ -70,12 +70,12 @@ static int markov_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_markov = {
-    "markov", "MARKOV", "CHAIN", "Note-to-note transition chain",
+    "MARKOV",
     {
         markov_ugen_params[0], markov_ugen_params[1], markov_ugen_params[2],
         markov_ugen_params[3], markov_ugen_params[4], markov_ugen_params[5],
         markov_ugen_params[6]
     },
-    markov_fill, NULL
+    markov_fill
 };
 

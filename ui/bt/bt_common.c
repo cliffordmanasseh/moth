@@ -24,10 +24,10 @@ void bt_takeover_on_turn(bt_value_takeover_t *st, uint32_t now_ms,
         st->prev_norm_01 = st->ever_turned ? st->norm_01 : clamped;
     } else {
         /* Eased thumb (60 ms ease-out) starts from current interpolated position */
-        uint32_t dt = now_ms - st->last_turn_ms;
-        if (dt >= 60u) {
+        int32_t dt = (int32_t)(now_ms - st->last_turn_ms);
+        if (dt >= 60) {
             st->prev_norm_01 = st->norm_01;
-        } else {
+        } else if (dt > 0) {
             float u = (float)dt / 60.0f;
             float inv = 1.0f - u;
             float e = 1.0f - inv * inv * inv;
@@ -45,7 +45,9 @@ void bt_takeover_on_turn(bt_value_takeover_t *st, uint32_t now_ms,
 
 void bt_takeover_tick(bt_value_takeover_t *st, uint32_t now_ms) {
     if (!st || !st->active) return;
-    if ((uint32_t)(now_ms - st->last_turn_ms) >= 1000u) {
+    /* Signed delta: a stale now_ms captured before SysTick ticked inside the
+     * same main-loop pass must not underflow and expire a brand-new popup. */
+    if ((int32_t)(now_ms - st->last_turn_ms) >= 1000) {
         st->active = false;
     }
 }
@@ -54,7 +56,7 @@ bool bt_takeover_should_draw(bt_value_takeover_t *st, uint32_t now_ms, bool dirt
     if (!st) return false;
     if (!dirty) return false;
     /* Cap redraw rate to <= 30 fps (33 ms minimum interval). */
-    if (st->last_draw_ms != 0u && (uint32_t)(now_ms - st->last_draw_ms) < 33u) {
+    if (st->last_draw_ms != 0u && (int32_t)(now_ms - st->last_draw_ms) < 33) {
         return false;
     }
     st->last_draw_ms = now_ms;

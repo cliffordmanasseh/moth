@@ -47,8 +47,10 @@
 #define SES_CHUNK_CLIP_B    0x42433250u   /* 'P2CB' */
 
 /* v2 adds the clip's automation-slot index and the P2ZA/P2ZB chunks.  A v1
- * session chunk set is rejected (no shim): the bank stays default. */
-#define SES_FILE_VERSION 3u
+ * session chunk set is rejected (no shim): the bank stays default.
+ * v4: an automation lane record (P2ZA/P2ZB) drops its DEFAULT value: 7
+ * bytes instead of 12.  A v3 chunk set still loads (the value is skipped). */
+#define SES_FILE_VERSION 4u
 
 /* Write every session chunk.  Returns 0, or -1 when the writer is full
  * (the caller reports "project too big"). */

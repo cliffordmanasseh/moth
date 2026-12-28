@@ -68,7 +68,13 @@ static void la_push(void *user, const seq_event_t *ev)
     atomic_store_explicit(&la->head, head + 1u, memory_order_release);
 }
 
-int seq_la_init(seq_la_t *la, const seq_config_t *cfg)
+#if defined(__GNUC__) && !defined(__clang__)
+#define LA_COLD __attribute__((optimize("Os")))
+#else
+#define LA_COLD
+#endif
+
+LA_COLD int seq_la_init(seq_la_t *la, const seq_config_t *cfg)
 {
     if (!la || !cfg) return -1;
     memset(la, 0, sizeof *la);
@@ -120,7 +126,7 @@ LA_RAMFUNC_HI void seq_la_audio_block(seq_la_t *la, uint32_t block)
     atomic_store_explicit(&la->audio, block, memory_order_release);
 }
 
-void seq_la_set_tick_hook(seq_la_t *la, seq_la_tick_fn fn, void *user)
+LA_COLD void seq_la_set_tick_hook(seq_la_t *la, seq_la_tick_fn fn, void *user)
 {
     if (!la) return;
     la->tick_hook = fn;
@@ -166,6 +172,16 @@ static int pump_blocks(seq_la_t *la, uint32_t ahead, int max_blocks)
         e.la = la;
         e.block = produced;
         la->tick_at_block[LA_RING_IDX(produced, SEQ_LA_SNAPSHOTS)] = la->seq.tick;
+        /* Flush queued control events (track mute / ALL_OFF) before tick_hook
+         * emits lane notes so a queued ALL_OFF never kills a fresh note in the
+         * same block. */
+        if (la->seq.ctrl_count > 0u) {
+            uint16_t ci;
+
+            for (ci = 0; ci < la->seq.ctrl_count; ci++)
+                la_push(&e, &la->seq.ctrl[ci]);
+            la->seq.ctrl_count = 0;
+        }
         if (la->tick_hook)
             la->tick_hook(la->tick_user, la, produced, la->seq.tick);
         seq_process_block(&la->seq, SEQ_LA_BLOCK_FRAMES, la_push, &e);
@@ -255,7 +271,8 @@ static LA_RAMFUNC_HI int drain_loop(seq_la_t *la, uint32_t block,
     }
 
     if (__builtin_expect(
-            atomic_load_explicit(&la->produced, memory_order_acquire) <= block, 0)) {
+            (int32_t)(atomic_load_explicit(&la->produced, memory_order_acquire) -
+                      block) <= 0, 0)) {
         if (late) (*late)++;
     }
     return n;
@@ -273,7 +290,7 @@ LA_RAMFUNC_HI int seq_la_drain_cb(seq_la_t *la, uint32_t block, seq_la_drain_fn 
     return drain_loop(la, block, NULL, fn, user, max, late);
 }
 
-int seq_la_reset(seq_la_t *la, uint32_t block)
+LA_COLD int seq_la_reset(seq_la_t *la, uint32_t block)
 {
     uint32_t epoch;
     la_emit_t e;
@@ -303,10 +320,11 @@ int seq_la_reset(seq_la_t *la, uint32_t block)
         la_push(&e, &ev);
     }
 
-    /* 3. Quiet sequencer internal notes */
-    for (t = 0; t < la->seq.ntracks; t++) {
-        seq_track_notes_off(&la->seq, t);
-    }
+    /* 3. Discard stale queued sequencer control events: step 2 already emitted
+     * ALL_OFF for every track into the FIFO at `block`, so re-queuing into
+     * la->seq.ctrl[] would overflow after seq_stop() and flush duplicate
+     * ALL_OFFs behind tick_hook's block-0 note-ons. */
+    la->seq.ctrl_count = 0;
 
     /* 4. Set produced to block and re-pump */
     atomic_store_explicit(&la->produced, block, memory_order_release);
@@ -321,7 +339,7 @@ uint32_t seq_la_produced(const seq_la_t *la)
     return atomic_load_explicit(&la->produced, memory_order_acquire);
 }
 
-void seq_la_cancel_ramp(seq_la_t *la)
+LA_COLD void seq_la_cancel_ramp(seq_la_t *la)
 {
     if (!la) return;
     la->ramp_on = 0u;
@@ -332,7 +350,7 @@ void seq_la_cancel_ramp(seq_la_t *la)
     la->ramp_from = 0u;
 }
 
-void seq_la_start_ramp(seq_la_t *la, uint32_t ons_per_block, uint32_t blocks)
+LA_COLD void seq_la_start_ramp(seq_la_t *la, uint32_t ons_per_block, uint32_t blocks)
 {
     if (!la) return;
     if (ons_per_block == 0u || blocks == 0u) {

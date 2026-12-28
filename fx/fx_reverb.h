@@ -48,13 +48,14 @@ typedef struct {
  * tank below. */
 typedef struct {
     float buf_predelay[FX_REVERB_PREDELAY_MAX];
-
+#if !PLAY
     float buf_diff1[FX_REVERB_DIFF1_LEN];
     float buf_diff2[FX_REVERB_DIFF2_LEN];
     float buf_diff3[FX_REVERB_DIFF3_LEN];
     float buf_diff4[FX_REVERB_DIFF4_LEN];
 
     float buf_line[FX_REVERB_FDN_TOTAL];
+#endif
 } fx_reverb_lines_t;
 
 /* The tank (diffusers and the 4 FDN lines: 9,054 samples) lives in SRAM on
@@ -66,9 +67,13 @@ typedef struct {
  * scales the sends.  Only the predelay stays in SDRAM. */
 typedef struct {
     uint16_t diff1[FX_REVERB_DIFF1_LEN];
+#if !PLAY
     uint16_t diff2[FX_REVERB_DIFF2_LEN];
+#endif
     uint16_t diff3[FX_REVERB_DIFF3_LEN];
+#if !PLAY
     uint16_t diff4[FX_REVERB_DIFF4_LEN];
+#endif
     uint16_t line[FX_REVERB_FDN_TOTAL];
 } fx_reverb_tank_t;
 
@@ -80,11 +85,17 @@ typedef struct {
     /* Buffer indices (idx_line* are stored unbiased 0..LEN-1 and biased into
      * flat offsets during fx_reverb_process). */
     uint16_t idx_predelay;
-    uint16_t idx_diff1, idx_diff2, idx_diff3, idx_diff4;
+    uint16_t idx_diff1, idx_diff3;
+#if !PLAY
+    uint16_t idx_diff2, idx_diff4;
+#endif
     uint16_t idx_line0, idx_line1, idx_line2, idx_line3;
 
     /* Filter states */
-    fx_onepole_t lowcut_l, lowcut_r;
+    fx_onepole_t lowcut_l;
+#if !PLAY
+    fx_onepole_t lowcut_r;
+#endif
     float damp0, damp1, damp2, damp3;
 
     /* Modulation state: quadrature phasor, stepped & renormalised per block */
@@ -98,6 +109,7 @@ typedef struct {
 
     /* Prepared parameters */
     uint16_t predelay_samples;
+    uint16_t fdn_len[4];  /* Size-scaled active tap length for each FDN line */
     float g_line[4];      /* 0.5 * per-line RT60 gain */
     float damp_alpha;
     float lowcut_alpha;
@@ -108,7 +120,9 @@ typedef struct {
      * symmetric halfband tap reads use constant offsets (vldr sX, [r_base, #imm])
      * with zero per-tap (c + k) & 15 modulo arithmetic. */
     float fir_dec_l[32];
+#if !PLAY
     float fir_dec_r[16];
+#endif
     uint8_t fir_dec_idx;
 
     float fir_int_l[32];

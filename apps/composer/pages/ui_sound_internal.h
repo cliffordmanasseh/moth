@@ -51,6 +51,7 @@ _Static_assert(UI_SOUND_SLOTS == PROJ_PRESET_SLOTS,
 typedef struct {
     int slot[PROJ_TRACKS];
     uint8_t held_note[8][16];
+    uint8_t held_track[8][16];
     int save_held;
     int save_used_pad;
     int store_slot;
@@ -77,6 +78,10 @@ typedef struct {
     int preset_open;
     int preset_sel;
     char msg[24];
+    /* A preset bank write the page waits for (-1: none) and the message
+     * it shows when the write lands. */
+    int8_t save_wait_bank;
+    char save_ok_msg[24];
     proj_preset_t undo_sound;
     int undo_valid;
     proj_preset_t clip_sound;
@@ -89,8 +94,6 @@ typedef struct {
     uint16_t rand_step[PROJ_TRACKS];
     fm_rand_patch_t rand_prev[PROJ_TRACKS];
     uint8_t env_tgt[PROJ_TRACKS];
-    char nb_name[4][24];
-    char nb_val[4][32];
 } sound_state_t;
 
 #define SND_ENGINE  (-3)
@@ -165,6 +168,7 @@ void ui_sound_choice_label(const ui_ctx_t *c, int item, int idx,
 extern const char *const ui_sound_wtenv_vel[WTENV_VEL_COUNT];
 float ui_sound_fm_xy_shown(const ui_ctx_t *c);
 void ui_sound_fm_xy_step(ui_ctx_t *c, int delta, int coarse);
+void ui_sound_fm_xy_reset(ui_ctx_t *c);
 void ui_sound_fm_param_edited(ui_ctx_t *c, int id);
 int ui_sound_env_engine_of(const ui_ctx_t *c);
 int ui_sound_env_target_count_of(int eng);
@@ -178,6 +182,9 @@ void ui_sound_env_ext_set(const ui_ctx_t *c, int target, int field, float v);
 int ui_sound_env_cell_field(const ui_ctx_t *c, int id);
 float ui_sound_env_adsr_value(const ui_ctx_t *c, int target, int field);
 void ui_sound_env_commit(ui_ctx_t *c);
+void ui_sound_smp_env_push(ui_ctx_t *c, int target);
+void ui_sound_smp_param_to_table(ui_ctx_t *c, int target, int field, int id);
+void ui_sound_env_reset_cell(ui_ctx_t *c, int id);
 float ui_sound_quantise(ui_ctx_t *c, int id, const param_desc_t *d, float v);
 void ui_sound_step_value(ui_ctx_t *c, int id, int delta, int coarse);
 void ui_sound_env_field_step(ui_ctx_t *c, int target, int field,

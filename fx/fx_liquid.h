@@ -113,7 +113,8 @@ typedef struct {
     uint32_t rng;
     float env;
     float birth_accum;
-    uint64_t sample_counter;
+    float sync_phase;
+    uint32_t sync_step;
     uint32_t births_total;
     float last_birth_hz;
     float cached_r_min;
@@ -155,9 +156,7 @@ void fx_liquid_process_mono(fx_liquid_t *fx,
                             const float *in, float *out,
                             uint32_t frames);
 
-/* Hot inner loops in .ramfunc (zero bl/vdiv/vsqrt).
- * For fx_liquid_dissolve_render, passing scratch == NULL stages 2 grains at
- * a time directly from fx->hist into a 544-byte SRAM pair buffer. */
+/* Hot inner loop in .ramfunc (zero bl/vdiv/vsqrt). */
 void fx_liquid_resonate_render(fx_liquid_t *restrict fx,
                                const float *restrict ex_buf,
                                const float *restrict in_l,
@@ -168,6 +167,10 @@ void fx_liquid_resonate_render(fx_liquid_t *restrict fx,
                                float dry_g,
                                float wet_g);
 
+#if !PLAY
+/* Dissolve mode is unreachable on PLAY=1 board builds (ins_liquid.c hardcodes
+ * FX_LIQ_MODE_RESONATE).  For fx_liquid_dissolve_render, passing scratch == NULL
+ * stages 2 grains at a time directly from fx->hist into a 544-byte SRAM pair buffer. */
 void fx_liquid_dissolve_render(fx_liquid_t *restrict fx,
                                const int16_t (*restrict scratch)[FX_LIQUID_GRAIN_SCRATCH],
                                const float *restrict in_l,
@@ -179,6 +182,7 @@ void fx_liquid_dissolve_render(fx_liquid_t *restrict fx,
                                float wet_g);
 
 uint16_t fx_liquid_dissolve_weight(int stereo);
+#endif
 
 /* Helpers exposed for unit tests */
 float fx_liquid_f0(float r_m);

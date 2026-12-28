@@ -30,6 +30,10 @@
 
 static gen_page_t s_page[PROJ_TRACKS] GEN_SDRAM;
 static uint8_t s_ready;
+/* The track the STEP page last entered: the carousel's open state and focus
+ * are that track's (a fresh track opens on the chooser, a chosen one on its
+ * board), so the track-less carousel calls read its page. */
+static uint8_t s_cur;
 
 /* ------------------------------------------------------------------ misc --- */
 
@@ -82,6 +86,7 @@ void gen_board_init(void)
         memset(&s_page[t], 0, sizeof s_page[t]);
         s_page[t].dirty = 1;
         s_page[t].last_page = -1;
+        s_page[t].last_rel = -1;
         /* pad bit 0 is the persisted "a source has been chosen" flag.  A
          * fresh track opens on the carousel; a saved choice opens the board
          * directly. */
@@ -89,6 +94,7 @@ void gen_board_init(void)
         s_page[t].car_open = (uint8_t)(s_page[t].chosen ? 0 : 1);
         s_page[t].car_auto = s_page[t].car_open;
     }
+    s_cur = 0;
     s_ready = 1;
 }
 
@@ -105,6 +111,7 @@ void gen_board_enter(int track)
     gen_page_t *g = gen_board_page(track);
     const seq_ugen_state_t *u = seq_ugen_state(proj_get(), clamp_track(track));
 
+    s_cur = (uint8_t)clamp_track(track);
     if (u) g->chosen = (uint8_t)((u->pad & 1u) ? 1 : 0);
     if (g->chosen && g->car_auto) {
         g->car_open = 0;
@@ -720,10 +727,13 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
     uint32_t rng = seed ? seed : 0x2545F491u;
     int steps = step_lane_steps(track);
     int k = step_lane_view_k(track);        /* `first` is a view column */
+    int sample_slot = clamp_i(
+        (int)step_lane_track(track)->brush.v[STEP_PARAM_GLIDE], 1, 64);
     int lane, col, placed = 0;
 
     if (!pat || !u) return 0;
     if (undo) undo(user, pat);
+    step_lane_clear_selection(track);
     rng ^= 0x2545F491u;
     step_lane_track_scale(track, &sc);
     for (lane = 0; lane < GEN_LANES; lane++) {
@@ -749,6 +759,7 @@ int gen_board_step_randomize_seeded(int track, proj_pattern_t *pat, int first,
                     seq_scale_degree(&sc, deg), 24, 84);
                 c->v[STEP_PARAM_VEL] = 100;
                 c->v[STEP_PARAM_LEN] = SEQ_LANE_LEN32_DEF;
+                if (is_sample) c->v[STEP_PARAM_GLIDE] = (int16_t)sample_slot;
                 c->v[STEP_PARAM_CHANCE] = 100;
                 c->v[STEP_PARAM_RATCH] = 1;
                 placed++;
@@ -849,8 +860,16 @@ int gen_board_step_mutate(int track, proj_pattern_t *pat, int first,
             24, 84);
         c->v[STEP_PARAM_VEL] = (int16_t)clamp_i(
             c->v[STEP_PARAM_VEL] + (int)((r >> 12) % 25u) - 12, 20, 127);
-        c->v[STEP_PARAM_LEN] = (int16_t)clamp_i(
-            c->v[STEP_PARAM_LEN] + (int)((r >> 16) % 9u) - 4, 4, 32);
+        {
+            int len = (int)c->v[STEP_PARAM_LEN];
+            int dmax = len / 8;
+            int delta;
+
+            if (dmax < 4) dmax = 4;
+            delta = (int)((r >> 16) % (uint32_t)(2 * dmax + 1)) - dmax;
+            c->v[STEP_PARAM_LEN] = (int16_t)clamp_i(
+                len + delta, SEQ_LANE_LEN32_MIN, SEQ_LANE_LEN32_MAX);
+        }
         c->v[STEP_PARAM_CHANCE] = (int16_t)clamp_i(
             c->v[STEP_PARAM_CHANCE] + (int)((r >> 20) % 21u) - 10, 0, 100);
         changed++;
@@ -863,14 +882,16 @@ int gen_board_step_mutate(int track, proj_pattern_t *pat, int first,
 
 int gen_board_carousel_open(void)
 {
-    return s_page[0].car_open;
+    if (!s_ready) return 0;
+    return s_page[s_cur].car_open;
 }
 
 int gen_board_carousel_toggle(int track)
 {
-    gen_page_t *g = gen_board_page(0);
+    gen_page_t *g = gen_board_page(track);
     int src = seq_ugen_source(proj_get(), clamp_track(track));
 
+    s_cur = (uint8_t)clamp_track(track);
     g->car_open = (uint8_t)(g->car_open ? 0 : 1);
     g->car_auto = 0;
     if (g->car_open) g->focus = (uint8_t)(src > 0 ? src : 0);
@@ -879,10 +900,9 @@ int gen_board_carousel_toggle(int track)
 
 int gen_board_carousel_turn(int detents)
 {
-    gen_page_t *g = &s_page[0];
+    gen_page_t *g = gen_board_page(s_cur);
     int f;
 
-    if (!s_ready) gen_board_init();
     if (detents == 0) return g->focus;
     f = (int)g->focus + detents;
     while (f < 0) f += GEN_SOURCES;
@@ -897,12 +917,14 @@ int gen_board_carousel_click(int track, int playing, int shift,
                              void *user)
 {
     proj_project_t *p = proj_get();
-    gen_page_t *g = gen_board_page(0);
+    gen_page_t *g = gen_board_page(track);
     int t = clamp_track(track);
     int pidx = pat_index(t, pat);
     int focus = g->focus;
     int cur = seq_ugen_source(p, t);
     int r;
+
+    s_cur = (uint8_t)t;
 
     if (!p) return 0;
     if (focus == cur) {
@@ -969,19 +991,29 @@ int gen_board_service(int track, uint32_t play_tick, int playing,
     /* The generator clocks stored steps: the lane rate, not the view. */
     int ticks = (int)seq_lane_zoom_ticks(pat ? (int)pat->lanes.zoom
                                              : SEQ_LANE_ZOOM_16);
-    int steps = step_lane_steps(t);
+    int steps = (pat && pat->lanes.steps >= 1u) ? (int)pat->lanes.steps
+                                                : step_lane_steps(t);
     int pidx = pat_index(t, pat);
     uint32_t total, rel;
-    int col, wrapped, r;
+    int col, bar, wrapped, crossed_bar, r;
 
+    if (!playing) {
+        g->last_rel = -1;
+        g->last_page = -1;
+        return -1;
+    }
     if (!p || !pat || ticks <= 0 || steps <= 0) return -1;
     total = (uint32_t)ticks * (uint32_t)steps;
     rel = play_tick % total;
     col = (int)(rel / (uint32_t)ticks) % steps;
-    wrapped = (int32_t)rel < g->last_rel ? 1 : 0;
+    bar = col / STEP_PAGE_STEPS;
+    wrapped = (g->last_rel >= 0 && (int32_t)rel < g->last_rel) ? 1 : 0;
+    crossed_bar = (g->last_page >= 0 && bar != (int)g->last_page) ? 1 : 0;
     g->last_rel = (int32_t)rel;
-    if (!playing) return -1;
-    r = seq_ugen_tick(p, t, pidx, 1, (uint32_t)col, wrapped);
+    g->last_page = (int16_t)bar;
+    /* Crossing a 16-step bar boundary while a UI/SD spike skipped col % 16 == 0
+     * still commits an armed source handoff instead of waiting for a wrap. */
+    r = seq_ugen_tick(p, t, pidx, 1, crossed_bar ? 0u : (uint32_t)col, wrapped);
     if (r == 0 && wrapped && g->free_run &&
         seq_ugen_source(p, t) != GEN_SRC_STEP) {
         const seq_ugen_state_t *u = ugen(t);
@@ -991,7 +1023,6 @@ int gen_board_service(int track, uint32_t play_tick, int playing,
         r = 2;
     }
     if (r == 1 || r == 2) {
-        g->last_page = (int16_t)(col / step_lane_view_k(t) / STEP_PAGE_STEPS);
         (void)undo;
         (void)user;
         sync_lane_zoom(t, pat);

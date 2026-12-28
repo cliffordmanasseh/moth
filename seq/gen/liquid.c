@@ -98,12 +98,12 @@ static int liquid_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_liquid = {
-    "liquid", "LIQUID", "BUBBLE", "Rising bubble harmonic density",
+    "LIQUID",
     {
         liquid_ugen_params[0], liquid_ugen_params[1], liquid_ugen_params[2],
         liquid_ugen_params[3], liquid_ugen_params[4], liquid_ugen_params[5],
         liquid_ugen_params[6]
     },
-    liquid_fill, NULL
+    liquid_fill
 };
 

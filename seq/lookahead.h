@@ -26,7 +26,7 @@
  * Worst-case unratcheted events per block = 256.
  * Across the lookahead window (SEQ_LA_BLOCKS = 4 blocks ahead + 1 in flight):
  * 5 x 256 = 1280 events.  Ratchets (up to 4x) increase this further.
- * SEQ_LA_FIFO is 1536: the 1280 bound plus 20% for ratchets.
+ * SEQ_LA_FIFO is 2048 (power of 2 for 1-cycle AND indexing and wrap safety).
  * SEQ_LA_OFF_HEADROOM reserves 256 entries exclusively for note-offs, so a
  * note-off can never be dropped (at most 16 tracks x 8 notes = 128 notes can
  * ever sound concurrently).
@@ -38,7 +38,7 @@
 #include "seq.h"
 
 #define SEQ_LA_BLOCKS 4
-#define SEQ_LA_FIFO 1536
+#define SEQ_LA_FIFO 2048
 #define SEQ_LA_OFF_HEADROOM 256
 /* First-play ramp: two note-ons per 64-frame block for ~186 ms.  The first
  * callback therefore starts at most four voices instead of every track's
@@ -52,11 +52,19 @@
 #define SEQ_LA_BLOCK_FRAMES 32
 #endif
 
-/* Per-block ring (tick_at_block): one block in flight plus SEQ_LA_BLOCKS. */
-#define SEQ_LA_SNAPSHOTS (SEQ_LA_BLOCKS + 1)
+/* Per-block ring (tick_at_block): power of 2 covering one in flight plus
+ * SEQ_LA_BLOCKS, so LA_RING_IDX folds to a single-cycle AND and stays
+ * wrap-safe at 2^32. */
+#define SEQ_LA_SNAPSHOTS 8
 
 _Static_assert(SEQ_LA_FIFO >= (SEQ_LA_BLOCKS + 1) * 256,
                "Lookahead FIFO size must cover worst-case chords across window");
+_Static_assert((SEQ_LA_FIFO & (SEQ_LA_FIFO - 1)) == 0,
+               "Lookahead FIFO size must be a power of 2");
+_Static_assert(SEQ_LA_SNAPSHOTS >= (SEQ_LA_BLOCKS + 1),
+               "Snapshot ring must cover lookahead window plus block in flight");
+_Static_assert((SEQ_LA_SNAPSHOTS & (SEQ_LA_SNAPSHOTS - 1)) == 0,
+               "Snapshot ring size must be a power of 2");
 _Static_assert(SEQ_LA_OFF_HEADROOM >= SEQ_MAX_TRACKS * SEQ_MAX_CANDIDATES,
                "Headroom must guarantee note-offs are never dropped");
 

@@ -83,7 +83,7 @@ APP_SRC := $(ROOT)/apps/composer/core/main.c $(ROOT)/apps/composer/core/control_
            $(wildcard $(ROOT)/engine/*.c) $(ENGINE_ENGINE_SRC) \
            $(wildcard $(ROOT)/seq/*.c) $(wildcard $(ROOT)/seq/gen/*.c) \
            $(wildcard $(ROOT)/seq/harmony/*.c) $(wildcard $(ROOT)/seq/mod/*.c) \
-           $(ROOT)/model/model.c $(ROOT)/model/param.c $(ROOT)/model/project.c $(ROOT)/model/gen_unified.c $(ROOT)/model/autom.c $(ROOT)/model/play.c $(ROOT)/model/session.c $(ROOT)/model/boundary.c $(ROOT)/model/session_file.c $(ROOT)/model/session_live.c $(ROOT)/model/sample_lib.c $(ROOT)/model/sample_edit.c $(ROOT)/model/rack.c $(ROOT)/model/preset_lib.c $(ROOT)/model/metronome.c \
+           $(ROOT)/model/model.c $(ROOT)/model/param.c $(ROOT)/model/project.c $(ROOT)/model/gen_unified.c $(ROOT)/model/autom.c $(ROOT)/model/play.c $(ROOT)/model/session.c $(ROOT)/model/boundary.c $(ROOT)/model/session_file.c $(ROOT)/model/session_live.c $(ROOT)/model/sample_lib.c $(ROOT)/model/rack.c $(ROOT)/model/preset_lib.c $(ROOT)/model/metronome.c \
            $(ROOT)/rt/cmd.c $(ROOT)/rt/main_sched.c $(ROOT)/rt/telemetry.c $(ROOT)/rt/block_prep.c \
            $(filter-out $(ROOT)/fx/fx_bench.c,$(wildcard $(ROOT)/fx/*.c)) \
            $(wildcard $(ROOT)/fx/inserts/*.c) \
@@ -145,7 +145,7 @@ SIZE_OPT_OBJ := $(filter $(LPB)/composer/ui/%,$(APP_OBJ)) \
                 $(call composer_obj,ui_% app_% mapping.o step_lane%.o \
                                     gen_board%.o boot_splash.o) \
                 $(LPB)/composer/model/session.o $(LPB)/composer/model/boundary.o \
-                $(LPB)/composer/model/sample_lib.o $(LPB)/composer/model/sample_edit.o \
+                $(LPB)/composer/model/sample_lib.o \
                 $(LPB)/composer/model/play.o \
                 $(LPB)/composer/seq/stepseq.o \
                 $(call composer_obj,step_play.o fm_xy.o) \

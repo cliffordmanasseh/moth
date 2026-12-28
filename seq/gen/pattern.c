@@ -82,12 +82,12 @@ static int pattern_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_pattern = {
-    "pattern", "PATTERN", "FIXED", "Classic rhythmic & melodic banks",
+    "PATTERN",
     {
         pattern_ugen_params[0], pattern_ugen_params[1], pattern_ugen_params[2],
         pattern_ugen_params[3], pattern_ugen_params[4], pattern_ugen_params[5],
         pattern_ugen_params[6]
     },
-    pattern_fill, NULL
+    pattern_fill
 };
 

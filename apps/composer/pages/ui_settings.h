@@ -122,6 +122,9 @@ int ui_settings_unpack(const void *buf, size_t len);
 const void *ui_settings_sim_state(size_t *n);
 #endif
 
+/* Non-zero while a settings choice list or firmware-update modal is open. */
+int ui_settings_modal_open(void);
+
 /* R1 MIDI: per-track OUT/IN channels.  The grid is the map (row 0 = OUT,
  * row 1 = IN, pad colour = channel); the two dials edit the selected track. */
 void ui_midi_enter(ui_ctx_t *c);

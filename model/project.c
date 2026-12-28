@@ -135,8 +135,51 @@ typedef struct {
  * per-track root (one project root/scale).
  *
  * v13: the drum and sampler PAN params are gone (MIX PAN is the one pan),
- * so later drum/sampler param ids shift down by one. */
-#define P2_VERSION 13u
+ * so later drum/sampler param ids shift down by one.
+ *
+ * v14: an automation lane (proj_lane_t, inside P2PT) loses its MUTE, LOCK
+ * and DEFAULT fields and the retired STEP/RAMP byte: 524 bytes instead of
+ * 532.  A v13 file still loads: its P2PT lanes are converted
+ * (p2_v13_lane_load) and the dropped fields are ignored, so a lane saved
+ * locked or muted records and plays again. */
+#define P2_VERSION 14u
+#define P2_VERSION_V13 13u
+
+/* v13 proj_lane_t, as written to P2PT: kind, STEP/RAMP, mute, lock,
+ * has_default, used, sent_valid, res, addr, count, def, sent, then the
+ * events (layout unchanged).  The pattern head before lane[] is the same in
+ * both versions. */
+#define P2_V13_LANE_BYTES       532u
+#define P2_V13_LANE_KIND        0u
+#define P2_V13_LANE_USED        5u
+#define P2_V13_LANE_RES         7u
+#define P2_V13_LANE_ADDR        8u
+#define P2_V13_LANE_COUNT       10u
+#define P2_V13_LANE_EV          20u
+#define P2_PATTERN_HEAD         offsetof(proj_pattern_t, lane)
+#define P2_V13_PATTERN_BYTES    (P2_PATTERN_HEAD + PROJ_LANES * P2_V13_LANE_BYTES)
+
+_Static_assert(P2_V13_LANE_EV + sizeof(proj_lane_event_t) * PROJ_LANE_EVENTS ==
+                   P2_V13_LANE_BYTES,
+               "v13 lane: header + events");
+_Static_assert(P2_PATTERN_HEAD == 1820u,
+               "the P2PT pattern head is shared with v13");
+
+static void p2_v13_lane_load(proj_lane_t *dst, const uint8_t *src)
+{
+    memset(dst, 0, sizeof *dst);
+    dst->kind = src[P2_V13_LANE_KIND];
+    dst->used = src[P2_V13_LANE_USED];
+    dst->res = src[P2_V13_LANE_RES];
+    memcpy(&dst->addr, src + P2_V13_LANE_ADDR, sizeof dst->addr);
+    memcpy(&dst->count, src + P2_V13_LANE_COUNT, sizeof dst->count);
+    memcpy(dst->ev, src + P2_V13_LANE_EV, sizeof dst->ev);
+}
+
+static int p2_version_ok(uint16_t v)
+{
+    return v == P2_VERSION || v == P2_VERSION_V13;
+}
 
 #if defined(__arm__)
 /* Project model in its own SDRAM window (the 4 MB .sdram_bss region is
@@ -146,7 +189,7 @@ static proj_project_t s_proj[2] __attribute__((section(".project_bss"), aligned(
 #else
 static proj_project_t s_proj[2];
 #endif
-static uint8_t s_proj_active;
+static _Atomic uint8_t s_proj_active;
 static const char *s_last_error = "ok";
 static struct ses_s *s_session;
 
@@ -161,8 +204,35 @@ struct ses_s *proj_get_session(void)
     return s_session;
 }
 
-volatile uint32_t proj_autom_rev = 1u;
+_Atomic uint32_t proj_autom_rev = 1u;
 _Atomic uint32_t proj_autom_busy_mask = 0u;
+
+void proj_autom_bump(void)
+{
+    atomic_fetch_add_explicit(&proj_autom_rev, 1u, memory_order_release);
+}
+
+uint32_t proj_autom_busy_enter(const void *ptr)
+{
+    const proj_project_t *p = proj_get();
+    uintptr_t base = (uintptr_t)p->track;
+    uintptr_t addr = (uintptr_t)ptr;
+    uint32_t bit, prev;
+
+    if (!ptr || addr < base || addr >= base + sizeof p->track) return 0u;
+    bit = 1u << (unsigned)((addr - base) / sizeof p->track[0]);
+    prev = atomic_fetch_or_explicit(&proj_autom_busy_mask, bit,
+                                    memory_order_acq_rel);
+    return bit & ~prev;
+}
+
+void proj_autom_busy_leave(uint32_t mask)
+{
+    atomic_fetch_add_explicit(&proj_autom_rev, 1u, memory_order_release);
+    if (mask)
+        atomic_fetch_and_explicit(&proj_autom_busy_mask, ~mask,
+                                  memory_order_release);
+}
 
 /* Optional external banks (installed by main). */
 static proj_preset_get_fn s_preset_get;
@@ -220,12 +290,12 @@ void proj_set_ui_io(proj_ui_get_fn get, proj_ui_set_fn set, void *user)
 
 proj_project_t *proj_get(void)
 {
-    return &s_proj[s_proj_active];
+    return &s_proj[atomic_load_explicit(&s_proj_active, memory_order_acquire) & 1u];
 }
 
 proj_project_t *proj_back(void)
 {
-    return &s_proj[s_proj_active ^ 1u];
+    return &s_proj[(atomic_load_explicit(&s_proj_active, memory_order_acquire) ^ 1u) & 1u];
 }
 
 void proj_init(proj_project_t *p)
@@ -269,7 +339,7 @@ void proj_init(proj_project_t *p)
         }
         dsp_filter_defaults(p->filter[t].v);
     }
-    proj_autom_rev++;
+    proj_autom_bump();
 }
 
 void proj_lane_pool_release_all(proj_project_t *p)
@@ -471,7 +541,7 @@ void proj_pattern_clear_steps(proj_pattern_t *pat)
             seq_lane_step_t *c = seq_lane_cell(&pat->lanes, lane, step);
             if (c) seq_lane_defaults(c);
         }
-    proj_autom_rev++;
+    proj_autom_bump();
 }
 
 void proj_pattern_clear(proj_pattern_t *pat)
@@ -502,7 +572,7 @@ void proj_pattern_clear(proj_pattern_t *pat)
             }
         }
     }
-    proj_autom_rev++;
+    proj_autom_bump();
     for (l = 0; l < PROJ_LANES; l++) {
         memset(&pat->lane[l], 0, sizeof pat->lane[l]);
     }
@@ -581,7 +651,7 @@ int proj_lane_res_fit(proj_lane_t *lane, uint32_t pattern_len)
     if (r < lo) r = lo;
     if ((uint8_t)r != lane->res) {
         lane->res = (uint8_t)r;
-        proj_autom_rev++;
+        proj_autom_bump();
     }
     return r;
 }
@@ -608,7 +678,7 @@ int proj_lane_add(proj_pattern_t *pat, int kind, uint16_t addr)
             l->res = PROJ_LANE_RES_DEFAULT;
             (void)proj_lane_res_fit(l, pat->length);
             pat->lane_mask |= (uint16_t)(1u << i);
-            proj_autom_rev++;
+            proj_autom_bump();
             return i;
         }
     }
@@ -617,18 +687,23 @@ int proj_lane_add(proj_pattern_t *pat, int kind, uint16_t addr)
 
 int proj_lane_remove(proj_pattern_t *pat, int lane)
 {
+    uint32_t mask;
+
     if (!pat || lane < 0 || lane >= PROJ_LANES) return -1;
+    mask = proj_autom_busy_enter(pat);
     memset(&pat->lane[lane], 0, sizeof pat->lane[lane]);
     pat->lane_mask &= (uint16_t)~(1u << lane);
-    proj_autom_rev++;
+    proj_autom_busy_leave(mask);
     return 0;
 }
 
 int proj_lane_event_add(proj_lane_t *lane, uint16_t tick, float value)
 {
+    uint32_t mask;
     int i;
 
     if (!lane || !lane->used || lane->count >= PROJ_LANE_EVENTS) return -1;
+    mask = proj_autom_busy_enter(lane);
     i = lane->count;
     while (i > 0 && lane->ev[i - 1].tick > tick) {
         lane->ev[i] = lane->ev[i - 1];
@@ -637,7 +712,7 @@ int proj_lane_event_add(proj_lane_t *lane, uint16_t tick, float value)
     lane->ev[i].tick = tick;
     lane->ev[i].value = value;
     lane->count++;
-    proj_autom_rev++;
+    proj_autom_busy_leave(mask);
     return 0;
 }
 
@@ -646,8 +721,7 @@ float proj_lane_value(const proj_lane_t *lane, uint16_t tick)
     int i;
 
     if (!lane || !lane->used) return NAN;
-    if (lane->count == 0)
-        return lane->has_default ? lane->def : NAN;
+    if (lane->count == 0) return NAN;   /* no events: nothing to send */
     if (tick <= lane->ev[0].tick) return lane->ev[0].value;
     if (tick >= lane->ev[lane->count - 1].tick)
         return lane->ev[lane->count - 1].value;
@@ -662,9 +736,12 @@ float proj_lane_value(const proj_lane_t *lane, uint16_t tick)
 
 int proj_lane_clear(proj_lane_t *lane)
 {
+    uint32_t mask;
+
     if (!lane) return -1;
+    mask = proj_autom_busy_enter(lane);
     lane->count = 0;
-    proj_autom_rev++;
+    proj_autom_busy_leave(mask);
     return 0;
 }
 
@@ -673,10 +750,12 @@ int proj_lane_clear(proj_lane_t *lane)
  * turn a ramp of steps into one long step. */
 int proj_lane_thin(proj_lane_t *lane, float tolerance)
 {
+    uint32_t mask;
     int kept;
     int i;
 
     if (!lane || lane->count < 2) return 0;
+    mask = proj_autom_busy_enter(lane);
     kept = 1;                       /* first point */
     for (i = 1; i < lane->count; i++) {
         if (fast_fabsf(lane->ev[i].value - lane->ev[kept - 1].value) >
@@ -687,7 +766,7 @@ int proj_lane_thin(proj_lane_t *lane, float tolerance)
         int removed = lane->count - kept;
 
         lane->count = (uint16_t)kept;
-        proj_autom_rev++;
+        proj_autom_busy_leave(mask);
         return removed;
     }
 }
@@ -728,6 +807,7 @@ typedef struct {
     int active, done;
     uint8_t hdr_seen;
     uint8_t have_index;
+    uint8_t v13;            /* P2PT lanes in the v13 layout */
     _Alignas(4) uint8_t rec[sizeof(p2_preset_t)];
     _Alignas(4) uint8_t ugen[sizeof(p2_ugen_t)];
     int lp_track, lp_pattern, lp_page;
@@ -748,6 +828,12 @@ typedef struct {
     uint8_t have_fx;
     uint8_t have_trkfx;
     uint8_t have_ui;
+    uint8_t last_had_fx;
+    uint8_t last_had_trkfx;
+    const uint8_t *staged_mods;
+    size_t staged_mods_len;
+    const uint8_t *staged_rk;
+    size_t staged_rk_len;
 } proj_bg_state_t;
 
 static proj_bg_state_t s_bg __attribute__((section(".project_bss"), aligned(8)));
@@ -778,7 +864,8 @@ int proj_bg_done(void)
 
 static int bg_apply_header(proj_project_t *b, const p2_header_t *h)
 {
-    if (h->version != P2_VERSION) return -1;
+    if (!p2_version_ok(h->version)) return -1;
+    s_bg.v13 = h->version == P2_VERSION_V13;
     b->tempo = h->tempo;
     b->scale_root = h->scale_root;
     b->scale_type = h->scale_type;
@@ -809,10 +896,20 @@ int proj_bg_step(size_t max_bytes)
                     s_bg.done = 0;
                     return -1;
                 }
+                /* Sanitise the standby buffer off-audio before publishing done,
+                 * so PendSV's swap only flips the active buffer index. */
+                project_sanitise(b);
+                project_migrate_engine_ids(b);
                 s_bg.done = 1;
                 return 0;
             }
             s_bg.off = 0;
+            if (s_bg.id == SEQ_CHUNK_MODS) {
+                s_bg.staged_mods = s_bg.data;
+                s_bg.staged_mods_len = s_bg.size;
+                s_bg.off = s_bg.size;
+                continue;
+            }
             if (s_bg.id == P2HD) {
                 p2_header_t h;
 
@@ -855,6 +952,12 @@ int proj_bg_step(size_t max_bytes)
                 s_bg.off = s_bg.size;
                 continue;
             }
+            if (s_bg.id == P2RK) {
+                s_bg.staged_rk = s_bg.data;
+                s_bg.staged_rk_len = s_bg.size;
+                s_bg.off = s_bg.size;
+                continue;
+            }
         }
 
         {
@@ -879,6 +982,30 @@ int proj_bg_step(size_t max_bytes)
                 dst = (uint8_t *)&b->track[s_bg.next_track]
                            .pattern[s_bg.next_pattern];
                 cap = sizeof(proj_pattern_t);
+                if (s_bg.v13) {
+                    proj_pattern_t *pp = (proj_pattern_t *)dst;
+                    size_t l;
+
+                    if (s_bg.size != P2_V13_PATTERN_BYTES) {
+                        dst = NULL;
+                        n = left;
+                        break;
+                    }
+                    /* The head copies as is; each lane is converted
+                     * whole, one per pass. */
+                    cap = P2_PATTERN_HEAD;
+                    if (s_bg.off < P2_PATTERN_HEAD) {
+                        size_t head_left = P2_PATTERN_HEAD - s_bg.off;
+
+                        if (n > head_left) n = head_left;
+                        break;
+                    }
+                    l = (s_bg.off - P2_PATTERN_HEAD) / P2_V13_LANE_BYTES;
+                    if (l < PROJ_LANES)
+                        p2_v13_lane_load(&pp->lane[l], s_bg.data + s_bg.off);
+                    dst = NULL;
+                    n = P2_V13_LANE_BYTES;
+                }
                 break;
             case P2FL:
                 dst = (uint8_t *)b->filter;
@@ -930,9 +1057,9 @@ int proj_bg_step(size_t max_bytes)
             }
             if (dst) {
                 size_t room = cap > s_bg.off ? cap - s_bg.off : 0;
+                size_t copy = n < room ? n : room;
 
-                if (n > room) n = room;
-                if (n > 0) memcpy(dst + s_bg.off, s_bg.data + s_bg.off, n);
+                if (copy > 0) memcpy(dst + s_bg.off, s_bg.data + s_bg.off, copy);
             }
             s_bg.off += n;
             max_bytes = max_bytes > n ? max_bytes - n : 0;
@@ -1006,19 +1133,24 @@ int proj_bg_step(size_t max_bytes)
 
 static int proj_bg_commit_swap(void)
 {
+    uint8_t old_idx;
+
     if (!proj_bg_done()) return 0;
-    s_proj_active ^= 1u;
+    old_idx = atomic_load_explicit(&s_proj_active, memory_order_relaxed) & 1u;
+    atomic_store_explicit(&s_proj_active, (uint8_t)(old_idx ^ 1u),
+                          memory_order_release);
+    /* Release >16-step lane-pool pages owned by the outgoing project so
+     * repeated CUE swaps never leak the shared pool. */
+    proj_lane_pool_release_all(&s_proj[old_idx]);
     s_bg.done = 0;
-    project_sanitise(proj_get());
-    project_migrate_engine_ids(proj_get());
-    if (s_bg.have_presets && s_preset_set) {
+    if (s_preset_set) {
         int t, i;
 
         for (t = 0; t < PROJ_TRACKS; t++)
             for (i = 0; i < PROJ_PRESET_SLOTS; i++) {
                 proj_preset_t rec = s_bg.staged[t][i];
 
-                project_sanitise_preset(&rec);
+                if (rec.used) project_sanitise_preset(&rec);
                 (void)s_preset_set(s_preset_user, t, i, &rec);
             }
     }
@@ -1032,6 +1164,8 @@ static int proj_bg_commit_swap(void)
                           s_bg.staged_trkfx_len);
     if (s_bg.have_ui && s_ui_set)
         (void)s_ui_set(s_ui_user, s_bg.staged_ui, s_bg.staged_ui_len);
+    s_bg.last_had_fx = s_bg.have_fx;
+    s_bg.last_had_trkfx = s_bg.have_trkfx;
     s_bg.have_presets = 0;
     s_bg.have_midi = 0;
     s_bg.have_fx = 0;
@@ -1039,6 +1173,68 @@ static int proj_bg_commit_swap(void)
     s_bg.have_ui = 0;
     autom_bypass_clear_all();   /* a cue/setlist swap is a different project */
     return 1;
+}
+
+int proj_bg_last_had_fx(void)
+{
+    return s_bg.last_had_fx != 0;
+}
+
+int proj_bg_last_had_trkfx(void)
+{
+    return s_bg.last_had_trkfx != 0;
+}
+
+const void *proj_bg_take_mods(size_t *len_out)
+{
+    const void *p = s_bg.staged_mods;
+
+    if (len_out) *len_out = s_bg.staged_mods_len;
+    s_bg.staged_mods = NULL;
+    s_bg.staged_mods_len = 0;
+    return p;
+}
+
+static int apply_p2rk_chunk(const uint8_t *data, size_t size)
+{
+    const p2rk_hdr_t *h;
+    const p2rk_slot_t *rec;
+    int n, i;
+
+    if (!data || size < sizeof(p2rk_hdr_t)) return 0;
+    h = (const p2rk_hdr_t *)data;
+    rec = (const p2rk_slot_t *)(data + sizeof *h);
+    n = h->count;
+    if (h->version != P2RK_VERSION || n > RACK_MAX_SLOTS ||
+        size < sizeof *h + (size_t)n * sizeof *rec)
+        return 0;
+    sample_pool_reset();
+    sample_lib_clear_slots();
+    rack_reset_meta();
+    for (i = 0; i < n; i++) {
+        char path[RACK_PATH_LEN];
+
+        memcpy(path, rec[i].path, sizeof path);
+        path[sizeof path - 1u] = '\0';
+        (void)rack_restore_slot(i, path, rec[i].eco);
+    }
+    return 1;
+}
+
+int proj_bg_has_rack(void)
+{
+    return s_bg.staged_rk != NULL;
+}
+
+int proj_bg_apply_rack(void)
+{
+    const uint8_t *data = s_bg.staged_rk;
+    size_t size = s_bg.staged_rk_len;
+
+    s_bg.staged_rk = NULL;
+    s_bg.staged_rk_len = 0;
+    if (!data) return 0;
+    return apply_p2rk_chunk(data, size);
 }
 
 int proj_bg_try_swap(uint32_t tick)
@@ -1181,7 +1377,7 @@ int proj_add_chunks(seq_persist_writer_t *w, const proj_project_t *p)
                 rec.track = (uint8_t)track;
                 rec.slot = (uint8_t)slot;
                 if (s_preset_get(s_preset_user, track, slot,
-                                 &rec.preset) != 0)
+                                 &rec.preset) != 0 || !rec.preset.used)
                     continue;
                 if (seq_persist_chunk(w, P2PS, &rec, sizeof rec) != 0)
                     return -1;
@@ -1264,14 +1460,18 @@ static void project_sanitise_pattern(proj_pattern_t *pat)
         if (lane->count > PROJ_LANE_EVENTS) lane->count = PROJ_LANE_EVENTS;
         if (lane->kind > PROJ_DEST_KIND_LAST) lane->kind = PROJ_DEST_ENGINE;
         if (lane->kind == PROJ_DEST_LANE_PITCH && lane->addr > 7u) lane->addr = 0u;
-        lane->legacy_interp = 0u;
         if (lane->res > PROJ_LANE_RES_COUNT) lane->res = 0u;
-        if (!isfinite(lane->def)) lane->def = 0.0f;
         if (!isfinite(lane->sent)) lane->sent = 0.0f;
         for (e = 0; e < (int)lane->count; e++)
             if (!isfinite(lane->ev[e].value)) lane->ev[e].value = 0.0f;
     }
     seq_lane_pattern_sanitise(&pat->lanes);
+}
+
+static float clamp_f(float v, float lo, float hi)
+{
+    if (!(v >= lo)) return lo;
+    return v > hi ? hi : v;
 }
 
 static void project_sanitise(proj_project_t *p)
@@ -1304,10 +1504,20 @@ static void project_sanitise(proj_project_t *p)
         tr->muted = tr->muted ? 1u : 0u;
         tr->soloed = tr->soloed ? 1u : 0u;
         if (tr->param_count > PROJ_PARAMS) tr->param_count = PROJ_PARAMS;
-        if (!isfinite(tr->level) || tr->level < 0.0f) tr->level = 0.0f;
-        if (tr->level > 2.0f) tr->level = 2.0f;
-        if (!isfinite(tr->pan) || tr->pan < -1.0f) tr->pan = -1.0f;
-        if (tr->pan > 1.0f) tr->pan = 1.0f;
+        tr->level = clamp_f(tr->level, 0.0f, 2.0f);
+        tr->pan = clamp_f(tr->pan, -1.0f, 1.0f);
+        tr->send_a = clamp_f(tr->send_a, 0.0f, 1.0f);
+        tr->send_b = clamp_f(tr->send_b, 0.0f, 1.0f);
+        tr->send_c = clamp_f(tr->send_c, 0.0f, 1.0f);
+        tr->send_post = tr->send_post ? 1u : 0u;
+        tr->voice_mode = tr->voice_mode ? 1u : 0u;
+        tr->sample_name[PROJ_SAMPLE_NAME - 1] = '\0';
+        for (i = 0; i < PROJ_PARAMS; i++) {
+            uint32_t bits;
+
+            memcpy(&bits, &tr->param[i], sizeof bits);
+            if ((bits & 0x7F800000u) == 0x7F800000u) tr->param[i] = 0.0f;
+        }
         seq_ugen_sanitise(&tr->ugen);
         for (i = 0; i < PROJ_PATTERNS; i++)
             project_sanitise_pattern(&tr->pattern[i]);
@@ -1391,22 +1601,57 @@ int proj_load(proj_project_t *p, const void *buf, size_t len)
     const uint8_t *data;
     size_t size;
     uint32_t id;
-    int v2 = 0, track = 0;
+    int v2 = 0, track = 0, have_rk = 0, v13 = 0;
     int next_track = -1, next_pattern = -1;
     int lp_track = -1, lp_pattern = -1, lp_page = 0;
 
     s_last_error = "not a project";
     if (!p || !buf) return -1;
     if (seq_persist_open(&r, buf, len) != 0) return -1;
+    /* Validate P2HD header and version BEFORE wiping the live project in RAM,
+     * so a corrupt or newer-version file never destroys the active song. */
+    {
+        seq_persist_reader_t scan = r;
+        int found_hd = 0;
+
+        while (seq_persist_next(&scan, &id, &data, &size) > 0) {
+            if (id == P2HD && size >= sizeof(p2_header_t)) {
+                p2_header_t h;
+
+                memcpy(&h, data, sizeof h);
+                if (!p2_version_ok(h.version)) {
+                    s_last_error = h.version > P2_VERSION
+                                       ? "newer project version"
+                                       : "older project version";
+                    return -1;
+                }
+                found_hd = 1;
+                break;
+            }
+        }
+        if (!found_hd) {
+            s_last_error = "no project header";
+            return -1;
+        }
+    }
     proj_lane_pool_release_all(p);
     proj_init(p);
+    /* Sparse P2PS omits unused slots: clear old preset slots before applying. */
+    if (s_preset_set) {
+        proj_preset_t empty;
+
+        memset(&empty, 0, sizeof empty);
+        for (int t = 0; t < PROJ_TRACKS; t++)
+            for (int sl = 0; sl < PROJ_PRESET_SLOTS; sl++)
+                (void)s_preset_set(s_preset_user, t, sl, &empty);
+    }
 
     while (seq_persist_next(&r, &id, &data, &size) > 0) {
         if (id == P2HD && size >= sizeof(p2_header_t)) {
             p2_header_t h;
 
             memcpy(&h, data, sizeof h);
-            if (h.version != P2_VERSION) {
+            if (!p2_version_ok(h.version)) {
                 s_last_error = h.version > P2_VERSION
                                    ? "newer project version"
                                    : "older project version";
@@ -1425,6 +1670,7 @@ int proj_load(proj_project_t *p, const void *buf, size_t len)
                                      ? 100u : (uint8_t)h.metronome_level;
             if (s_session) ses_file_load_begin(s_session);
             v2 = 1;
+            v13 = h.version == P2_VERSION_V13;
         } else if (id == P2TR && size <= offsetof(proj_track_t, pattern)) {
             if (track < PROJ_TRACKS) {
                 memcpy(&p->track[track], data, size);
@@ -1433,13 +1679,24 @@ int proj_load(proj_project_t *p, const void *buf, size_t len)
         } else if (id == P2PI && size >= 4) {
             next_track = data[0];
             next_pattern = data[1];
-        } else if (id == P2PT && size == sizeof(proj_pattern_t)) {
+        } else if (id == P2PT &&
+                   size == (v13 ? P2_V13_PATTERN_BYTES : sizeof(proj_pattern_t))) {
             if (next_track >= 0 && next_track < PROJ_TRACKS &&
                 next_pattern >= 0 && next_pattern < PROJ_PATTERNS) {
                 proj_pattern_t *pp = &p->track[next_track]
                                           .pattern[next_pattern];
 
-                memcpy(pp, data, size);
+                if (v13) {
+                    int l;
+
+                    memcpy(pp, data, P2_PATTERN_HEAD);
+                    for (l = 0; l < PROJ_LANES; l++)
+                        p2_v13_lane_load(&pp->lane[l],
+                                         data + P2_PATTERN_HEAD +
+                                             (size_t)l * P2_V13_LANE_BYTES);
+                } else {
+                    memcpy(pp, data, size);
+                }
                 pattern_after_load(pp);
             }
             next_track = -1;
@@ -1482,7 +1739,10 @@ int proj_load(proj_project_t *p, const void *buf, size_t len)
                    id == SES_CHUNK_PATCH_B || id == SES_CHUNK_CLIP_A ||
                    id == SES_CHUNK_CLIP_B || id == SES_CHUNK_AUTO_A ||
                    id == SES_CHUNK_AUTO_B) {
-            if (s_session) (void)ses_file_read_chunk(s_session, id, data, size);
+            if (s_session && ses_file_read_chunk(s_session, id, data, size) < 0) {
+                s_last_error = "corrupt session";
+                return -1;
+            }
         } else if (id == P2FL && size == sizeof p->filter) {
             memcpy(p->filter, data, size);
         } else if (id == P2DM && size == sizeof p->drum_mem) {
@@ -1501,25 +1761,7 @@ int proj_load(proj_project_t *p, const void *buf, size_t len)
                 (void)s_preset_set(s_preset_user, rec.track, rec.slot,
                                    &rec.preset);
         } else if (id == P2RK && size >= sizeof(p2rk_hdr_t)) {
-            const p2rk_hdr_t *h = (const p2rk_hdr_t *)data;
-            const p2rk_slot_t *rec = (const p2rk_slot_t *)
-                (data + sizeof *h);
-            int n = h->count;
-            int i;
-
-            if (h->version == P2RK_VERSION && n <= RACK_MAX_SLOTS &&
-                size >= sizeof *h + (size_t)n * sizeof *rec) {
-                sample_pool_reset();
-                sample_lib_clear_slots();
-                rack_reset_meta();
-                for (i = 0; i < n; i++) {
-                    char path[RACK_PATH_LEN];
-
-                    memcpy(path, rec[i].path, sizeof path);
-                    path[sizeof path - 1u] = '\0';
-                    (void)rack_restore_slot(i, path, rec[i].eco);
-                }
-            }
+            if (apply_p2rk_chunk(data, size)) have_rk = 1;
         } else if (id == P2MI && size <= 128 && s_midi_set) {
             (void)s_midi_set(s_midi_user, data, size);
         } else if (id == P2FX && size <= 256 && s_fx_set) {
@@ -1534,6 +1776,7 @@ int proj_load(proj_project_t *p, const void *buf, size_t len)
         }
     }
 
+    if (v2 && !have_rk) rack_clear();
     project_sanitise(p);
     project_migrate_engine_ids(p);
     if (s_session) ses_attach_project(s_session, p);

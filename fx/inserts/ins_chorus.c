@@ -34,11 +34,12 @@ void fx_ins_chorus_process(fx_track_insert_t *ins, float *restrict bus,
     if (ins->pool_slot < 0 || ins->pool_slot >= FX_INS_CHORUS_POOL_SLOTS)
         return;
     float *buf = fx_ins_chorus_pool[ins->pool_slot];
-    const float inc = ins->p[0];
     const float depth = ins->p[1];
     const float d0 = ins->p[2];
     const float fb = ins->p[3];
     const float width = ins->p[4];
+    const float d_w0 = depth * (1.0f - width);
+    const float d_w1 = depth * width;
     const float tone = ins->p[5];
     const float cs = ins->p[6];
     const float sn = ins->p[7];
@@ -58,7 +59,7 @@ void fx_ins_chorus_process(fx_track_insert_t *ins, float *restrict bus,
         oc = nc;
         os = ns;
         dl = d0 + depth * os;
-        dr = d0 + depth * ((1.0f - width) * os + width * oc);
+        dr = d0 + d_w0 * os + d_w1 * oc;
         if (dl < 1.0f) dl = 1.0f;
         if (dr < 1.0f) dr = 1.0f;
         rl = (float)w - dl;
@@ -67,20 +68,16 @@ void fx_ins_chorus_process(fx_track_insert_t *ins, float *restrict bus,
         if (rr < 0.0f) rr += (float)FX_INS_CHORUS_BUF_FRAMES;
         if (rl < 0.0f) rl = 0.0f;
         if (rr < 0.0f) rr = 0.0f;
-        if (rl >= (float)FX_INS_CHORUS_BUF_FRAMES)
-            rl -= (float)FX_INS_CHORUS_BUF_FRAMES;
-        if (rr >= (float)FX_INS_CHORUS_BUF_FRAMES)
-            rr -= (float)FX_INS_CHORUS_BUF_FRAMES;
         {
-            uint32_t i0 = (uint32_t)rl;
+            uint32_t i0 = (uint32_t)rl & (FX_INS_CHORUS_BUF_FRAMES - 1u);
             uint32_t i1 = (i0 + 1u) & (FX_INS_CHORUS_BUF_FRAMES - 1u);
-            float f = rl - (float)i0;
+            float f = rl - (float)(uint32_t)rl;
             yl = buf[i0] + f * (buf[i1] - buf[i0]);
         }
         {
-            uint32_t i0 = (uint32_t)rr;
+            uint32_t i0 = (uint32_t)rr & (FX_INS_CHORUS_BUF_FRAMES - 1u);
             uint32_t i1 = (i0 + 1u) & (FX_INS_CHORUS_BUF_FRAMES - 1u);
-            float f = rr - (float)i0;
+            float f = rr - (float)(uint32_t)rr;
             yr = buf[i0] + f * (buf[i1] - buf[i0]);
         }
         y = 0.5f * (yl + yr);
@@ -91,7 +88,6 @@ void fx_ins_chorus_process(fx_track_insert_t *ins, float *restrict bus,
         buf[w] = fx_flush_denormal(fl);
         w = (w + 1u) & (FX_INS_CHORUS_BUF_FRAMES - 1u);
         bus[i] = dry_g * x + mix * y;
-        (void)inc;
     }
     /* Renormalise the quadrature LFO once per block. */
     {

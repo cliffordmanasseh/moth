@@ -39,30 +39,45 @@ void fx_ins_ringmod_prepare(fx_track_insert_t *ins, const float *p, int n)
 void fx_ins_ringmod_process(fx_track_insert_t *ins, float *restrict bus,
                             uint32_t frames, float mix, float dry_g)
 {
-    const float fc = ins->p[0];
+    const float fc_inc = ins->p[0] * (1.0f / FX_SAMPLE_RATE);
     const int shape = (int)ins->p[1];
     const float beta = ins->p[2];
+    const float beta_inc = beta * (2000.0f / FX_SAMPLE_RATE);
     const float sub = ins->p[3];
+    const float one_m_sub = 1.0f - sub;
     const float tone = ins->p[4];
     const float ea = ins->p[5];
     float env = ins->tiny.ringmod.env;
     float ph = ins->tiny.ringmod.ph;
     float tp = ins->tiny.ringmod.tone;
-    const float maxf = FX_SAMPLE_RATE * 0.45f;
+    const float min_inc = 10.0f / FX_SAMPLE_RATE;
+    const float max_inc = 0.45f;
+
+    /* Wrap ph in [0, 2) so 0.5 * ph spans a full [0, 1) sub-octave cycle
+     * (wrapping at 1.0 confined 0.5 * ph to [0, 0.5), half-wave rectifying
+     * the sub carrier).  Skip the second carrier evaluation when sub == 0. */
     for (uint32_t i = 0; i < frames; i++) {
         float x = bus[i];
-        float ax = x < 0.0f ? -x : x;
-        float fmod, c, csub;
+        float inc = fc_inc;
+        float car;
 
-        env += ea * (ax - env);
-        fmod = fc + beta * env * 2000.0f;
-        if (fmod < 10.0f) fmod = 10.0f;
-        if (fmod > maxf) fmod = maxf;
-        ph += fmod * (1.0f / FX_SAMPLE_RATE);
-        if (ph >= 1.0f) ph -= 1.0f;
-        c = ins_ring_carrier(shape, ph);
-        csub = ins_ring_carrier(shape, 0.5f * ph);
-        tp += tone * (x * ((1.0f - sub) * c + sub * csub) - tp);
+        if (beta > 0.0f) {
+            float ax = x < 0.0f ? -x : x;
+
+            env += ea * (ax - env);
+            inc = fc_inc + beta_inc * env;
+            if (inc < min_inc) inc = min_inc;
+            if (inc > max_inc) inc = max_inc;
+        }
+        ph += inc;
+        if (ph >= 2.0f) ph -= 2.0f;
+        car = ins_ring_carrier(shape, ph);
+        if (sub > 0.0f) {
+            float csub = ins_ring_carrier(shape, 0.5f * ph);
+
+            car = one_m_sub * car + sub * csub;
+        }
+        tp += tone * (x * car - tp);
         bus[i] = dry_g * x + mix * tp;
     }
     ins->tiny.ringmod.env = fx_flush_denormal(env);

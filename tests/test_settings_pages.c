@@ -834,6 +834,63 @@ int main(int argc, char **argv)
     test_persistence(p);
     test_shots(p, &pl, shots);
 
+    /* pages-13: real min/max/step/kind on settings knobs + modal detection */
+    {
+        ui_knob_slot_t slots[15];
+
+        fresh(p, &pl);
+        pg_enter(PG_SYNC, &s_ctx);
+        pg_map(PG_SYNC, &s_ctx, 0, slots);
+        CHECK(slots[4].min == 20.0f && slots[4].max == 300.0f &&
+              slots[4].kind == UI_CELL_CONTINUOUS,
+              "pages-13: SYNC TEMPO reports real 20..300 continuous range");
+        pg_enter(PG_DISPLAY, &s_ctx);
+        pg_map(PG_DISPLAY, &s_ctx, 0, slots);
+        CHECK(slots[0].min == 10.0f && slots[0].max == 100.0f &&
+              slots[0].step == 10.0f && slots[0].kind == UI_CELL_CONTINUOUS,
+              "pages-13: DISPLAY SCREEN BRT reports 10..100 step 10 continuous");
+        pg_enter(PG_SYSTEM, &s_ctx);
+        pg_map(PG_SYSTEM, &s_ctx, 0, slots);
+        CHECK(slots[1].max >= 40.0f && slots[1].kind == UI_CELL_DISCRETE,
+              "pages-13: SYSTEM SCALE reports full scale count discrete");
+        CHECK(slots[3].kind == UI_CELL_ACTION && slots[4].kind == UI_CELL_ACTION,
+              "pages-13: SYSTEM RESET and FW UPD report UI_CELL_ACTION");
+        CHECK(!ui_settings_modal_open(), "settings modal closed initially");
+        s_ctx.hl = 0;
+        press(&s_ctx, PG_SYSTEM, UI_BTN_ENC);
+        CHECK(ui_settings_modal_open(), "settings choice opens modal flag");
+        press(&s_ctx, PG_SYSTEM, UI_BTN_FILL);
+        CHECK(!ui_settings_modal_open(), "FILL clears settings modal flag");
+
+        /* SYNC external-clock warning renders on 1-row board (no Row 1/2 tile
+         * rects behind y=114 warning text). */
+        {
+            static ui_dl_t dl;
+            int found_warn = 0, overlap_rect = 0;
+
+            fresh(p, &pl);
+            midi_io_settings()->clock_src = MIDI_IO_SRC_USB;
+            pg_enter(PG_SYNC, &s_ctx);
+            ui_dl_init(&dl);
+            s_ctx.dl = &dl;
+            ui_sync_draw(&s_ctx);
+            s_ctx.dl = NULL;
+            for (int j = 0; j < dl.count; j++) {
+                const gfx_cmd_t *g = &dl.commands[j];
+                if (g->type == GFX_CMD_TEXT &&
+                    strstr(g->data.text.text, "EXTERNAL CLOCK") != NULL &&
+                    g->data.text.y == 114)
+                    found_warn = 1;
+                if (g->type == GFX_CMD_RECT &&
+                    g->data.rect.y0 <= 125 && g->data.rect.y1 >= 114 &&
+                    g->data.rect.y0 >= 100)
+                    overlap_rect = 1;
+            }
+            CHECK(found_warn && !overlap_rect,
+                  "SYNC external-clock warning draws on clean 1-row board");
+        }
+    }
+
     printf("test_settings_pages: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

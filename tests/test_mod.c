@@ -1298,6 +1298,49 @@ static void test_per_track_lfo_and_preset(void)
        "track preset round-trips pin + LFO to another track");
 }
 
+/* seq-14 part 1: GLOBAL-scope LFO on track != 0 must drive the shared global
+ * clock and honor BAR retrigger even when Track 0 stays in TRACK scope. */
+static void test_global_lfo_non_track0(void)
+{
+    mod_lfo_cfg_t c1, c2;
+    mod_view_t view;
+    int i;
+    float v_before, v_after;
+
+    reset(0x5566u);
+    /* Boot default has Track 0 LFO 1 in TRACK scope at 0.25 Hz. */
+    mod_set_bpm(120.0f);
+    c1 = lfo_cfg(MOD_LFO_SAW, 0.25f);
+    c1.scope = (uint8_t)MOD_SCOPE_GLOBAL;
+    c1.rate_mode = (uint8_t)MOD_RATE_SYNC;
+    c1.sync_div = 7u; /* 1/16 = 0.25 beats -> 8 Hz at 120 BPM */
+    c1.retrig = (uint8_t)MOD_RETRIG_BAR;
+    OK(mod_lfo_cfg_set(1, 0, &c1) == MOD_OK, "track 1 global LFO set");
+
+    /* Advance 40 blocks (~29 ms -> ~0.232 cycles of 8 Hz -> SAW moves from -1
+     * to ~-0.54; at Track 0's 0.25 Hz it would only move to -0.985). */
+    for (i = 0; i < 40; i++) mod_block();
+    v_before = source(1, MOD_SRC_L1);
+    OK(v_before > -0.7f, "seq-14: track 1 GLOBAL SYNC 1/16 advances at 8 Hz");
+
+    /* BAR retrigger must reset Track 1's GLOBAL LFO phase back to -1.0. */
+    mod_bar();
+    v_after = source(1, MOD_SRC_L1);
+    OK(near(v_after, -1.0f, 1e-5f),
+       "seq-14: track 1 GLOBAL RETRIG=BAR resets on mod_bar()");
+
+    /* Subscribing Track 2 to GLOBAL at 1/8 updates Track 1's global clock
+     * while leaving Track 0's TRACK-scoped LFO untouched. */
+    c2 = c1;
+    c2.sync_div = 6u; /* 1/8 */
+    OK(mod_lfo_cfg_set(2, 0, &c2) == MOD_OK, "track 2 global LFO set");
+    mod_view_get(&view);
+    OK(view.lfo[0][0].scope == MOD_SCOPE_TRACK,
+       "seq-14: track 0 TRACK-scope LFO untouched by track 2 GLOBAL edit");
+    OK(view.lfo[1][0].sync_div == 6u,
+       "seq-14: track 1 GLOBAL LFO syncs clock rate with track 2");
+}
+
 int main(void)
 {
     test_init_defaults();
@@ -1319,6 +1362,7 @@ int main(void)
     test_determinism();
     test_invariants();
     test_per_track_lfo_and_preset();
+    test_global_lfo_non_track0();
     printf("mod: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

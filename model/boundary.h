@@ -68,12 +68,15 @@ typedef struct {
 } ses_hooks_t;
 
 void ses_set_hooks(ses_t *s, const ses_hooks_t *hooks, void *user);
+void ses_get_hooks(const ses_t *s, const ses_hooks_t **hooks, void **user);
 void ses_hooks_reset(ses_t *s);
 
 /* Transport.  Start (re-)enters at the current slot, or loop_start; stop
- * freezes the state but keeps the queues. */
+ * freezes the state but keeps the queues; locate realigns boundaries after
+ * a song-position jump (MIDI SPP / CONTINUE). */
 int ses_transport_start(ses_t *s, uint32_t tick);
 void ses_transport_stop(ses_t *s, uint32_t tick);
+void ses_transport_locate(ses_t *s, uint32_t tick);
 
 /* The one per-tick call from the control context (master 96 PPQN clock).
  * Applies every due bar/pattern boundary in order. */

@@ -202,13 +202,16 @@ static uint32_t mod_cycles_now(void) { return DWT_CYCCNT; }
 step_play_t *g_step_play;
 uint8_t g_track_armed[PROJ_TRACKS] UI_SDRAM;
 
+extern int composer_ses_tick_hook(uint32_t tick);
+
 /* The lookahead tick hook runs in the control context for every produced
- * block; pass the live project so a loaded/set-swapped project is rebound
- * without any extra command. */
+ * block; advance session boundaries before step_play_run() so song/clip
+ * transitions fire on their exact tick even in multi-tick catch-up pumps. */
 static void step_play_hook(void *user, seq_la_t *la, uint32_t block,
                            uint32_t tick)
 {
     (void)user;
+    if (composer_ses_tick_hook(tick)) return;
     step_play_run(g_step_play, la, proj_get(), block, tick);
 }
 
@@ -495,7 +498,9 @@ int seq_cmd_push(uint8_t type, uint8_t scope, uint16_t a,
 /* ------------------------------------------------------------- commands --- */
 
 
-APP_RAMFUNC_HI static void apply_cmd(const cmd_t *c)
+/* Rare UI/CUE command handler kept out of .ramfunc_hi so audio_cb does not
+ * inline ~1.2 KB of cold snapshot/setup code and veneers into SRAM_L_HI. */
+static __attribute__((noinline)) void apply_cmd(const cmd_t *c)
 {
     switch (c->type) {
     case CMD_NOTE_ON:
@@ -591,7 +596,7 @@ APP_RAMFUNC_HI static void apply_cmd(const cmd_t *c)
             engine_set_polyphony(&g_engine, t,
                                  sn->voice_mode ? 1 :
                                  engine_polyphony_base(&g_engine, t));
-            engine_flush_params(&g_engine);
+            engine_flush_track_params(&g_engine, t);
         }
         break;
     default:
@@ -685,17 +690,74 @@ static uint32_t s_ph_t, s_ph_acc[8], s_ph_bus, s_ph_mod;
 static void ph_bus_add(uint32_t c);
 #endif
 
+static uint16_t s_ins_tail_left[FX_MAX_TRACKS];
+
+static uint16_t ins_tail_hold_blocks(const fx_track_insert_t *ins,
+                                     uint32_t frames)
+{
+    uint32_t smp = 0u;
+    float mix;
+
+    if (!ins || ins->type == FX_INS_OFF || ins->bypass || frames == 0u)
+        return 0u;
+    mix = ins->mix + ins->mix_mod;
+    if (mix <= 0.0f) return 0u;
+    switch (ins->type) {
+    case FX_INS_SLAP:
+    case FX_INS_RESO:
+        smp = ins->period;
+        if (smp == 0u) smp = frames;
+        return (uint16_t)((smp + frames - 1u) / frames + 2u);
+    case FX_INS_CHORUS:
+        return (uint16_t)((FX_INS_CHORUS_BUF_FRAMES + frames - 1u) / frames + 2u);
+    case FX_INS_LIQUID:
+        return (uint16_t)((1024u + frames - 1u) / frames);
+    case FX_INS_SHATTER:
+        /* Max fracture spread (40 ms) + bounce dt0 (150 ms) + margin. */
+        return (uint16_t)((8820u + frames - 1u) / frames + 2u);
+    case FX_INS_PHASER:
+    case FX_INS_FREQSHIFT:
+    case FX_INS_FORMANT:
+    case FX_INS_MELT:
+        return (uint16_t)((512u + frames - 1u) / frames);
+    default:
+        return 0u;
+    }
+}
+
 static __attribute__((noinline)) const float *fx_bus_process_track(
     fx_t *fx, int track, const float *bus, uint32_t frames)
 {
     static float s_fx_work[FX_BLOCK_FRAMES];
     static const float s_zero_sc[FX_BLOCK_FRAMES];
+    int tail_only = (g_engine.tracks[track].render_active == 0u &&
+                     g_engine.tracks[track].comb_tail == 0u);
+    uint16_t hold = ins_tail_hold_blocks(&fx->trk_ins[track], frames);
+    int comp_alive = 0;
 
     for (uint32_t i = 0; i < frames; i++) {
         s_fx_work[i] = bus[i];
     }
     if (fx->trk_ins[track].type != FX_INS_OFF) {
         fx_insert_process_track(&fx->trk_ins[track], s_fx_work, frames);
+        if (hold) {
+            if (!tail_only) {
+                s_ins_tail_left[track] = hold;
+            } else {
+                float pk = 0.0f;
+
+                for (uint32_t i = 0; i < frames; i++) {
+                    float a = fast_fabsf(s_fx_work[i]);
+                    if (a > pk) pk = a;
+                }
+                if (pk > 1.0e-5f) s_ins_tail_left[track] = hold;
+                else if (s_ins_tail_left[track]) s_ins_tail_left[track]--;
+            }
+        } else {
+            s_ins_tail_left[track] = 0u;
+        }
+    } else {
+        s_ins_tail_left[track] = 0u;
     }
     if (fx->trk_comp[track].enabled) {
         fx_track_comp_t *comp = &fx->trk_comp[track];
@@ -707,7 +769,17 @@ static __attribute__((noinline)) const float *fx_bus_process_track(
             if (!sc) sc = s_zero_sc;
         }
         fx_track_duck_process_sc(comp, s_fx_work, sc, frames);
+        if (comp->mode == FX_COMP_MODE_DUCK ||
+            comp->sc_source == FX_COMP_SC_TRIGGER) {
+            comp_alive = (comp->trigger_state != 0u ||
+                          comp->trigger_env > 1.0e-5f ||
+                          comp->trigger_offset >= 0);
+        } else {
+            comp_alive = (comp->env_db > 1.0e-3f);
+        }
     }
+    engine_set_bus_tail(&g_engine, track,
+                        (s_ins_tail_left[track] != 0u) || comp_alive);
     return s_fx_work;
 }
 
@@ -732,6 +804,9 @@ static FX_RAMFUNC_HI void fx_bus_mix(void *user, int track, const float *bus,
         (fx->trk_ins[track].type != FX_INS_OFF ||
          fx->trk_comp[track].enabled)) {
         out = fx_bus_process_track(fx, track, bus, frames);
+    } else if (g_engine.tracks[track].bus_tail) {
+        s_ins_tail_left[track] = 0u;
+        engine_set_bus_tail(&g_engine, track, 0);
     }
     /* Bypass passes NULL fx: dry mix only, no sends. */
     fx_sends_mix_track(g_fx_bypass ? NULL : fx, track, out, pre,
@@ -746,6 +821,7 @@ UI_SIZE void fx_setup(void)
     int t;
 
     fx_init(&g_fx);
+    memset(s_ins_tail_left, 0, sizeof s_ins_tail_left);
     fx_global_init();
     /* Keep the control-side track values in step with the audio
      * state that fx_init() just reset. */
@@ -783,21 +859,26 @@ APP_RAMFUNC_HI static void drain_apply(void *user, const seq_event_t *ev)
         seq_apply_event_state(d->engine, ev, d->state);
         return;
     }
+    /* Filter muted drum lanes before MIDI out, ducking, and MOD/engine state
+     * (both ON and non-ALL_OFF OFF so muted hits neither leak MIDI nor skew
+     * MOD envelope held counts). */
+    if ((ev->flags & (SEQ_EVF_ON | SEQ_EVF_OFF)) &&
+        !(ev->flags & SEQ_EVF_ALL_OFF) &&
+        g_u2_drum_mute[ev->track] != 0u &&
+        composer_is_drum_track((int)d->engine->tracks[ev->track].type)) {
+        int lane = composer_keys_drum_lane_for_note((int)ev->note);
+        if (lane >= 0 && ((g_u2_drum_mute[ev->track] >> lane) & 1u)) {
+            return;
+        }
+    }
     midi_io_audio_note(ev);             /* MIDI out: lock-free queue only */
 #ifdef SIM_BUILD
     if (ev->flags & (SEQ_EVF_ON | SEQ_EVF_OFF))
         sim_harness_note(ev->track, ev->note, ev->velocity,
                          (ev->flags & SEQ_EVF_ON) ? 1 : 0);
 #endif
-    if (ev->flags & SEQ_EVF_ON) {
-        if (composer_is_drum_track((int)d->engine->tracks[ev->track].type)) {
-            int lane = composer_keys_drum_lane_for_note((int)ev->note);
-            if (lane >= 0 && ((g_u2_drum_mute[ev->track] >> lane) & 1u)) {
-                return;
-            }
-        }
+    if (ev->flags & SEQ_EVF_ON)
         fx_duck_notify_note_on(&g_fx, ev->track, ev->sample_offset);
-    }
     seq_apply_event_state(d->engine, ev, d->state);
 }
 
@@ -878,6 +959,11 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
     if (g_engine_hold) {
         memset(left, 0, frames * sizeof *left);
         memset(right, 0, frames * sizeof *right);
+#ifdef SIM_BUILD
+        g_sim_dwt = hal_timer_cycles();
+#endif
+        (void)cpu_guard_audio_take_pendsv(&g_cpu_acct);
+        cpu_guard_audio_account(&g_cpu_acct, DWT_CYCCNT - t0);
         return;
     }
     g_audio_callbacks++;
@@ -902,52 +988,64 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
 
             if (cmd_pop(&g_cmd, &c) != 0) break;
             apply_cmd(&c);
-            if (c.type == CMD_ENGINE) break;
+            if (c.type == CMD_ENGINE || c.type == CMD_TRACK_SNAPSHOT) break;
         }
-        /* Automation: once per 32-frame block from the SRAM event window.
-         * The window refills only on pattern/automation changes, so the
-         * per-block cost is a few comparisons per lane. */
-        if (g_la.seq.running != 0u) {
+        /* Automation and metronome: share one proj_get() call when active.
+         * Metronome evaluates live from seq_running and mp->metronome_flags
+         * instead of the 5 ms housekeep g_metro_on shadow so beat 0 on PLAY
+         * is never swallowed. */
+        {
+            int seq_running = (g_la.seq.running != 0u);
+            uint32_t btick = seq_running ? seq_la_block_tick(&g_la, block) : 0u;
+            proj_project_t *mp = (seq_running || g_u1.rec_recording != 0u ||
+                                  g_metro_trigger != 0u)
+                                     ? proj_get()
+                                     : NULL;
+            uint8_t mflags = mp ? mp->metronome_flags : 0u;
+            int metro_on = ((seq_running && (mflags & 1u)) ||
+                            (g_u1.rec_recording != 0u && (mflags & 2u)));
 
-            autom_win_eval(&g_autom_win, proj_get(),
-                           seq_la_block_tick(&g_la, block),
-                           autom_apply, NULL);
-        }
-        /* Click on the beat when the project enables it.  Count-in
-         * triggers come from the main loop through g_metro_trigger. */
-        if (g_metro_on || g_metro_trigger) {
-            proj_project_t *mp = proj_get();
+            if (seq_running)
+                autom_win_eval(&g_autom_win, mp, btick, autom_apply, NULL);
 
-            metro_set_level(&g_metro, (float)mp->metronome_level * 0.01f);
-            if (g_metro_on) {
-                uint32_t beat = seq_la_block_tick(&g_la, block) / 96u;
-                uint32_t beats = mp->ts_num ? (uint32_t)mp->ts_num : 4u;
+            (void)g_metro_on;
+            if (metro_on) {
+                uint32_t beats = (mp && mp->ts_num) ? (uint32_t)mp->ts_num : 4u;
                 int accent = 0;
 
-                if (metro_play_beat(&g_metro_play, 1, g_playing != 0,
-                                    beat, beats, &accent))
+                if (mp)
+                    metro_set_level(&g_metro, (float)mp->metronome_level * 0.01f);
+                if (metro_play_beat(&g_metro_play, 1, seq_running,
+                                    btick / 96u, beats, &accent))
                     metro_trigger(&g_metro, accent);
             } else {
-                g_metro_play.was_playing = (g_playing != 0) ? 1u : 0u;
-                if (g_playing)
-                    g_metro_play.last_beat =
-                        seq_la_block_tick(&g_la, block) / 96u;
+                g_metro_play.was_playing = (uint8_t)seq_running;
+                if (seq_running) g_metro_play.last_beat = btick / 96u;
             }
             if (g_metro_trigger) {
+                if (mp)
+                    metro_set_level(&g_metro, (float)mp->metronome_level * 0.01f);
                 g_metro_trigger = 0;
                 metro_trigger(&g_metro, g_metro_trigger_accent != 0u);
             }
-        } else {
-            g_metro_play.was_playing = (g_playing != 0) ? 1u : 0u;
-            if (g_playing)
-                g_metro_play.last_beat =
-                    seq_la_block_tick(&g_la, block) / 96u;
         }
         /* Raw render: no soft clip on the dry mix.  The master gain and the
          * master FX come after this, and the final hard clip at +-1.0 is the
          * only peak protection. */
         PH_MARK(0);
         engine_render_raw(&g_engine, left + off, right + off, BLOCK);
+        /* Clear any ducker trigger armed for a track that stayed silent this
+         * block so it cannot fire late on the next voice. */
+        if (!g_fx_bypass) {
+            for (i = 0; i < FX_MAX_TRACKS; i++) {
+                fx_track_comp_t *comp = &g_fx.trk_comp[i];
+                if (comp->enabled && comp->trigger_offset >= 0 &&
+                    !g_engine.tracks[i].render_active &&
+                    !g_engine.tracks[i].bus_tail) {
+                    comp->trigger_offset = -1;
+                }
+            }
+        }
         PH_MARK(1);
         {
             uint32_t nv = g_engine.active_voices;
@@ -958,59 +1056,11 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
         /* Master gain before the master FX.  The send buses are scaled by
          * the same block gain; the wet returns then follow the master. */
         {
-            float g = g_master_gain;
-            float sg = g * P2_MASTER_MAKEUP;
+            float sg;
 
-            if (g == target) {
-                /* Steady state: 4x unrolled constant gain, no smoothing. */
-                for (i = 0; i < (int)BLOCK; i += 4) {
-                    size_t idx = off + (size_t)i;
-                    float l0 = left[idx] * sg;
-                    float r0 = right[idx] * sg;
-                    float l1 = left[idx + 1u] * sg;
-                    float r1 = right[idx + 1u] * sg;
-                    float l2 = left[idx + 2u] * sg;
-                    float r2 = right[idx + 2u] * sg;
-                    float l3 = left[idx + 3u] * sg;
-                    float r3 = right[idx + 3u] * sg;
-
-#if !PLAY
-                    if (l0 != l0) l0 = 0.0f;
-                    if (r0 != r0) r0 = 0.0f;
-                    if (l1 != l1) l1 = 0.0f;
-                    if (r1 != r1) r1 = 0.0f;
-                    if (l2 != l2) l2 = 0.0f;
-                    if (r2 != r2) r2 = 0.0f;
-                    if (l3 != l3) l3 = 0.0f;
-                    if (r3 != r3) r3 = 0.0f;
-#endif
-                    left[idx] = l0;
-                    right[idx] = r0;
-                    left[idx + 1u] = l1;
-                    right[idx + 1u] = r1;
-                    left[idx + 2u] = l2;
-                    right[idx + 2u] = r2;
-                    left[idx + 3u] = l3;
-                    right[idx + 3u] = r3;
-                }
-            } else {
-                for (i = 0; i < (int)BLOCK; i++) {
-                    float l, r;
-
-                    g += (target - g) * 0.005f;
-                    l = left[off + (size_t)i] * g * P2_MASTER_MAKEUP;
-                    r = right[off + (size_t)i] * g * P2_MASTER_MAKEUP;
-#if !PLAY
-                    if (l != l) l = 0.0f;
-                    if (r != r) r = 0.0f;
-#endif
-                    left[off + (size_t)i] = l;
-                    right[off + (size_t)i] = r;
-                }
-                if (g < 1.0e-5f && target < 1.0e-5f) g = 0.0f;
-                g_master_gain = g;
-                sg = g * P2_MASTER_MAKEUP;
-            }
+            (void)engine_master_gain_block(left + off, right + off, BLOCK,
+                                           &g_master_gain, target,
+                                           P2_MASTER_MAKEUP, &sg);
             if (!g_fx_bypass && g_fx.sends_dirty) {
                 if (g_fx.sends_dirty & 1u) {
                     for (i = 0; i < (int)FX_BLOCK_FRAMES; i++) {
@@ -1073,9 +1123,8 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
         g_sim_dwt = hal_timer_cycles();
 #endif
         uint32_t dt = DWT_CYCCNT - t0;
-        uint32_t pendsv_dt = g_pendsv_last_cycles;
+        uint32_t pendsv_dt = cpu_guard_audio_take_pendsv(&g_cpu_acct);
 
-        g_pendsv_last_cycles = 0u;
         g_audio_sum += dt;
 #if SOAK
         if (dt > g_audio_max) ph_snapshot(dt);
@@ -1116,15 +1165,19 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
         }
         {
             static uint32_t s_ratio_q8 = CPU_GUARD_RATIO_ONE_Q8;
+            uint32_t vw = g_engine.active_voices
+                              ? engine_voice_weight_sum(&g_engine)
+                              : 0u;
             uint32_t vb;
 
             s_ratio_q8 = cpu_guard_ratio_step(
                 s_ratio_q8, g_cpu_guard.load_q8, AUDIO_PERIOD_CYCLES,
-                engine_voice_weight_sum(&g_engine) + g_fx_weight);
+                vw + g_fx_weight);
             vb = cpu_guard_scaled_voice_budget(g_budget, g_fx_weight,
                                                s_ratio_q8);
             g_engine.voice_budget = (uint16_t)(vb > 0xFFFFu ? 0xFFFFu : vb);
-            engine_trim_budget(&g_engine);
+            if (g_engine.budget_used > g_engine.voice_budget)
+                engine_trim_budget(&g_engine);
         }
 #else
         /* Test image: no adaptive cuts.  Report the instantaneous load for
@@ -1140,6 +1193,10 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
             g_audio_sum = 0;
             g_audio_frames = 0;
         }
+#ifdef SIM_BUILD
+        g_sim_dwt = hal_timer_cycles();
+#endif
+        cpu_guard_audio_account(&g_cpu_acct, DWT_CYCCNT - t0);
     }
 }
 
@@ -1413,12 +1470,15 @@ int main(void)
 
     hal_debug_stage = 0x55;
     boot_screen("sd");
+    int loaded = 0;
     rc = mount_sd();
     if (rc == 0) {
         sample_lib_set_fs(&g_sample_fs);
         (void)sample_lib_scan();
         rack_bind_engine(&g_engine);
-        if (load_project() != 0) {
+        if (load_project() == 0) {
+            loaded = 1;
+        } else {
             char msg[40];
 
             ui_snprintf(msg, sizeof msg, "%s", g_status);
@@ -1452,7 +1512,7 @@ int main(void)
     ui_project_set_io(&s_u4_proj_io);
     /* The boot load ran before the page existed; name it now so the resumed
      * project is highlighted and SAVE AS starts from its name. */
-    ui_project_set_current(g_proj_path);
+    ui_project_set_current(loaded ? g_proj_path : "");
     u4_rack_backend_install();
     ui_cmd_set_sink(u4_ui_cmd_sink, &g_seq_cmd);
     ui_settings_set_sink(u4_settings_tempo_sink, NULL);
@@ -1584,7 +1644,8 @@ int main(void)
                                  (rack_status() == RACK_LOADING) ||
                                  (g_ses.bg_state != 0u) ||
                                  (cue_state() != CUE_IDLE) ||
-                                 save_active();
+                                 save_active() ||
+                                 preset_bank_active();
             sched_st.input_busy = (uint32_t)(now_ms - s_last_input_ms) < 20u;
 
             due = main_sched_poll(&s_sched, now_ms, &sched_st);
@@ -1707,18 +1768,18 @@ int main(void)
 
                     memset(&c, 0, sizeof c);
                     c.type = CMD_FX_APPLY_ALL;
-                    if (seq_cmd_push_raw(&c) == 0) {
-                        g_fx_cmd_sent = 1;
-                    }
+                    g_fx_cmd_sent = 1;
+                    if (seq_cmd_push_raw(&c) != 0)
+                        g_fx_cmd_sent = 0;
                 }
                 if (g_trk_fx_project_valid && !g_trk_fx_cmd_sent) {
                     cmd_t c;
 
                     memset(&c, 0, sizeof c);
                     c.type = CMD_FX_TRACK_APPLY;
-                    if (seq_cmd_push_raw(&c) == 0) {
-                        g_trk_fx_cmd_sent = 1;
-                    }
+                    g_trk_fx_cmd_sent = 1;
+                    if (seq_cmd_push_raw(&c) != 0)
+                        g_trk_fx_cmd_sent = 0;
                 }
             }
 
@@ -1775,13 +1836,14 @@ int main(void)
                 hal_debug_sub = 11;
             } else if (due & MAIN_DUE_BG) {
                 sample_restore_service();
-                rack_poll();
-                if (sample_lib_status() == SAMPLE_LIB_LOADING)
+                if (sample_lib_status() == SAMPLE_LIB_LOADING &&
+                    rack_status() != RACK_LOADING)
                     (void)sample_lib_poll();
                 u4_rack_service();
                 if (ui_settings_autosave())
                     ui_autosave_tick(&g_ui_ctx, now_ms);
                 save_service();
+                preset_bank_service();
                 ui_project_service();
                 cue_service();
             }

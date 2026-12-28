@@ -87,8 +87,11 @@ static inline float midi_int_to_hz(int m)
 
 static inline int shatter_max_shards(const fx_shatter_t *fx)
 {
-    return (fx->params.eco || fx->params.material == FX_SHATTER_MAT_ROCK)
-               ? FX_SHATTER_ECO_SHARDS : FX_SHATTER_MAX_SHARDS;
+    int cap = (fx->params.eco || fx->params.material == FX_SHATTER_MAT_ROCK)
+                  ? FX_SHATTER_ECO_SHARDS : FX_SHATTER_MAX_SHARDS;
+    if (fx->params.max_shards > 0u && (int)fx->params.max_shards < cap)
+        cap = (int)fx->params.max_shards;
+    return cap;
 }
 
 static inline void shatter_cache_sr(fx_shatter_t *fx)
@@ -396,6 +399,7 @@ void fx_shatter_reset_runtime(fx_shatter_t *fx, uint32_t seed)
     fx->fractures_total = 0;
     fx->hist_pos = 0;
     fx->snap_next = 0;
+    memset(fx->hist, 0, sizeof fx->hist);
     memset(fx->snap_len, 0, sizeof fx->snap_len);
     memset(fx->shards, 0, sizeof fx->shards);
 }

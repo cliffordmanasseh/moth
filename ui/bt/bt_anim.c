@@ -83,6 +83,10 @@ bool bt_toast_anim_eval(const bt_toast_anim_t *ta, uint32_t now_ms,
         int32_t fade_out_start = 100 + (int32_t)ta->hold_ms;
         int32_t total_ms = fade_out_start + 150;
 
+        /* Stale now_ms snapshot from before SysTick ticked in the same loop
+         * pass: clamp to the start of fade-in instead of expiring frame 0. */
+        if (elapsed < 0 && elapsed > -1000) elapsed = 0;
+
         if (elapsed >= 0 && elapsed < 100) {
             float e = bt_ease_eval(BT_EASE_OUT_CUBIC, (float)elapsed / 100.0f);
             y_off = (int)gfx_lroundf(8.0f * (1.0f - e));

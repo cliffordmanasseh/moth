@@ -15,42 +15,38 @@
 
 #define POPUP_H 30
 
-UI_SIZE int ui_popup_text(int shift, int knob, const bt_value_takeover_t *k,
-                          char *name, size_t ncap, char *value, size_t vcap)
+UI_SIZE static int ui_popup_format_slot(int knob, const ui_knob_slot_t *sl,
+                                        const bt_value_takeover_t *k,
+                                        char *name, size_t ncap,
+                                        char *value, size_t vcap)
 {
-    ui_knob_slot_t slots[15];
-    const ui_knob_slot_t *sl;
-
     if (!name || ncap == 0 || !value || vcap == 0) return 0;
     name[0] = '\0';
     value[0] = '\0';
-    if (knob >= 0 && knob < 15) {
-        u1_knob_mode_slots(shift ? 1 : 0, slots);
-        sl = &slots[knob];
-        if (sl->mapped) {
-            ui_snprintf(name, ncap, "%s", sl->label);
-            ui_snprintf(value, vcap, "%s", sl->value);
-            if (u4_active_overlay() == U4_OV_NONE &&
-                g_u1.mode == UI_MODE_STEP &&
-                !gen_board_active(g_track) && !gen_board_carousel_open()) {
-                int is_sample = composer_is_sample_track(track_type());
-                int mixed = 0;
-                int val = step_lane_sel_value(g_track, knob, &mixed);
+    if (sl && sl->mapped) {
+        ui_snprintf(name, ncap, "%s", sl->label);
+        ui_snprintf(value, vcap, "%s", sl->value);
+        if (knob >= 0 && knob < 15 &&
+            u4_active_overlay() == U4_OV_NONE &&
+            g_u1.mode == UI_MODE_STEP &&
+            !gen_board_active(g_track) && !gen_board_carousel_open()) {
+            int is_sample = composer_is_sample_track(track_type());
+            int mixed = 0;
+            int val = step_lane_sel_value(g_track, knob, &mixed);
 
-                if (mixed) {
-                    char tmp[20];
+            if (mixed) {
+                char tmp[20];
 
-                    step_lane_format_popup(tmp, sizeof tmp, g_track, knob, val,
-                                           is_sample, g_la.seq.bpm_milli);
-                    ui_snprintf(value, vcap, "~%s", tmp);
-                } else if (knob == STEP_PARAM_GLIDE && !is_sample &&
-                           seq_lane_glide_is_sync(val)) {
-                    step_lane_format_popup(value, vcap, g_track, knob, val, 0,
-                                           g_la.seq.bpm_milli);
-                }
+                step_lane_format_popup(tmp, sizeof tmp, g_track, knob, val,
+                                       is_sample, g_la.seq.bpm_milli);
+                ui_snprintf(value, vcap, "~%s", tmp);
+            } else if (knob == STEP_PARAM_GLIDE && !is_sample &&
+                       seq_lane_glide_is_sync(val)) {
+                step_lane_format_popup(value, vcap, g_track, knob, val, 0,
+                                       g_la.seq.bpm_milli);
             }
-            return 1;
         }
+        return 1;
     }
     /* Blank cell, or no physical knob (the takeover still says what the
      * screen is). */
@@ -59,6 +55,19 @@ UI_SIZE int ui_popup_text(int shift, int knob, const bt_value_takeover_t *k,
         ui_snprintf(value, vcap, "%s", k->value_str);
     }
     return 0;
+}
+
+UI_SIZE int ui_popup_text(int shift, int knob, const bt_value_takeover_t *k,
+                          char *name, size_t ncap, char *value, size_t vcap)
+{
+    const ui_knob_slot_t *sl = NULL;
+
+    if (!name || ncap == 0 || !value || vcap == 0) return 0;
+    if (knob >= 0 && knob < 15) {
+        u1_knob_mode_slots(shift ? 1 : 0, g_u1_knob_slots);
+        sl = &g_u1_knob_slots[knob];
+    }
+    return ui_popup_format_slot(knob, sl, k, name, ncap, value, vcap);
 }
 
 UI_SIZE void ui_popup_draw(ui_dl_t *dl, const ui_theme_t *t,
@@ -98,7 +107,8 @@ UI_SIZE void ui_popup_draw(ui_dl_t *dl, const ui_theme_t *t,
                   UI_ROLE_ON_INK);
 }
 
-UI_SIZE void ui_popup_build(ui_dl_t *dl, uint32_t now_ms)
+UI_SIZE void ui_popup_build_captured(ui_dl_t *dl, uint32_t now_ms,
+                                     const ui_knob_slot_t *captured)
 {
     char name[24];
     char value[24];
@@ -117,8 +127,22 @@ UI_SIZE void ui_popup_build(ui_dl_t *dl, uint32_t now_ms)
     }
     name[0] = '\0';
     value[0] = '\0';
-    (void)ui_popup_text(shift, knob, &g_bt_takeover, name, sizeof name,
-                        value, sizeof value);
+    if (knob >= 0 && knob < 15 && captured && captured->mapped) {
+        (void)ui_popup_format_slot(knob, captured, &g_bt_takeover,
+                                   name, sizeof name, value, sizeof value);
+    } else if (knob >= 0 && knob < 15 &&
+               u1_knob_slots_fresh_for_popup(shift, g_bt_takeover.last_turn_ms)) {
+        (void)ui_popup_format_slot(knob, &g_u1_knob_slots[knob], &g_bt_takeover,
+                                   name, sizeof name, value, sizeof value);
+    } else {
+        (void)ui_popup_text(shift, knob, &g_bt_takeover, name, sizeof name,
+                            value, sizeof value);
+    }
     if (!name[0] && !value[0]) return;
     ui_popup_draw(dl, ui_theme_bigtype(), name, value);
+}
+
+UI_SIZE void ui_popup_build(ui_dl_t *dl, uint32_t now_ms)
+{
+    ui_popup_build_captured(dl, now_ms, NULL);
 }

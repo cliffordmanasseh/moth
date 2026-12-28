@@ -38,8 +38,13 @@ typedef struct {
 static const sound_ref_t s_ref[4] = {
     { "wavetable", -17.3827f, { -79.0019f, -72.4323f, -83.3155f, -53.5911f, -80.2202f, -83.3810f, -83.7781f, -87.4681f, -101.8696f, -97.9303f, -103.9957f, -112.4582f } },
     { "fm", -18.2261f, { -83.2098f, -82.6931f, -73.8766f, -52.5820f, -88.5465f, -88.4762f, -86.6592f, -109.5614f, -101.4013f, -103.1464f, -104.3338f, -113.4335f } },
-    { "drums2", -10.1141f, { -49.1795f, -35.9839f, -42.1683f, -53.5751f, -67.8264f, -76.4899f, -73.5285f, -74.6919f, -89.2298f, -81.5243f, -93.6665f, -98.6063f } },
-    { "sample", -33.2628f, { -78.4717f, -78.5045f, -76.2098f, -87.2316f, -83.6675f, -91.8018f, -98.9653f, -104.9980f, -107.2872f, -116.3865f, -121.5057f, -132.8930f } },
+    /* Drums2 ref updated after audio-22/23 fixes: default Kick (CHAR=0.58,
+     * HARM=0.24, HUMAN=0.18) previously bypassed HARM (+3.5 dB at 100 Hz 2nd
+     * harmonic) and ate initial transient during HUMAN delay. */
+    { "drums2", -9.9770f, { -49.4606f, -32.4911f, -40.9514f, -55.3810f, -70.7777f, -78.1695f, -74.1056f, -74.7468f, -87.1378f, -81.8053f, -99.4511f, -96.4624f } },
+    /* Sample ref updated after audio-2 fix: FWD loop with default XFADE=0.22
+     * previously stalled at play_end-1 instead of looping the 61 Hz saw+sine. */
+    { "sample", -30.9019f, { -60.1007f, -64.9711f, -61.3119f, -67.0641f, -72.3473f, -84.5592f, -90.5187f, -106.6404f, -98.8583f, -95.1364f, -127.6135f, -133.0143f } },
 };
 
 static float goertzel_db(const float *buf, uint32_t n, float freq_hz)

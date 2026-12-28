@@ -4,7 +4,19 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "../engine.h"
+#include "../ram.h"
 #include "sample_names.h"
+
+/* On composer PLAY=1 builds (ENGINE_TABLES_SRAM), sample_select_render()
+ * always selects sample_linear_render() / sample_grain_render() and the mixer
+ * folds stereo sources to mono, so s_sinc_table (4 KiB Flash+SRAM),
+ * sample_sinc_render(), and the true-stereo scratch/render path are unused.
+ * Host/ASM test builds keep them compiled. */
+#if PLAY && defined(ENGINE_TABLES_SRAM)
+#define SAMPLE_ENABLE_SINC_STEREO 0
+#else
+#define SAMPLE_ENABLE_SINC_STEREO 1
+#endif
 
 #define SAMPLE_MAX_SLICES       16
 #define SAMPLE_POOL_MAX_SAMPLES 64
@@ -115,6 +127,7 @@ const void *smp_env_sim_state(int track, size_t *n);
 
 /* ------------------------------------------------------ engine parameters --- */
 
+#if SAMPLE_ENABLE_SINC_STEREO
 /* 8-tap polyphase windowed-sinc filter table (4 KB in SRAM, 4096-byte aligned) */
 extern _Alignas(16) const int16_t s_sinc_table[256][8];
 
@@ -126,6 +139,7 @@ void sample_render_stereo(void *state, float *restrict out_l, float *restrict ou
 /* Direct leaf sinc render loop in .ramfunc (target <= 20 cycles/sample) */
 void sample_sinc_render(void *state, float *restrict out, uint32_t frames,
                         const float *params);
+#endif
 
 /* VTable for engine registration */
 extern const engine_vtable_t engine_sample;

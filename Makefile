@@ -339,6 +339,19 @@ $(B)/test_midi_io: tests/test_midi_io.c apps/composer/core/midi_io.c apps/compos
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) -I. $(COMPOSER_INC) -Isdk/libplay/include $(filter %.c,$^) -lm -o $@
 
+$(B)/test_midi_rx: tests/test_midi_rx.c apps/composer/core/app_input.c \
+                   apps/composer/core/midi_io.c apps/composer/core/midi_io.h \
+                   apps/composer/pages/ui_mod.c apps/composer/control/mod_view.c \
+                   apps/composer/pages/ui_project.c \
+                   apps/composer/control/mapping.c apps/composer/frame/ui_mode.c \
+                   apps/composer/frame/ui_cmd.c apps/composer/control/step_lane.c \
+                   $(MODEL_SRC) seq/out.c $(SEQ_LIB) $(ENGINE_SRC) \
+                   ui/theme.c ui/gfx.c ui/ui_fmt.c ui/fonts_data.c \
+                   ui/backend_soft.c \
+                   ui/bt/bt_common.c $(HDRS) apps/composer/frame/ui_mode.h
+	@mkdir -p $(B)
+	$(HOSTCC) $(HOST_CFLAGS) -Wno-missing-prototypes -Iui $(COMPOSER_INC) -Isdk/libplay/include -ffunction-sections -fdata-sections $(filter %.c,$^) -Wl,--gc-sections -lm -o $@
+
 # The SOUND screens are host-rendered from the page's own display list (the frame
 # has no caller for them).  Older committed screens are EVE
 # emulator captures of the composer build; their tests still take --shots, and
@@ -415,10 +428,6 @@ $(B)/test_b7: tests/model/test_b7.c $(MODEL_SRC) $(SEQ_LIB) seq/out.c $(ENGINE_S
 	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -lm -o $@
 
 
-
-$(B)/test_sample_edit: tests/model/test_sample_edit.c $(MODEL_SRC) $(SEQ_LIB) seq/out.c $(ENGINE_SRC) $(HDRS)
-	@mkdir -p $(B)
-	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -lm -o $@
 
 $(B)/test_session_audio: tests/model/test_session_audio.c apps/composer/control/step_play.c \
                          $(ENGINE_SRC) $(SEQ_LIB) seq/out.c $(MODEL_SRC) $(FX_SRC) \
@@ -597,7 +606,7 @@ $(B)/test_dsp_lut: tests/test_dsp_lut.c engine/dsp_lut.c engine/dsp_lut.h engine
 dead-ui:
 	bash tests/check_dead_ui.sh
 
-test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/test_mod_audio $(B)/test_mod $(B)/test_buttons $(B)/test_randomize  $(B)/test_b7 $(B)/test_autom_dests $(B)/test_boot_splash $(B)/test_combined_stress $(B)/test_composer $(B)/test_cue $(B)/test_cpu_guard $(B)/test_dsp_lut $(B)/test_encoder_path $(B)/test_engine $(B)/test_sound_ref $(B)/test_env_curve $(B)/test_filter $(B)/test_font_cover $(B)/test_font_packed $(B)/test_fx_liquid $(B)/test_fx_shatter $(B)/test_invariants $(B)/test_knob_dispatch $(B)/test_knob_maps $(B)/test_load_order $(B)/test_soak_stage $(B)/test_main_sched $(B)/test_metro_sched $(B)/test_metronome $(B)/test_midi_io $(B)/test_model $(B)/test_preset_lib $(B)/test_page_nav $(B)/test_page_nav_real $(B)/test_project $(B)/test_rt $(B)/test_block_prep $(B)/test_session $(B)/test_fx_tail $(B)/test_sample_edit $(B)/test_sample_lib $(B)/test_seq $(B)/test_session_audio $(B)/test_stepseq $(B)/test_boot_order $(B)/test_sd_retry $(B)/test_ui_ab $(B)/test_ui_popup $(B)/test_ui_autom $(B)/test_ui_fmt $(B)/test_ui_fxpage $(B)/test_fx_sink $(B)/test_ui_mode $(B)/test_ui_project $(B)/test_ui_session $(B)/test_ui_rec $(B)/test_settings_pages $(B)/test_fw_update $(B)/test_ui_sound $(B)/test_ui_step $(B)/test_ui_textentry $(B)/test_ux_cols $(B)/test_voice_lfo $(B)/test_watchdog layering $(B)/test_sample_pages $(B)/test_ui_step_lane $(B)/test_gen_ui $(B)/test_gen_unified $(B)/test_lane_audio $(B)/test_first_play $(B)/test_fx_inserts $(B)/test_rack $(B)/test_reverb_play
+test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/test_mod_audio $(B)/test_mod $(B)/test_buttons $(B)/test_randomize  $(B)/test_b7 $(B)/test_autom_dests $(B)/test_boot_splash $(B)/test_combined_stress $(B)/test_composer $(B)/test_cue $(B)/test_cpu_guard $(B)/test_dsp_lut $(B)/test_encoder_path $(B)/test_engine $(B)/test_sound_ref $(B)/test_env_curve $(B)/test_filter $(B)/test_font_cover $(B)/test_font_packed $(B)/test_fx_liquid $(B)/test_fx_shatter $(B)/test_invariants $(B)/test_knob_dispatch $(B)/test_knob_maps $(B)/test_load_order $(B)/test_soak_stage $(B)/test_main_sched $(B)/test_metro_sched $(B)/test_metronome $(B)/test_midi_io $(B)/test_midi_rx $(B)/test_model $(B)/test_preset_lib $(B)/test_page_nav $(B)/test_page_nav_real $(B)/test_project $(B)/test_rt $(B)/test_block_prep $(B)/test_session $(B)/test_fx_tail $(B)/test_sample_lib $(B)/test_seq $(B)/test_session_audio $(B)/test_stepseq $(B)/test_boot_order $(B)/test_sd_retry $(B)/test_ui_ab $(B)/test_ui_popup $(B)/test_ui_autom $(B)/test_ui_fmt $(B)/test_ui_fxpage $(B)/test_fx_sink $(B)/test_ui_mode $(B)/test_ui_project $(B)/test_ui_session $(B)/test_ui_rec $(B)/test_settings_pages $(B)/test_fw_update $(B)/test_ui_sound $(B)/test_ui_step $(B)/test_ui_textentry $(B)/test_ux_cols $(B)/test_voice_lfo $(B)/test_watchdog layering $(B)/test_sample_pages $(B)/test_ui_step_lane $(B)/test_gen_ui $(B)/test_gen_unified $(B)/test_lane_audio $(B)/test_first_play $(B)/test_fx_inserts $(B)/test_rack $(B)/test_reverb_play
 	./$(B)/test_reverb_play
 	./$(B)/test_first_play
 	./$(B)/test_font_cover
@@ -630,7 +639,6 @@ test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/t
 	./$(B)/test_metro_sched
 	./$(B)/test_sample_lib
 	./$(B)/test_b7
-	./$(B)/test_sample_edit
 	./$(B)/test_project
 	./$(B)/test_session
 	./$(B)/test_session_audio
@@ -662,6 +670,7 @@ test: dead-ui $(B)/test_mod_e2e $(B)/test_ui_mod $(B)/test_ui_sample_rack $(B)/t
 	./$(B)/test_fx_sink
 	./$(B)/test_ui_project
 	./$(B)/test_midi_io
+	./$(B)/test_midi_rx
 	./$(B)/test_boot_splash
 	./$(B)/test_ui_textentry
 	./$(B)/test_settings_pages
@@ -696,7 +705,7 @@ invariants: $(B)/test_invariants
 layering:
 	@! grep -R -n -E '#include[[:space:]]*[<"](play_hal|mk66_regs)' engine seq model rt fx 2>/dev/null \
 	    || (echo "engine/, seq/, model/, rt/ or fx/ includes a libplay header" >&2; exit 1)
-	@! grep -R -n -E '#include[[:space:]]*[<"]((\.\./)*model/|(project|model|param|clips|arrange|autom|record|play|rack|sample_lib|sample_edit|set|metronome)\.h)' seq 2>/dev/null \
+	@! grep -R -n -E '#include[[:space:]]*[<"]((\.\./)*model/|(project|model|param|clips|arrange|autom|record|play|rack|sample_lib|set|metronome)\.h)' seq 2>/dev/null \
 	    || (echo "seq/ must not include headers from model/ (breaks layering DAG)" >&2; exit 1)
 	@! grep -R -n -E --include='*.c' --include='*.h' --include='*.py' --include='*.md' --include='*.json' --include='*.txt' --exclude-dir=build \
 	    'rack_fill_folder|u4_sample_rack_folder|rack_folder|engine_rack|u4_rack_sync|ui_sample_set_rack_sink' \
@@ -1094,14 +1103,12 @@ check-san: $(B)/test_qa_invariants
 	$(HOSTCC) $(SAN_CFLAGS) tests/seq/test_stepseq.c $(SEQ_LIB) seq/out.c $(ENGINE_SRC) $(HDRS) -lm -o $(B)/test_stepseq_san
 	$(HOSTCC) $(SAN_CFLAGS) tests/model/test_session.c $(MODEL_SRC) $(SEQ_LIB) seq/out.c $(ENGINE_SRC) $(HDRS) -lm -o $(B)/test_session_san
 	$(HOSTCC) $(SAN_CFLAGS) tests/model/test_project.c $(MODEL_SRC) $(SEQ_LIB) seq/out.c $(ENGINE_SRC) $(HDRS) -lm -o $(B)/test_project_san
-	$(HOSTCC) $(SAN_CFLAGS) tests/model/test_sample_edit.c $(MODEL_SRC) $(SEQ_LIB) seq/out.c $(ENGINE_SRC) $(HDRS) -lm -o $(B)/test_sample_edit_san
 	$(HOSTCC) $(SAN_CFLAGS) tests/test_mod.c seq/mod/mod.c seq/rng.c rt/fastmath.c $(ENGINE_SRC) $(HDRS) seq/mod/mod.h -lm -o $(B)/test_mod_san
 	$(HOSTCC) $(SAN_CFLAGS) tests/rt/test_rt.c rt/cmd.c rt/telemetry.c model/param.c $(SEQ_LIB) $(ENGINE_SRC) $(HDRS) -pthread -lm -o $(B)/test_rt_san
 	$(HOSTCC) $(SAN_CFLAGS) tests/fx/test_fx_inserts.c $(FX_SRC) engine/dsp_lut.c engine/sine_table.c $(FX_HDRS) $(HDRS) -lm -o $(B)/test_fx_inserts_san
 	./$(B)/test_stepseq_san
 	./$(B)/test_session_san
 	./$(B)/test_project_san
-	./$(B)/test_sample_edit_san
 	./$(B)/test_mod_san
 	./$(B)/test_rt_san
 	ASAN_OPTIONS=detect_leaks=0 ./$(B)/test_fx_inserts_san

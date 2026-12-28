@@ -602,6 +602,18 @@ static uint8_t draw_step(seq_stepseq_t *ss)
     case SEQ_PH_RAND:
         s = (uint8_t)(nd(ss, SEQ_R_PLAYHEAD) % (uint32_t)n);
         break;
+    case SEQ_PH_2F_1B: {
+        /* Analytic 2F-1B (i, i+1, i+2, i+1) supports full 4*N cycle up to
+         * N=256 (1024 entries) without truncating at sizeof(ss->seq)=512. */
+        uint32_t i = (uint32_t)ss->pos >> 2;
+        uint32_t k = (uint32_t)ss->pos & 3u;
+        uint32_t off = (k == 3u) ? 1u : k;
+
+        s = (uint8_t)((i + off) % (uint32_t)n);
+        ss->pos++;
+        if (ss->pos >= ss->seq_len) ss->pos = 0;
+        break;
+    }
     default:
         if (!ss->seq_len) {
             s = 0;
@@ -624,7 +636,9 @@ static void ph_reset(seq_stepseq_t *ss)
     ss->jump = 0xFF;
     ss->have_next = 0;
     ss->seq_len = 0;
-    if (ss->mode <= SEQ_PH_2F_1B) {
+    if (ss->mode == SEQ_PH_2F_1B) {
+        ss->seq_len = (uint16_t)(4u * (uint32_t)ss->n);
+    } else if (ss->mode < SEQ_PH_2F_1B) {
         int len = seq_ph_order(ss->mode, ss->n, ss->seq, (int)sizeof ss->seq);
 
         ss->seq_len = (uint16_t)(len > 0 ? len : 0);
@@ -769,6 +783,9 @@ void seq_stepseq_start(seq_stepseq_t *ss, uint32_t tick, seq_emit_fn emit,
         if (ss->seq_len > 0u)
             ss->pos = (uint16_t)(cur_idx % ss->seq_len);
         ss->cur = draw_step(ss);
+#ifdef MOD_DEST_COUNT
+        if (ss->n > 1) mod_step(ss->track, (int)ss->cur, (int)ss->n);
+#endif
         ss->jump = jump_target(ss, ss->cur);
         ss->next = draw_step(ss);
         ss->jump = jump_target(ss, ss->next);

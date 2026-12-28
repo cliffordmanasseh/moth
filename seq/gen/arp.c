@@ -97,12 +97,12 @@ static int arp_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_arp = {
-    "arp", "ARP", "SCALE", "Scale arpeggiator over root",
+    "ARP",
     {
         arp_ugen_params[0], arp_ugen_params[1], arp_ugen_params[2],
         arp_ugen_params[3], arp_ugen_params[4], arp_ugen_params[5],
         arp_ugen_params[6]
     },
-    arp_fill, NULL
+    arp_fill
 };
 

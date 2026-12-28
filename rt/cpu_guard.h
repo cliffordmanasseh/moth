@@ -114,16 +114,23 @@ static inline uint32_t cpu_guard_ratio_step(uint32_t ratio_q8,
                                             uint32_t period_cycles,
                                             uint32_t predicted)
 {
-    uint64_t measured;
+    uint32_t measured;
     uint32_t r;
 
     if (ratio_q8 < CPU_GUARD_RATIO_MIN_Q8 || ratio_q8 > CPU_GUARD_RATIO_ONE_Q8)
         ratio_q8 = CPU_GUARD_RATIO_ONE_Q8;
     if (predicted < CPU_GUARD_RATIO_MIN_PRED) return ratio_q8;
     /* load_q8 is the fraction of one callback (1/256 units); the period covers
-     * 128 samples, so cycles/sample = load * period / 128. */
-    measured = ((uint64_t)load_q8 * period_cycles) / (256u * 128u);
-    r = (uint32_t)((measured << 8) / predicted);
+     * 128 samples, so cycles/sample = load * period / 128.  Keep the divide in
+     * 32 bits so Cortex-M4 uses UDIV instead of a flash __aeabi_uldivmod call. */
+    measured = (uint32_t)(((uint64_t)load_q8 * period_cycles) >> 15);
+    if (measured >= predicted) {
+        r = CPU_GUARD_RATIO_ONE_Q8;
+    } else if (measured < 0x01000000u) {
+        r = (measured << 8) / predicted;
+    } else {
+        r = measured / (predicted >> 8);
+    }
     if (r > CPU_GUARD_RATIO_ONE_Q8) r = CPU_GUARD_RATIO_ONE_Q8;
     if (r < CPU_GUARD_RATIO_MIN_Q8) r = CPU_GUARD_RATIO_MIN_Q8;
     /* Round the step up, or the EMA stalls up to 63/256 short of its target. */
@@ -144,7 +151,8 @@ static inline uint32_t cpu_guard_scaled_voice_budget(uint32_t budget,
 
     if (ratio_q8 < CPU_GUARD_RATIO_MIN_Q8 || ratio_q8 > CPU_GUARD_RATIO_ONE_Q8)
         ratio_q8 = CPU_GUARD_RATIO_ONE_Q8;
-    cap = (uint32_t)(((uint64_t)budget << 8) / ratio_q8);
+    cap = (budget < 0x01000000u) ? ((budget << 8) / ratio_q8)
+                                 : ((budget / ratio_q8) << 8);
     return cpu_guard_voice_budget(cap, fx_weight);
 }
 
@@ -160,8 +168,13 @@ static inline cpu_guard_result_t cpu_guard_step(cpu_guard_t *g, uint32_t dt,
 
     r.flags = 0;
     if (period == 0) period = 1;
-    q = (dt < 0x01000000u) ? ((dt << 8) / period)
-                           : (uint32_t)(((uint64_t)dt * 256u) / period);
+    if (dt < 0x01000000u) {
+        q = (dt << 8) / period;
+    } else if (period >= 256u) {
+        q = dt / (period >> 8);
+    } else {
+        q = 0xFFFFFFFFu;
+    }
 
     /* EMA, 1/16 per callback. */
     g->load_q8 += (q > g->load_q8) ? (q - g->load_q8) / 16u : 0u;
@@ -217,6 +230,110 @@ static inline cpu_guard_result_t cpu_guard_step(cpu_guard_t *g, uint32_t dt,
     r.budget = g->budget;
     r.load_pct = cpu_guard_load_pct(g);
     return r;
+}
+
+/* Preemption-safe cycle accounting between the higher-priority audio ISR
+ * (audio_cb) and the lower-priority control context (control_pendsv).
+ *
+ * Audio DMA (priority 0x60) preempts PendSV (0xF0), never vice versa.
+ * Measuring raw (DWT_CYCCNT - t0) in PendSV would include every audio_cb()
+ * that preempted it, and zeroing a shared counter from audio_cb() races with
+ * PendSV's +=.  Instead each context writes only its own monotonic counter:
+ *   - audio_cb() adds its measured cycles to audio_total and bumps audio_seq,
+ *     and diffs monotonic pendsv_total against its private pendsv_seen cursor.
+ *   - control_pendsv() takes a consistent (clock, audio_total) snapshot via
+ *     audio_seq retry at entry and exit, subtracts audio_total elapsed during
+ *     PendSV, and adds only its own net cycles to pendsv_total. */
+typedef struct {
+    volatile uint32_t audio_total;   /* monotonic audio_cb cycles (audio writes)  */
+    volatile uint32_t audio_seq;     /* monotonic audio_cb exits  (audio writes)  */
+    volatile uint32_t pendsv_total;  /* monotonic net PendSV cyc  (PendSV writes) */
+    uint32_t pendsv_seen;            /* last pendsv_total billed  (audio owns)    */
+} cpu_guard_acct_t;
+
+typedef struct {
+    uint32_t t0;
+    uint32_t audio0;
+} cpu_guard_pendsv_span_t;
+
+typedef uint32_t (*cpu_guard_clock_fn)(void *user);
+
+extern cpu_guard_acct_t g_cpu_acct;
+
+static inline void cpu_guard_acct_init(cpu_guard_acct_t *a)
+{
+    a->audio_total = 0u;
+    a->audio_seq = 0u;
+    a->pendsv_total = 0u;
+    a->pendsv_seen = 0u;
+}
+
+static inline void cpu_guard_acct_snap(const cpu_guard_acct_t *a,
+                                       cpu_guard_clock_fn clock_fn,
+                                       void *clock_user,
+                                       uint32_t *out_t,
+                                       uint32_t *out_audio)
+{
+    uint32_t s1, s2, t, au;
+
+    do {
+        s1 = a->audio_seq;
+        __asm__ volatile("" ::: "memory");
+        au = a->audio_total;
+        t = clock_fn(clock_user);
+        __asm__ volatile("" ::: "memory");
+        s2 = a->audio_seq;
+    } while (s1 != s2);
+    *out_t = t;
+    *out_audio = au;
+}
+
+static inline void cpu_guard_pendsv_begin(const cpu_guard_acct_t *a,
+                                          cpu_guard_clock_fn clock_fn,
+                                          void *clock_user,
+                                          cpu_guard_pendsv_span_t *span)
+{
+    cpu_guard_acct_snap(a, clock_fn, clock_user, &span->t0, &span->audio0);
+}
+
+static inline uint32_t cpu_guard_pendsv_elapsed(
+    const cpu_guard_acct_t *a, cpu_guard_clock_fn clock_fn, void *clock_user,
+    const cpu_guard_pendsv_span_t *span)
+{
+    uint32_t t1, audio1, raw, audio_dt;
+
+    cpu_guard_acct_snap(a, clock_fn, clock_user, &t1, &audio1);
+    raw = t1 - span->t0;
+    audio_dt = audio1 - span->audio0;
+    return (raw > audio_dt) ? (raw - audio_dt) : 0u;
+}
+
+static inline uint32_t cpu_guard_pendsv_end(cpu_guard_acct_t *a,
+                                            cpu_guard_clock_fn clock_fn,
+                                            void *clock_user,
+                                            const cpu_guard_pendsv_span_t *span)
+{
+    uint32_t net = cpu_guard_pendsv_elapsed(a, clock_fn, clock_user, span);
+
+    a->pendsv_total += net;
+    return net;
+}
+
+static inline void cpu_guard_audio_account(cpu_guard_acct_t *a,
+                                           uint32_t audio_cycles)
+{
+    a->audio_total += audio_cycles;
+    __asm__ volatile("" ::: "memory");
+    a->audio_seq++;
+}
+
+static inline uint32_t cpu_guard_audio_take_pendsv(cpu_guard_acct_t *a)
+{
+    uint32_t cur = a->pendsv_total;
+    uint32_t dt = cur - a->pendsv_seen;
+
+    a->pendsv_seen = cur;
+    return dt;
 }
 
 #endif /* RT_CPU_GUARD_H */

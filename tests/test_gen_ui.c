@@ -65,6 +65,8 @@ static void use_source(int source)
     proj_project_t *p = proj_get();
     int pidx = p->track[0].active;
 
+    p->track[0].ugen.pad |= 1u;
+    gen_board_enter(0);
     (void)seq_ugen_set_source(p, 0, pidx, source, 1);
     if (source != GEN_SRC_STEP) {
         proj_get()->track[0].ugen.seed = 421u;
@@ -549,6 +551,41 @@ static void test_carousel(void)
     }
 }
 
+/* The carousel is per track: entering a chosen track shows its board even
+ * while another track still waits on the chooser, and a fresh track opens
+ * on the chooser even after another track chose. */
+static void test_carousel_per_track(void)
+{
+    gen_page_view_t v;
+
+    reset();
+    P()->track[1].ugen.pad |= 1u;           /* track 2 chose (loaded) */
+    gen_board_enter(0);
+    CHECK(gen_board_carousel_open() == 1,
+          "carousel/track: fresh track 1 opens the chooser");
+    gen_board_enter(1);
+    CHECK(gen_board_carousel_open() == 0,
+          "carousel/track: chosen track 2 opens its board");
+    gen_board_view(&v, 1, 0, 0, 0, -1);
+    CHECK(v.car_open == 0, "carousel/track: track 2's view shows the board");
+
+    gen_board_enter(0);
+    set_focus(GEN_SRC_STEP);
+    CHECK(gen_board_carousel_click(0, 0, 0, s_pat, 0, undo, NULL) == 0 &&
+          !gen_board_carousel_open(), "carousel/track: track 1 chooses STEP");
+    gen_board_enter(2);
+    CHECK(gen_board_carousel_open() == 1,
+          "carousel/track: fresh track 3 still opens the chooser");
+    gen_board_view(&v, 2, 0, 0, 0, -1);
+    CHECK(v.car_open == 1, "carousel/track: track 3's view shows the chooser");
+    gen_board_carousel_turn(2);
+    CHECK(gen_board_page(2)->focus == 2 && gen_board_page(0)->focus == 0,
+          "carousel/track: the turn moves only this track's focus");
+    CHECK(gen_board_carousel_toggle(2) == 0 && !gen_board_carousel_open(),
+          "carousel/track: closing track 3's chooser");
+    gen_board_enter(0);
+}
+
 /* The data rule: a different generator's fill happens once, at the switch
  * boundary, and never again while it stays selected. */
 static uint32_t lane_sig(void)
@@ -630,6 +667,77 @@ static void test_generation_once(void)
           gen_board_source(0) == GEN_SRC_STEP,
           "once: STEP is chosen again");
     CHECK(lane_sig() == after, "once: switching to STEP keeps the data");
+
+    /* Bar-crossing handoff on a 32-step pattern when a frame spike skips
+     * exact col 16 (15 -> 17), plus FREE-run advancing only on loop wrap,
+     * plus stop/restart hygiene and non-focused track service. */
+    reset();
+    use_source(GEN_SRC_EUCLID);
+    (void)seq_ugen_set_steps(P(), 0, pidx(), 32);
+    gen_board_prepare(0, s_pat, 0);
+    ticks = (int)seq_lane_zoom_ticks((int)s_pat->lanes.zoom);
+    gen_board_page(0)->car_open = 1;
+    set_focus(GEN_SRC_ARP);
+    CHECK(gen_board_carousel_click(0, 1, 0, s_pat, 0, undo, NULL) == 1,
+          "service/bar: armed ARP on 32-step pattern");
+    CHECK(gen_board_service(0, (uint32_t)(15 * ticks), 1, s_pat, 0, undo,
+                            NULL) == -1,
+          "service/bar: step 15 waits for bar boundary");
+    CHECK(gen_board_service(0, (uint32_t)(17 * ticks), 1, s_pat, 0, undo,
+                            NULL) == GEN_SRC_ARP &&
+          gen_board_source(0) == GEN_SRC_ARP && gen_board_armed(0) == -1,
+          "service/bar: jumping 15 -> 17 across bar boundary still commits");
+
+    /* FREE-run ignores mid-pattern bar crossing, fires on loop wrap even when
+     * step 0 is skipped (31 -> 33). */
+    (void)gen_board_service(0, 0u, 0, NULL, 0, NULL, NULL);
+    gen_board_page(0)->free_run = 1;
+    {
+        uint32_t seed0 = U()->seed;
+
+        (void)gen_board_service(0, (uint32_t)(15 * ticks), 1, s_pat, 0, undo,
+                                NULL);
+        CHECK(gen_board_service(0, (uint32_t)(17 * ticks), 1, s_pat, 0, undo,
+                                NULL) == -1 && U()->seed == seed0,
+              "service/free: mid-pattern bar crossing does not advance seed");
+        (void)gen_board_service(0, (uint32_t)(31 * ticks), 1, s_pat, 0, undo,
+                                NULL);
+        CHECK(gen_board_service(0, (uint32_t)(33 * ticks), 1, s_pat, 0, undo,
+                                NULL) == GEN_SRC_ARP &&
+              U()->seed == (seed0 + 1u) % (SEQ_UGEN_SEED_MAX + 1u),
+              "service/free: loop wrap 31 -> 33 advances seed");
+    }
+
+    /* Stop resets service tracking so restarting mid-bar does not spuriously
+     * commit an armed switch. */
+    gen_board_page(0)->free_run = 0;
+    gen_board_page(0)->car_open = 1;
+    set_focus(GEN_SRC_LIFE);
+    (void)gen_board_carousel_click(0, 1, 0, s_pat, 0, undo, NULL);
+    (void)gen_board_service(0, (uint32_t)(12 * ticks), 1, s_pat, 0, undo, NULL);
+    CHECK(gen_board_service(0, 0u, 0, NULL, 0, NULL, NULL) == -1,
+          "service/stop: stopped service resets position");
+    CHECK(gen_board_service(0, (uint32_t)(5 * ticks), 1, s_pat, 0, undo,
+                            NULL) == -1 &&
+          gen_board_armed(0) == GEN_SRC_LIFE,
+          "service/stop: restart at step 5 does not falsely wrap/commit");
+
+    /* Non-focused track (track 2, never step_lane_enter'd) commits armed
+     * switch using its own pat->lanes.steps. */
+    {
+        proj_pattern_t *pat1 = proj_pattern(P(), 1, P()->track[1].active);
+
+        (void)seq_ugen_set_steps(P(), 1, (int)P()->track[1].active, 32);
+        (void)seq_ugen_set_source(P(), 1, (int)P()->track[1].active,
+                                  GEN_SRC_EUCLID, 0);
+        CHECK(gen_board_service(1, (uint32_t)(15 * ticks), 1, pat1, 0, undo,
+                                NULL) == -1,
+              "service/track2: step 15 waits on unfocused 32-step track");
+        CHECK(gen_board_service(1, (uint32_t)(17 * ticks), 1, pat1, 0, undo,
+                                NULL) == GEN_SRC_EUCLID &&
+              gen_board_source(1) == GEN_SRC_EUCLID,
+              "service/track2: unfocused track commits across bar boundary");
+    }
 }
 
 static void test_step_actions(void)
@@ -659,6 +767,79 @@ static void test_step_actions(void)
                                               NULL);
         CHECK(c && c->on && c->v[STEP_PARAM_NOTE] == note,
               "step: randomize skips a locked step");
+    }
+
+    /* STEP: MUTATE preserves multi-step note lengths (no legacy 32 cap). */
+    reset();
+    {
+        int step, mut_n, bad_len = 0, bad_pat = 0;
+
+        for (step = 0; step < 16; step++) {
+            step_lane_cell_t *c = step_lane_cell(0, 0, step);
+
+            (void)step_lane_tap(0, s_pat, 0, step, 0);
+            if (c) c->v[STEP_PARAM_LEN] = (step & 1) ? 8192 : 512;
+        }
+        step_lane_gen_commit(0, s_pat, 0);
+        mut_n = gen_board_step_mutate(0, s_pat, 0, 0, 12345u, undo, NULL);
+        CHECK(mut_n >= 1, "step/mutate: mutates unlocked multi-step notes");
+        for (step = 0; step < 16; step++) {
+            const step_lane_cell_t *c = step_lane_cell(0, 0, step);
+            const seq_lane_step_t *lc =
+                seq_lane_cell_const(&s_pat->lanes, 0, step);
+            int lo = (step & 1) ? 7168 : 448;
+            int hi = (step & 1) ? 8192 : 576;
+
+            if (!c || c->v[STEP_PARAM_LEN] < lo || c->v[STEP_PARAM_LEN] > hi)
+                bad_len++;
+            if (!lc || seq_lane_length_32(lc) != (int)c->v[STEP_PARAM_LEN])
+                bad_pat++;
+        }
+        CHECK(bad_len == 0 && bad_pat == 0,
+              "step/mutate: 1-bar and 16-bar notes stay near their length");
+    }
+
+    /* STEP: RANDOMIZE clears selection (no stale OFF cells in sel_mask) and
+     * initializes sample track slots from the brush (1..64, never 0). */
+    reset();
+    {
+        step_lane_gesture_t g;
+        int lane, step, stale_sel = 0, bad_slot = 0, placed;
+
+        memset(&g, 0, sizeof g);
+        for (step = 0; step < 6; step++) {
+            (void)step_lane_tap(0, s_pat, 0, step, 1);
+            (void)step_lane_pad(&g, 0, s_pat, 0, step, 1,
+                                (uint32_t)(100 + step * 50), 1, 1, undo, NULL);
+            (void)step_lane_pad(&g, 0, s_pat, 0, step, 0,
+                                (uint32_t)(120 + step * 50), 1, 1, undo, NULL);
+        }
+        CHECK(step_lane_sel_count(0) > 0,
+              "step/rand: multi-selection active before randomize");
+        step_lane_set_sample_brush(0, 7);
+        placed = gen_board_step_randomize_seeded(0, s_pat, 0, 1, 9001u, undo,
+                                                 NULL);
+        CHECK(placed > 0, "step/rand: sample randomize places steps");
+        CHECK(step_lane_sel_count(0) == 0,
+              "step/rand: selection cleared after randomize");
+        for (lane = 0; lane < GEN_LANES; lane++) {
+            for (step = 0; step < STEP_PAGE_STEPS; step++) {
+                const step_lane_cell_t *c = step_lane_cell(0, lane, step);
+                const seq_lane_step_t *lc =
+                    seq_lane_cell_const(&s_pat->lanes, lane, step);
+
+                if (step_lane_is_selected(0, lane, step) && (!c || !c->on))
+                    stale_sel++;
+                if (c && c->on) {
+                    if (c->v[STEP_PARAM_GLIDE] != 7 || !lc || lc->glide != 6u)
+                        bad_slot++;
+                }
+            }
+        }
+        CHECK(stale_sel == 0,
+              "step/rand: no OFF cells left selected in sel_mask");
+        CHECK(bad_slot == 0,
+              "step/rand: sample steps use brush slot (7 -> glide 6)");
     }
 
     /* GEN: PATTERN keeps the SCALE flag, changes the source and the seed. */
@@ -775,6 +956,66 @@ static void test_draw(void)
     }
 }
 
+/* The mini-bar sits above bt_footer (which clears y 220..240 after the page
+ * draws) and K1, unmapped on every GEN board, is a blank tile with no dial.
+ * Swept over all 15 knobs, plain and Shift, both directions. */
+static void test_draw_bar_k1(void)
+{
+    static ui_dl_t dl;
+    const ui_theme_t *t = ui_theme_bigtype();
+    gen_page_view_t v;
+    int knob, sh, dir, i;
+    int bar_low = 0, strips_bad = 0, k1_mapped = 0, k1_hl = 0, bars = 0, runs = 0;
+
+    reset();
+    use_source(GEN_SRC_EUCLID);
+    for (knob = 0; knob < GEN_PARAM_COUNT; knob++) {
+        for (sh = 0; sh < 2; sh++) {
+            for (dir = -1; dir <= 1; dir += 2) {
+                int mapped = 0, strips = 0;
+
+                (void)gen_board_knob(0, knob, dir, sh, s_pat, 0, undo, NULL);
+                gen_board_prepare(0, s_pat, 0);
+                gen_board_view(&v, 0, 0, (uint32_t)(3 * 24), 1, knob);
+                if (v.mapped[0]) k1_mapped++;
+                if (knob == 0 && v.active != 0xFF) k1_hl++;
+                for (i = 0; i < GEN_PARAM_COUNT; i++) mapped += v.mapped[i];
+                ui_dl_init(&dl);
+                gen_board_page_draw(&dl, t, &v);
+                for (i = 0; i < dl.count; i++) {
+                    const gfx_cmd_t *c = &dl.commands[i];
+
+                    if (c->type == GFX_CMD_STRIP && c->data.strip.count > 0 &&
+                        c->data.strip.xy[1] >= 48 && c->data.strip.xy[1] <= 212) {
+                        strips++;
+                        if (c->data.strip.xy[0] < 68 &&
+                            c->data.strip.xy[1] < 105)
+                            strips_bad++;
+                    }
+                    if (c->type == GFX_CMD_RECT && c->role == UI_ROLE_INK &&
+                        c->data.rect.x0 == 6 && c->data.rect.y0 == 50)
+                        k1_hl++;
+                    if (c->type == GFX_CMD_RECT && c->data.rect.y0 >= 213 &&
+                        c->data.rect.y0 < 220 && c->role != UI_ROLE_PAPER) {
+                        bars++;
+                        if (c->data.rect.y1 >= 220) bar_low++;
+                    }
+                }
+                /* Split dial arcs emit 1 strip at full scale (norm=1) or 2 otherwise;
+                 * unmapped tiles (K1) emit 0 strips (checked via xy below). */
+                if (strips < mapped || strips > 2 * mapped) strips_bad++;
+                runs++;
+            }
+        }
+    }
+    CHECK(runs == 60, "bar/k1: 15 knobs x Shift x both directions swept");
+    CHECK(bars > 0 && bar_low == 0,
+          "bar/k1: every mini-bar rect ends above bt_footer (y < 220)");
+    CHECK(k1_mapped == 0 && k1_hl == 0,
+          "bar/k1: K1 stays unmapped and unhighlighted on the GEN board");
+    CHECK(strips_bad == 0, "bar/k1: only mapped tiles draw a dial (K1 blank)");
+}
+
 int main(void)
 {
     test_board_map();
@@ -785,9 +1026,11 @@ int main(void)
     test_ceiling();
     test_user_lock();
     test_carousel();
+    test_carousel_per_track();
     test_generation_once();
     test_step_actions();
     test_draw();
+    test_draw_bar_k1();
 
     printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

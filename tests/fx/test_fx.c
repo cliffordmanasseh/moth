@@ -282,10 +282,13 @@ static int test_comp_demo_sidechain_pumping(void)
 }
 
 /* ---------------------------------------------------------------- Reverb Tests -- */
-/* Bit-exact regression for the whole reverb: 32 blocks of deterministic input
- * through the default patch, FNV-1a over every output bit.  Any change to the
- * tank, the halfband pair, the predelay or the block flushes moves this hash. */
-static int test_reverb_output_hash(void)
+/* Bit-exact regression for the whole reverb: 128 blocks of deterministic input
+ * through the FDN reverb, FNV-1a over every output bit.
+ * - size=1.5 (full prime buffer lengths) pins the exact historical golden hash
+ *   0x0717FF60u, proving zero unintended change to the tank/halfband/LFO math.
+ * - size=1.0 (default) and size=0.5 pin the size-scaled lengths (fx-7 fix) and
+ *   assert all three room sizes produce distinct output. */
+static uint32_t reverb_output_hash_for_size(float size)
 {
     fx_reverb_t rev;
     fx_reverb_params_t p;
@@ -294,6 +297,7 @@ static int test_reverb_output_hash(void)
     static float out_l[FX_BLOCK_FRAMES], out_r[FX_BLOCK_FRAMES];
 
     fx_reverb_params_default(&p);
+    p.size = size;
     fx_reverb_init(&rev);
     fx_reverb_prepare(&rev, &p);
 
@@ -313,7 +317,19 @@ static int test_reverb_output_hash(void)
             h = (h ^ br) * 16777619u;
         }
     }
-    TEST_ASSERT(h == 0x0717FF60u, "Reverb output is bit-identical to the golden hash");
+    return h;
+}
+
+static int test_reverb_output_hash(void)
+{
+    uint32_t h_max = reverb_output_hash_for_size(1.5f);
+    uint32_t h_def = reverb_output_hash_for_size(1.0f);
+    uint32_t h_sm  = reverb_output_hash_for_size(0.5f);
+
+    TEST_ASSERT(h_max == 0x0717FF60u, "Reverb size=1.5 matches the original golden hash");
+    TEST_ASSERT(h_def == 0xABE8345Eu, "Reverb size=1.0 matches the default golden hash");
+    TEST_ASSERT(h_sm == 0xF802650Cu, "Reverb size=0.5 matches the small-room golden hash");
+    TEST_ASSERT(h_sm != h_def && h_def != h_max, "Reverb SIZE audibly changes output");
     return 1;
 }
 
@@ -1691,6 +1707,250 @@ static int test_track_values_roundtrip(void)
     return 1;
 }
 
+/* Regression for fx-1: Tail Mode CUT must not flush live delay lines mid-fade
+ * or let active reverb/delay re-dirty already-flushed memory after fade hits 0. */
+static int test_tail_cut_no_midfade_click_or_redirty(void)
+{
+    static fx_t fx;
+    static fx_lines_t lines;
+    fx_delay_params_t dp;
+    fx_reverb_params_t rp;
+    float l[FX_BLOCK_FRAMES], r[FX_BLOCK_FRAMES];
+
+    fx_init(&fx);
+    fx_attach_lines(&fx, &lines);
+    fx_reverb_params_default(&rp);
+    rp.mix = 1.0f;
+    fx_reverb_prepare(&fx.reverb, &rp);
+    fx_delay_params_default(&dp);
+    dp.mix = 1.0f;
+    dp.feedback = 0.75f;
+    dp.time_ms = 50.0f;
+    dp.sync_div = FX_DELAY_SYNC_FREE;
+    fx_delay_prepare(&fx.delay, &dp);
+
+    /* Drive past wrap so delay wr_pos lands in [200..400] (both inside the
+     * first 16 KB flush chunk and behind flush_pos on subsequent blocks). */
+    fx.delay.wr_pos = FX_DELAY_MAX_FRAMES - 60u * FX_BLOCK_FRAMES;
+    for (int blk = 0; blk < 68; blk++) {
+        fx_block_start(&fx);
+        for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+            float s = 0.5f * sinf(6.2831853f * (float)(blk * FX_BLOCK_FRAMES + i) / 100.0f);
+            fx.send_a_l[i] = fx.send_a_r[i] = s;
+            fx.send_b_l[i] = fx.send_b_r[i] = s;
+            l[i] = r[i] = 0.0f;
+        }
+        fx.sends_dirty = 3u;
+        fx_master_process(&fx, l, r, FX_BLOCK_FRAMES);
+    }
+    TEST_ASSERT(fx.delay.wr_pos < 4096u, "delay wr_pos positioned inside first flush chunk");
+
+    /* Arm rev_duck state to confirm reset_state() clears it cleanly. */
+    fx.rev_duck.on = 1u;
+    fx.rev_duck.trig = 1u;
+    fx.rev_duck.env = 0.8f;
+    fx.rev_duck.gain = 0.2f;
+
+    float prev_l = l[FX_BLOCK_FRAMES - 1];
+    float max_step = 0.0f;
+    fx_tail_request(&fx.tail, 220u);
+    for (int blk = 0; blk < 64; blk++) {
+        fx_block_start(&fx);
+        memset(l, 0, sizeof l);
+        memset(r, 0, sizeof r);
+        fx_master_process(&fx, l, r, FX_BLOCK_FRAMES);
+        for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+            float d = fabsf(l[i] - prev_l);
+            if (d > max_step) max_step = d;
+            prev_l = l[i];
+        }
+    }
+    TEST_ASSERT(!fx_tail_active(&fx.tail), "tail cut completed");
+    TEST_ASSERT(max_step < 0.08f, "no mid-fade click from zeroing live delay buffer");
+
+    /* Every single byte of delay lines, reverb lines, and reverb tank must be 0. */
+    uint32_t dirty = 0u;
+    for (size_t i = 0; i < FX_DELAY_MAX_FRAMES; i++)
+        if (fx.delay.lines->buf[i] != 0u) dirty++;
+    const uint8_t *rp_bytes = (const uint8_t *)fx.reverb.lines;
+    for (size_t i = 0; i < sizeof(*fx.reverb.lines); i++)
+        if (rp_bytes[i] != 0u) dirty++;
+    const uint8_t *tk_bytes = (const uint8_t *)fx.reverb.tk;
+    for (size_t i = 0; i < sizeof(*fx.reverb.tk); i++)
+        if (tk_bytes[i] != 0u) dirty++;
+    TEST_ASSERT(dirty == 0u, "all delay/reverb buffers strictly zero after CUT");
+    TEST_ASSERT(fx.delay.prev_l == 0.0f && fx.delay.prev_r == 0.0f,
+                "delay half-rate prev_l/prev_r cleared by reset_state");
+    TEST_ASSERT(fx.rev_duck.trig == 0u && fx.rev_duck.env == 0.0f &&
+                fx.rev_duck.gain == 1.0f,
+                "rev_duck runtime state cleared by reset_state");
+    return 1;
+}
+
+/* Regression for fx-15: rev_duck defaults, shadow sync, stale trig clear, NaN scrubbing. */
+static int test_rev_duck_defaults_and_shadow_sync(void)
+{
+    fx_t fx;
+    const float *defs = fx_global_default_values();
+    float vals[FX_PARAM_GLOB_COUNT];
+    float l[FX_BLOCK_FRAMES], r[FX_BLOCK_FRAMES];
+
+    TEST_ASSERT(defs[FX_PARAM_GLOB_REV_DUCK_DEPTH] == 80.0f,
+                "rev_duck depth defaults to 80%");
+    TEST_ASSERT(defs[FX_PARAM_GLOB_REV_DUCK_REL] == 220.0f,
+                "rev_duck release defaults to 220 ms");
+
+    fx_global_init();
+    fx_init(&fx);
+    TEST_ASSERT(fx_global_control_set(FX_PARAM_GLOB_REV_DUCK_ON, 1.0f, 120.0f) == 0,
+                "enable rev_duck via control");
+    TEST_ASSERT(fx_global_control_set(FX_PARAM_GLOB_REV_DUCK_TRACK, 2.0f, 120.0f) == 0,
+                "set rev_duck key track 2");
+    TEST_ASSERT(fx_global_control_set(FX_PARAM_GLOB_REV_DUCK_REL, 220.0f, 120.0f) == 0,
+                "set rev_duck release 220 ms");
+    fx_global_audio_sync(&fx);
+    TEST_ASSERT(fx.rev_duck.on == 1u && fx.rev_duck.key == 2u &&
+                fabsf(fx.rev_duck.depth - 0.8f) < 1e-5f,
+                "rev_duck shadow sync propagates prepared params");
+
+    /* Check 220 ms 1/e decay rate matches FX_BLOCK_FRAMES. */
+    float env = 1.0f;
+    uint32_t blks_220ms = (uint32_t)((0.220f * FX_SAMPLE_RATE) / FX_BLOCK_FRAMES + 0.5f);
+    for (uint32_t b = 0; b < blks_220ms; b++) env *= fx.rev_duck.rel_coef;
+    TEST_ASSERT(fabsf(env - 0.367879f) < 0.02f,
+                "rev_duck rel_coef decays to 1/e in 220 ms for FX_BLOCK_FRAMES");
+
+    /* Trigger while reverb is asleep must be cleared, not latched stale. */
+    fx.rev_awake = 0u;
+    fx_duck_notify_note_on(&fx, 2u, 0u);
+    TEST_ASSERT(fx.rev_duck.trig == 1u, "note-on armed rev_duck.trig");
+    fx_block_start(&fx);
+    memset(l, 0, sizeof l);
+    memset(r, 0, sizeof r);
+    fx_master_process(&fx, l, r, FX_BLOCK_FRAMES);
+    TEST_ASSERT(fx.rev_duck.trig == 0u && fx.rev_duck.env == 0.0f,
+                "stale rev_duck.trig cleared while reverb is asleep");
+
+    /* NaN and out-of-range values are scrubbed by fx_global_control_set_values. */
+    memcpy(vals, defs, sizeof vals);
+    vals[FX_PARAM_GLOB_REV_MIX] = NAN;
+    vals[FX_PARAM_GLOB_DEL_FEEDBACK] = 999.0f;
+    TEST_ASSERT(fx_global_control_set_values(vals, FX_PARAM_GLOB_COUNT, 120.0f) == 0,
+                "set_values accepts and scrubs dirty array");
+    TEST_ASSERT(fx_global_values()[FX_PARAM_GLOB_REV_MIX] == defs[FX_PARAM_GLOB_REV_MIX],
+                "NaN global value replaced with default");
+    TEST_ASSERT(fx_global_values()[FX_PARAM_GLOB_DEL_FEEDBACK] <= 110.0f,
+                "out-of-range global value clamped");
+    return 1;
+}
+
+/* Regression for fx-8: two-pass fx_track_values_apply() releases old tracks
+ * before allocating new ones so pooled/heavy inserts moved to lower track
+ * indices never hit false FX_INS_POOL_FULL. */
+static int test_track_values_apply_pool_reassignment(void)
+{
+    float proj_b[FX_MAX_TRACKS * FX_PARAM_TRK_COUNT];
+
+    fx_track_control_init();
+    /* Project A: 4 SLAP on tracks 4..7, 2 LIQUID on tracks 14..15. */
+    for (int t = 4; t < 8; t++)
+        TEST_ASSERT(fx_track_control_set(t, FX_PARAM_TRK_INS_TYPE,
+                                         (float)FX_INS_SLAP) == 0,
+                    "proj A slap alloc");
+    TEST_ASSERT(fx_track_control_set(14, FX_PARAM_TRK_INS_TYPE,
+                                     (float)FX_INS_LIQUID) == 0,
+                "proj A liquid 14");
+    TEST_ASSERT(fx_track_control_set(15, FX_PARAM_TRK_INS_TYPE,
+                                     (float)FX_INS_SHATTER) == 0,
+                "proj A shatter 15");
+
+    /* Build Project B: 4 SLAP on tracks 0..3, 2 heavy on tracks 8..9. */
+    memcpy(proj_b, fx_track_values(), sizeof proj_b);
+    for (int t = 0; t < FX_MAX_TRACKS; t++)
+        proj_b[t * FX_PARAM_TRK_COUNT + FX_PARAM_TRK_INS_TYPE] = (float)FX_INS_OFF;
+    for (int t = 0; t < 4; t++)
+        proj_b[t * FX_PARAM_TRK_COUNT + FX_PARAM_TRK_INS_TYPE] = (float)FX_INS_SLAP;
+    proj_b[8 * FX_PARAM_TRK_COUNT + FX_PARAM_TRK_INS_TYPE] = (float)FX_INS_LIQUID;
+    proj_b[9 * FX_PARAM_TRK_COUNT + FX_PARAM_TRK_INS_TYPE] = (float)FX_INS_SHATTER;
+
+    TEST_ASSERT(fx_track_values_apply(proj_b, FX_MAX_TRACKS * FX_PARAM_TRK_COUNT) == 0,
+                "two-pass apply succeeds");
+    for (int t = 0; t < 4; t++)
+        TEST_ASSERT(fx_track_control_get(t, FX_PARAM_TRK_INS_TYPE) == (float)FX_INS_SLAP,
+                    "proj B slap assigned on lower tracks 0..3");
+    TEST_ASSERT(fx_track_control_get(8, FX_PARAM_TRK_INS_TYPE) == (float)FX_INS_LIQUID &&
+                fx_track_control_get(9, FX_PARAM_TRK_INS_TYPE) == (float)FX_INS_SHATTER,
+                "proj B heavy inserts assigned on lower tracks 8..9");
+    return 1;
+}
+
+/* Regression for fx-17: comp hold_rem preserved across copy_prepared,
+ * DUCK mode honors hold_ms and threshold_mod_db, disable clears stale state. */
+static int test_comp_hold_and_duck_mod(void)
+{
+    fx_track_comp_t live, shadow;
+    fx_comp_params_t p;
+    float bus[FX_BLOCK_FRAMES];
+
+    fx_track_comp_init(&live);
+    fx_track_comp_init(&shadow);
+    fx_comp_params_default(&p);
+    p.enabled = 1;
+    p.mode = FX_COMP_MODE_COMP;
+    p.hold_ms = 50.0f;
+    fx_track_comp_prepare(&live, &p);
+    live.hold_rem = 123;
+    fx_track_comp_prepare(&shadow, &p);
+    fx_track_comp_copy_prepared(&live, &shadow);
+    TEST_ASSERT(live.hold_rem == 123, "copy_prepared preserves live hold_rem");
+
+    /* Shrinking hold_ctr clamps hold_rem cleanly. */
+    p.hold_ms = 1.0f;
+    fx_track_comp_prepare(&shadow, &p);
+    fx_track_comp_copy_prepared(&live, &shadow);
+    TEST_ASSERT(live.hold_rem == shadow.hold_ctr, "hold_rem clamped to smaller hold_ctr");
+
+    /* Disable clears stale trigger & sidechain states. */
+    live.sc_hpf.s = 0.5f;
+    live.trigger_state = 2;
+    live.trigger_env = 0.7f;
+    p.enabled = 0;
+    fx_track_comp_prepare(&shadow, &p);
+    fx_track_comp_copy_prepared(&live, &shadow);
+    TEST_ASSERT(live.sc_hpf.s == 0.0f && live.hold_rem == 0 &&
+                live.trigger_state == 0 && live.trigger_env == 0.0f,
+                "disable clears stale comp/trigger runtime state");
+
+    /* DUCK mode honors hold_ms before releasing. */
+    fx_comp_params_default(&p);
+    p.enabled = 1;
+    p.mode = FX_COMP_MODE_DUCK;
+    p.sc_source = FX_COMP_SC_TRIGGER;
+    p.threshold_db = -24.0f;
+    p.ratio = 10.0f;
+    p.trigger_depth = 0.9f;
+    p.trigger_att_ms = 0.5f;
+    p.trigger_dec_ms = 10.0f;
+    p.hold_ms = 40.0f;
+    fx_track_comp_prepare(&live, &p);
+    fx_track_duck_trigger(&live, 0u);
+    /* Run ~20 ms (still inside 40 ms hold window). */
+    for (int b = 0; b < 28; b++) {
+        for (int i = 0; i < FX_BLOCK_FRAMES; i++) bus[i] = 1.0f;
+        fx_track_duck_process(&live, bus, FX_BLOCK_FRAMES);
+    }
+    TEST_ASSERT(live.trigger_state == 3 && bus[FX_BLOCK_FRAMES - 1] < 0.15f,
+                "DUCK mode stays held at full depth during hold_ms");
+
+    /* DUCK mode honors threshold_mod_db. */
+    fx_duck_mod_threshold(&live, 24.0f); /* eff_thr = 0 dB -> depth = 0 */
+    for (int i = 0; i < FX_BLOCK_FRAMES; i++) bus[i] = 1.0f;
+    fx_track_duck_process(&live, bus, FX_BLOCK_FRAMES);
+    TEST_ASSERT(bus[FX_BLOCK_FRAMES - 1] > 0.95f,
+                "DUCK mode honors MOD threshold_mod_db");
+    return 1;
+}
+
 int main(void)
 {
     printf("Running FX1 test suite...\n");
@@ -1718,6 +1978,10 @@ int main(void)
     if (!test_liquid_to_shatter_switch()) return 1;
     if (!test_tanh_lut()) return 1;
     if (!test_liquid_slots_keep_history()) return 1;
+    if (!test_tail_cut_no_midfade_click_or_redirty()) return 1;
+    if (!test_rev_duck_defaults_and_shadow_sync()) return 1;
+    if (!test_track_values_apply_pool_reassignment()) return 1;
+    if (!test_comp_hold_and_duck_mod()) return 1;
 
     generate_demo_wavs();
 

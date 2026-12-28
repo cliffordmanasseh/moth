@@ -961,6 +961,20 @@ int main(int argc, char **argv)
         session_view_test_set_tick(0u, 0);
     }
 
+    /* pages-11: SONG SLOT REPS dialed to INF (32) must stamp SESSION_REPS_INF. */
+    {
+        ui_ctx_t c;
+
+        session_view_test_reset();
+        session_view_test_seed();
+        fresh(&c, UI_MODE_SONG);
+        ui_session_enter(&c);
+        ui_session_set_selection(0, 0, 2, 32);
+        ui_session_pad(&c, 0, 5, 100, true);
+        check(sv()->slot_pat[5] == 2 && sv()->slot_reps[5] == SESSION_REPS_INF,
+              "pages-11: SONG SLOT REPS=INF stamps SESSION_REPS_INF (0xFF)");
+    }
+
     printf("test_ui_session: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

@@ -7,6 +7,9 @@
 #include <math.h>
 #include <string.h>
 
+_Static_assert(sizeof(drums2_voice_t) <= ENGINE_MAX_VOICE_BYTES,
+               "drums2_voice_t exceeds ENGINE_MAX_VOICE_BYTES");
+
 /* The drum engine (see drums2.h): one 30-parameter three-layer percussion
  * voice per track, eight models.  All coefficients are computed at note-on or
  * once per block; the per-sample loop is table sine, one or two oscillators,
@@ -76,12 +79,32 @@ static ENGINE_RAMCODE_HI void decay_calc(float *coef, float time_sec, float sr)
     *coef = dsp_lut_exp(-DRM_DECAY_K * dsp_lut_recip(time_sec * sr));
 }
 
-/* Advance a raw decay envelope by one block and produce the shaped linear
- * ramp for the render loop.  snap is the mockup's curvature: gamma =
- * 2^(4*(0.5-snap)), so (e^-t)^gamma keeps the same -40 dB end point while
- * changing the shape (SNAP = fast early drop, FAT = slow bloom). */
-static ENGINE_RAMCODE_HI void env_block(float *raw, float coef, float coef32, uint32_t frames,
-                      float gamma, int shape, float *start, float *step)
+static ENGINE_FLASHFUNC __attribute__((noinline))
+void decay_calc_32(float *coef, float *coef32, float time_sec, float sr)
+{
+    decay_calc(coef, time_sec, sr);
+    *coef32 = dsp_pow_int(*coef, 32u);
+}
+
+/* Advance a raw decay envelope by one block and produce the linear ramp for
+ * the render loop.  Snap curvature is already folded into coef at note-on. */
+static ENGINE_RAMCODE_HI __attribute__((noinline))
+float drm_pow_slow(float coef, uint32_t n)
+{
+    return dsp_pow_int(coef, n);
+}
+
+static inline float drm_pow_block(float coef, float coef32, uint32_t n)
+{
+    if (n == 64u) return coef32 * coef32;
+    if (n == 32u) return coef32;
+    return drm_pow_slow(coef, n);
+}
+
+static ENGINE_RAMCODE_HI __attribute__((noinline))
+void env_block(float *raw, float coef, float coef32,
+               uint32_t frames,
+               float *start, float *step)
 {
     float a = *raw;
     float b;
@@ -92,17 +115,10 @@ static ENGINE_RAMCODE_HI void env_block(float *raw, float coef, float coef32, ui
         *step = 0.0f;
         return;
     }
-    c = (frames == 32u) ? coef32
-      : (frames == 64u) ? (coef32 * coef32)
-                        : dsp_pow_int(coef, frames);
+    c = drm_pow_block(coef, coef32, frames);
     *raw = a * c;
     if (*raw < 1.0e-7f) *raw = 0.0f;
-    if (shape) {
-        a = (a > 1.0e-7f) ? dsp_lut_pow_inl(a, gamma) : 0.0f;
-        b = (*raw > 1.0e-7f) ? dsp_lut_pow_inl(*raw, gamma) : 0.0f;
-    } else {
-        b = *raw;
-    }
+    b = *raw;
     *start = a;
     *step = (b - a) * ((frames == ENGINE_BLOCK_FRAMES) ? (1.0f / (float)ENGINE_BLOCK_FRAMES)
                                                        : dsp_lut_recip((float)frames));
@@ -127,12 +143,15 @@ static void drums2_restrike(drums2_voice_t *v)
     v->body_raw = v->body_on ? 1.0f : 0.0f;
     v->noise_raw = v->noise_on ? 1.0f : 0.0f;
     v->click_amp = v->click_on ? v->click_amp0 : 0.0f;
-    v->pitch_env = 1.0f;
-    v->dip_env = 1.0f;
+    v->click_impulse = v->click_on ? v->click_impulse0 : 0.0f;
+    v->pitch_env = (v->p_env_semis != 0.0f) ? 1.0f : 0.0f;
+    v->dip_env = (v->dip_semis != 0.0f) ? 1.0f : 0.0f;
     v->fm_idx = v->fm_idx0;
     v->atk_left = v->atk_left0;
     v->atk_gain = (v->atk_left0 == 0u) ? 1.0f : 0.0f;
 
+    v->body_inc = 0u;
+    v->body_inc_step = 0;
     v->body_ph = 0;
     v->body_ph2 = 0;
     v->metal_ph[0] = v->metal_ph[1] = v->metal_ph[2] = 0;
@@ -187,6 +206,7 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
     v->active = 1;
     v->fading = 0;
     v->fade = 1.0f;
+    v->fade_start = 1.0f;
     v->fade_step = 0.0f;
 
     /* Global time base: TIGHT is 2^(4*(v-0.5)) (0.25x..4x), higher = tighter. */
@@ -230,26 +250,27 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
     v->click_on = dsp_clampf(p[DRUM_PARAM_CLICK_LVL], 0.0f, 1.0f) > 0.002f;
     v->noise_on = dsp_clampf(p[DRUM_PARAM_NOISE_LVL], 0.0f, 1.0f) > 0.002f;
 
-    gamma_b = snap_gamma(dsp_clampf(p[DRUM_PARAM_BODY_SNAP], 0.0f, 1.0f));
-    gamma_n = snap_gamma(dsp_clampf(p[DRUM_PARAM_NOISE_SNAP], 0.0f, 1.0f));
-    v->body_gamma = gamma_b;
-    v->noise_gamma = gamma_n;
-    decay_calc(&v->body_coef, body_t, v->sr);
-    decay_calc(&v->noise_coef, noise_t, v->sr);
-    if (gamma_b > 1.01f || gamma_b < 0.99f)
-        v->body_coef = dsp_lut_pow(v->body_coef, gamma_b);
-    if (gamma_n > 1.01f || gamma_n < 0.99f)
-        v->noise_coef = dsp_lut_pow(v->noise_coef, gamma_n);
-    v->shape_body = 0;
-    v->shape_noise = 0;
-    decay_calc(&v->pitch_coef, pitch_t, v->sr);
+    v->p_env_semis = dsp_clampf(p[DRUM_PARAM_P_ENV], -24.0f, 48.0f);
+    if (v->body_on) {
+        gamma_b = snap_gamma(dsp_clampf(p[DRUM_PARAM_BODY_SNAP], 0.0f, 1.0f));
+        decay_calc(&v->body_coef, body_t, v->sr);
+        if (gamma_b > 1.01f || gamma_b < 0.99f)
+            v->body_coef = dsp_lut_pow(v->body_coef, gamma_b);
+        v->body_coef32 = dsp_pow_int(v->body_coef, 32u);
+        if (v->p_env_semis != 0.0f)
+            decay_calc_32(&v->pitch_coef, &v->pitch_coef32, pitch_t, v->sr);
+    }
+    if (v->noise_on) {
+        gamma_n = snap_gamma(dsp_clampf(p[DRUM_PARAM_NOISE_SNAP], 0.0f, 1.0f));
+        decay_calc(&v->noise_coef, noise_t, v->sr);
+        if (gamma_n > 1.01f || gamma_n < 0.99f)
+            v->noise_coef = dsp_lut_pow(v->noise_coef, gamma_n);
+        v->noise_coef32 = dsp_pow_int(v->noise_coef, 32u);
+        v->clap_tail_coef = v->noise_coef;
+        v->clap_tail_coef32 = v->noise_coef32;
+    }
     v->dip_env = 0.0f;
     v->dip_semis = 0.0f;
-    decay_calc(&v->dip_coef, 0.11f, v->sr);
-    v->body_coef32 = dsp_pow_int(v->body_coef, 32u);
-    v->noise_coef32 = dsp_pow_int(v->noise_coef, 32u);
-    v->pitch_coef32 = dsp_pow_int(v->pitch_coef, 32u);
-    v->dip_coef32 = dsp_pow_int(v->dip_coef, 32u);
 
     v->tune = dsp_clampf(p[DRUM_PARAM_TUNE], 30.0f, 900.0f);
     /* Per-note pitch offset (a tom tuned from the step): the whole hit follows
@@ -257,7 +278,6 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
      * v->tune in this note-on.  cents == 0 leaves tune untouched. */
     if (cents)
         v->tune *= dsp_lut_exp2((float)cents * (1.0f / 1200.0f));
-    v->p_env_semis = dsp_clampf(p[DRUM_PARAM_P_ENV], -24.0f, 48.0f);
 
     /* Attack ramp. */
     v->atk_left0 = (uint16_t)dsp_clampf(p[DRUM_PARAM_ATK] * v->sr, 0.0f, 16384.0f);
@@ -272,27 +292,32 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
         v->drive_on = drive > 0.002f;
         v->drive = drive;
         v->grit_on = grit > 0.002f;
-        /* Gentle below 15%: ~10-11 bits, no sample-rate reduction.
-         * Above 15%, rate reduction ramps smoothly to a 32-sample hold
-         * at GRIT 1.0 (5 bits at a 32-sample hold = full crush). */
-        v->grit_levels = dsp_lut_exp2(5.0f + 6.0f * (1.0f - grit));
-        v->grit_inv_levels = dsp_lut_recip(v->grit_levels);
-        if (grit <= 0.15f) {
-            v->grit_inc = 0xFFFFFFFFu;
-        } else {
-            float gs = (grit - 0.15f) * (1.0f / 0.85f);
-            v->grit_inc = (uint32_t)(4294967040.0f * dsp_lut_recip(
-                1.0f + gs * gs * 31.0f));
+        if (v->grit_on) {
+            /* Gentle below 15%: ~10-11 bits, no sample-rate reduction.
+             * Above 15%, rate reduction ramps smoothly to a 32-sample hold
+             * at GRIT 1.0 (5 bits at a 32-sample hold = full crush). */
+            v->grit_levels = dsp_lut_exp2(5.0f + 6.0f * (1.0f - grit));
+            v->grit_inv_levels = dsp_lut_recip(v->grit_levels);
+            if (grit <= 0.15f) {
+                v->grit_inc = 0xFFFFFFFFu;
+            } else {
+                float gs = (grit - 0.15f) * (1.0f / 0.85f);
+                v->grit_inc = (uint32_t)(4294967040.0f * dsp_lut_recip(
+                    1.0f + gs * gs * 31.0f));
+            }
         }
         v->drift_on = drift > 0.002f;
-        v->drift_inc = (uint32_t)((0.25f + 0.55f * drift) * v->inv_sr *
-                                  DRM_TWO32);
-        v->drift_amt = drift;
+        if (v->drift_on) {
+            v->drift_inc = (uint32_t)((0.25f + 0.55f * drift) * v->inv_sr *
+                                      DRM_TWO32);
+            v->drift_amt = drift;
+        }
+        /* Always advance RNG once so noise sequence stays bit-identical. */
         v->drift_ph = dsp_rng_u32(&v->rng);
     }
 
     /* ---- CLICK ------------------------------------------------------- */
-    {
+    if (v->click_on) {
         float tone = dsp_clampf(p[DRUM_PARAM_CLICK_TONE], 0.0f, 1.0f);
         float f = 600.0f * dsp_lut_exp2(tone * 4.0f);
         click_t = (0.014f - 0.009f * tone) * tscale;
@@ -300,16 +325,22 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
         decay_calc(&v->click_coef, click_t, v->sr);
         v->click_amp0 = dsp_clampf(p[DRUM_PARAM_CLICK_LVL], 0.0f, 1.0f) *
                         vclick * 0.9f;
-        v->click_impulse = tone * tone * 0.55f;
+        v->click_impulse0 = tone * tone * 0.55f;
+        v->click_impulse = v->click_impulse0;
+    } else {
+        v->click_amp0 = 0.0f;
+        v->click_impulse0 = 0.0f;
+        v->click_impulse = 0.0f;
     }
 
     /* ---- NOISE colour / filter -------------------------------------- */
-    {
+    v->noise_bp = 0;
+    v->noise_hp = 0;
+    v->col_a = 0.0f;
+    if (v->noise_on && model != DRUM_MODEL_SNARE && model != DRUM_MODEL_CLAP) {
         float col = dsp_clampf(p[DRUM_PARAM_NOISE_COL], 0.0f, 1.0f);
         float fc;
 
-        v->noise_bp = 0;
-        v->noise_hp = 0;
         if (col < 0.5f) {
             fc = 300.0f * dsp_lut_exp2(col * 2.0f * 5.35f);
             v->col_a = 1.0f - dsp_lut_exp(-6.2831853f * fc * v->inv_sr);
@@ -347,6 +378,8 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
             v->body2_lvl = ch * 0.45f;
             v->body2_ratio = 0.5f;
             v->dip_semis = ch * 3.5f;      /* the second, low dip */
+            if (v->body_on && v->dip_semis != 0.0f)
+                decay_calc_32(&v->dip_coef, &v->dip_coef32, 0.11f, v->sr);
             break;
 
         case DRUM_MODEL_SNARE: {
@@ -380,8 +413,9 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
                 (0.008f + 0.004f * harm) * v->sr * tscale, 32.0f, 8192.0f);
             v->burst_timer = v->burst_spacing;
             /* The burst envelope is short; the last burst decays with N DEC. */
-            decay_calc(&v->noise_coef, 0.010f * tscale, v->sr);
-            v->noise_coef32 = dsp_pow_int(v->noise_coef, 32u);
+            if (v->noise_on)
+                decay_calc_32(&v->noise_coef, &v->noise_coef32,
+                              0.010f * tscale, v->sr);
             break;
         }
 
@@ -416,8 +450,8 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
             v->harm2x = 1;
             v->harm2_amt = harm * 0.30f;
             v->dip_semis = -ch * 2.0f;      /* head rebound */
-            decay_calc(&v->dip_coef, 0.20f, v->sr);
-            v->dip_coef32 = dsp_pow_int(v->dip_coef, 32u);
+            if (v->body_on && v->dip_semis != 0.0f)
+                decay_calc_32(&v->dip_coef, &v->dip_coef32, 0.20f, v->sr);
             break;
 
         case DRUM_MODEL_RIM:
@@ -432,9 +466,9 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
             v->body2_ratio = 1.0f + harm * 7.0f;
             v->fm_idx0 = 1.0f + ch * 9.0f;
             v->fm_fb = ch * 0.55f;
-            decay_calc(&v->fm_coef, dsp_clampf(pitch_t * 2.0f, 0.02f, 1.0f),
-                       v->sr);
-            v->fm_coef32 = dsp_pow_int(v->fm_coef, 32u);
+            if (v->body_on)
+                decay_calc_32(&v->fm_coef, &v->fm_coef32,
+                              dsp_clampf(pitch_t * 2.0f, 0.02f, 1.0f), v->sr);
             break;
 
         default:
@@ -456,13 +490,11 @@ static void drums2_note_on(void *state, const void *track_cache, const float *p,
 
     {
         uint16_t saved_delay = v->delay;
-        float saved_click_imp = v->click_impulse;
         uint8_t saved_burst_left = v->burst_left;
         uint16_t saved_burst_timer = v->burst_timer;
 
         drums2_restrike(v);
         v->delay = saved_delay;
-        v->click_impulse = saved_click_imp;
         v->burst_left = saved_burst_left;
         v->burst_timer = saved_burst_timer;
     }
@@ -510,60 +542,75 @@ static void drums2_note_off(void *state, const float *p, int note)
 static ENGINE_RAMFUNC_HI void drums2_prepare(void *state, uint32_t frames, const float *p)
 {
     drums2_voice_t *v = (drums2_voice_t *)state;
+    uint32_t eff_frames = frames;
+    (void)p;
+
+    /* Choke / gate / retrigger fade: ramp linearly across this block in
+     * drm_render(), and reap in drums2_done() after rendering. */
+    if (v->fading) {
+        float f0 = v->fade;
+        float f1 = f0 - v->fade_step * (float)frames;
+
+        if (f1 < 0.0f) f1 = 0.0f;
+        v->fade_start = f0;
+        v->fade = f1;
+        if (f0 <= 0.0f) {
+            v->active = 0;
+            v->body_amp = 0.0f;
+            v->body_step = 0.0f;
+            v->noise_amp = 0.0f;
+            v->noise_step = 0.0f;
+            v->click_amp = 0.0f;
+            return;
+        }
+    }
+
+    /* HUMAN delay: do not advance envelopes/pitch while drm_render() is
+     * still skipping initial silence, so delayed hits keep full transient. */
+    if (v->delay > 0u) {
+        if (v->delay >= frames) {
+            v->body_amp = 0.0f;
+            v->body_step = 0.0f;
+            v->noise_amp = 0.0f;
+            v->noise_step = 0.0f;
+            return;
+        }
+        eff_frames = frames - (uint32_t)v->delay;
+    }
+
     /* FLAM ghost: re-strike at block granularity (0.7 ms is below the
      * audible flam resolution). */
     if (v->flam_left > 0u) {
-        if (v->flam_left > frames) {
-            v->flam_left -= (uint16_t)frames;
+        if (v->flam_left > eff_frames) {
+            v->flam_left -= (uint16_t)eff_frames;
         } else {
             v->flam_left = 0;
             v->gain *= 0.62f;
             {
-        uint16_t saved_delay = v->delay;
-        float saved_click_imp = v->click_impulse;
-        uint8_t saved_burst_left = v->burst_left;
-        uint16_t saved_burst_timer = v->burst_timer;
+                uint16_t saved_delay = v->delay;
+                uint8_t saved_burst_left = v->burst_left;
+                uint16_t saved_burst_timer = v->burst_timer;
 
-        drums2_restrike(v);
-        v->delay = saved_delay;
-        v->click_impulse = saved_click_imp;
-        v->burst_left = saved_burst_left;
-        v->burst_timer = saved_burst_timer;
-    }
+                drums2_restrike(v);
+                v->delay = saved_delay;
+                v->burst_left = saved_burst_left;
+                v->burst_timer = saved_burst_timer;
+            }
         }
     }
 
-    /* Choke / gate / retrigger fade, folded into the output gain ramp. */
-    if (v->fading) {
-        v->fade -= v->fade_step * (float)frames;
-        if (v->fade <= 0.0f) {
-            v->fade = 0.0f;
-            v->active = 0;
-            v->body_raw = 0.0f;
-            v->noise_raw = 0.0f;
-            v->click_amp = 0.0f;
-        }
-    }
-
-    /* CLAP multi-flam: restart the noise envelope at each burst. */
+    /* CLAP multi-flam: restart the noise envelope at each burst; final tail
+     * uses clap_tail_coef precomputed with vdec * tscale at note-on. */
     if (v->clap_on && v->burst_left > 0u) {
-        if (v->burst_timer > frames) {
-            v->burst_timer -= (uint16_t)frames;
+        if (v->burst_timer > eff_frames) {
+            v->burst_timer -= (uint16_t)eff_frames;
         } else {
             v->burst_left--;
+            v->noise_raw = 1.0f;
             if (v->burst_left == 0u) {
-                v->noise_raw = 1.0f;
-                decay_calc(&v->noise_coef,
-                           dsp_clampf(p[DRUM_PARAM_NOISE_DEC], 0.015f, 2.0f),
-                           v->sr);
-                v->noise_gamma = snap_gamma(
-                    dsp_clampf(p[DRUM_PARAM_NOISE_SNAP], 0.0f, 1.0f));
-                if (v->noise_gamma > 1.01f || v->noise_gamma < 0.99f)
-                    v->noise_coef = dsp_lut_pow(v->noise_coef, v->noise_gamma);
-                v->noise_coef32 = dsp_pow_int(v->noise_coef, 32u);
-                v->shape_noise = 0;
+                v->noise_coef = v->clap_tail_coef;
+                v->noise_coef32 = v->clap_tail_coef32;
             } else {
-                v->noise_raw = 1.0f;
                 v->burst_timer = v->burst_spacing;
             }
         }
@@ -571,8 +618,8 @@ static ENGINE_RAMFUNC_HI void drums2_prepare(void *state, uint32_t frames, const
 
 #if PLAY
     if (v->body_on && v->body_raw >= 1.5e-5f)
-        env_block(&v->body_raw, v->body_coef, v->body_coef32, frames,
-                  v->body_gamma, v->shape_body, &v->body_amp, &v->body_step);
+        env_block(&v->body_raw, v->body_coef, v->body_coef32, eff_frames,
+                  &v->body_amp, &v->body_step);
     else {
         v->body_raw = 0.0f;
         v->body_amp = 0.0f;
@@ -580,8 +627,8 @@ static ENGINE_RAMFUNC_HI void drums2_prepare(void *state, uint32_t frames, const
     }
 
     if (v->noise_on && (v->burst_left != 0u || v->noise_raw >= 1.5e-5f))
-        env_block(&v->noise_raw, v->noise_coef, v->noise_coef32, frames,
-                  v->noise_gamma, v->shape_noise, &v->noise_amp, &v->noise_step);
+        env_block(&v->noise_raw, v->noise_coef, v->noise_coef32, eff_frames,
+                  &v->noise_amp, &v->noise_step);
     else {
         v->noise_raw = 0.0f;
         v->noise_amp = 0.0f;
@@ -589,16 +636,16 @@ static ENGINE_RAMFUNC_HI void drums2_prepare(void *state, uint32_t frames, const
     }
 #else
     if (v->body_on)
-        env_block(&v->body_raw, v->body_coef, v->body_coef32, frames,
-                  v->body_gamma, v->shape_body, &v->body_amp, &v->body_step);
+        env_block(&v->body_raw, v->body_coef, v->body_coef32, eff_frames,
+                  &v->body_amp, &v->body_step);
     else {
         v->body_amp = 0.0f;
         v->body_step = 0.0f;
     }
 
     if (v->noise_on)
-        env_block(&v->noise_raw, v->noise_coef, v->noise_coef32, frames,
-                  v->noise_gamma, v->shape_noise, &v->noise_amp, &v->noise_step);
+        env_block(&v->noise_raw, v->noise_coef, v->noise_coef32, eff_frames,
+                  &v->noise_amp, &v->noise_step);
     else {
         v->noise_amp = 0.0f;
         v->noise_step = 0.0f;
@@ -608,18 +655,16 @@ static ENGINE_RAMFUNC_HI void drums2_prepare(void *state, uint32_t frames, const
     if (v->fm_on) {
         float a = v->fm_idx;
 
-        v->fm_idx *= (frames == 32u) ? v->fm_coef32
-                   : (frames == 64u) ? (v->fm_coef32 * v->fm_coef32)
-                                     : dsp_pow_int(v->fm_coef, frames);
+        v->fm_idx *= drm_pow_block(v->fm_coef, v->fm_coef32, eff_frames);
         if (v->fm_idx < 1.0e-5f) v->fm_idx = 0.0f;
         v->fm_idx_start = a;
-        v->fm_step = (v->fm_idx - a) * ((frames == ENGINE_BLOCK_FRAMES) ? (1.0f / (float)ENGINE_BLOCK_FRAMES)
-                                                                        : dsp_lut_recip((float)frames));
+        v->fm_step = (v->fm_idx - a) * ((eff_frames == ENGINE_BLOCK_FRAMES) ? (1.0f / (float)ENGINE_BLOCK_FRAMES)
+                                                                            : dsp_lut_recip((float)eff_frames));
     }
 
     /* DRIFT: one slow per-voice detune update per block. */
     if (v->drift_on) {
-        v->drift_ph += v->drift_inc * frames;
+        v->drift_ph += v->drift_inc * eff_frames;
         v->drift_semis = v->drift_amt * 0.35f *
                          dsp_sine_u32(v->drift_ph);
     } else {
@@ -627,7 +672,7 @@ static ENGINE_RAMFUNC_HI void drums2_prepare(void *state, uint32_t frames, const
     }
 
     if (v->rattle_on) {
-        v->rattle_ph += v->rattle_inc * (float)frames;
+        v->rattle_ph += v->rattle_inc * (float)eff_frames;
         if (v->rattle_ph >= 1.0f) v->rattle_ph -= 1.0f;
         v->rattle_gain = 1.0f - v->rattle_depth *
                          (0.5f + 0.5f * dsp_sine(v->rattle_ph));
@@ -646,15 +691,11 @@ static ENGINE_RAMFUNC_HI void drums2_prepare(void *state, uint32_t frames, const
         float f0, f1;
 
         if (e1 > 0.0f) {
-            v->pitch_env *= (frames == 32u) ? v->pitch_coef32
-                          : (frames == 64u) ? (v->pitch_coef32 * v->pitch_coef32)
-                                            : dsp_pow_int(v->pitch_coef, frames);
+            v->pitch_env *= drm_pow_block(v->pitch_coef, v->pitch_coef32, eff_frames);
             if (v->pitch_env < 1.0e-5f) v->pitch_env = 0.0f;
         }
         if (e2 > 0.0f) {
-            v->dip_env *= (frames == 32u) ? v->dip_coef32
-                        : (frames == 64u) ? (v->dip_coef32 * v->dip_coef32)
-                                          : dsp_pow_int(v->dip_coef, frames);
+            v->dip_env *= drm_pow_block(v->dip_coef, v->dip_coef32, eff_frames);
             if (v->dip_env < 1.0e-5f) v->dip_env = 0.0f;
         }
         e1b = v->pitch_env;
@@ -677,24 +718,32 @@ static ENGINE_RAMFUNC_HI void drums2_prepare(void *state, uint32_t frames, const
             int32_t i1 = (int32_t)(f1 * v->inv_sr * DRM_TWO32);
 
             v->body_inc = (uint32_t)i0;
-            v->body_inc_step = (frames == 32u) ? ((i1 - i0) >> 5)
-                             : (frames == 64u) ? ((i1 - i0) >> 6)
-                                               : ((i1 - i0) / (int32_t)frames);
+            v->body_inc_step = (eff_frames == 32u) ? ((i1 - i0) >> 5)
+                             : (eff_frames == 64u) ? ((i1 - i0) >> 6)
+                                                   : ((i1 - i0) / (int32_t)eff_frames);
         }
         if (v->body2_on) {
             float r = v->body2_ratio;
-            int32_t j0 = (int32_t)(f0 * r * v->inv_sr * DRM_TWO32);
-            int32_t j1 = (int32_t)(f1 * r * v->inv_sr * DRM_TWO32);
+            float f0_2 = f0 * r;
+            float f1_2 = f1 * r;
+            float max_f = v->sr * 0.45f;
+            int32_t j0, j1;
+
+            if (f0_2 > max_f) f0_2 = max_f;
+            if (f1_2 > max_f) f1_2 = max_f;
+            j0 = (int32_t)(f0_2 * v->inv_sr * DRM_TWO32);
+            j1 = (int32_t)(f1_2 * v->inv_sr * DRM_TWO32);
 
             v->body_inc2 = (uint32_t)j0;
-            v->body_inc2_step = (frames == 32u) ? ((j1 - j0) >> 5)
-                              : (frames == 64u) ? ((j1 - j0) >> 6)
-                                                : ((j1 - j0) / (int32_t)frames);
+            v->body_inc2_step = (eff_frames == 32u) ? ((j1 - j0) >> 5)
+                              : (eff_frames == 64u) ? ((j1 - j0) >> 6)
+                                                    : ((j1 - j0) / (int32_t)eff_frames);
         }
     }
 
     if (v->body_raw <= 0.0f && v->noise_raw <= 0.0f &&
-        v->click_amp <= 0.0f && v->flam_left == 0u && v->delay == 0u)
+        v->click_amp <= 0.0f && v->flam_left == 0u && v->delay == 0u &&
+        v->burst_left == 0u)
         v->active = 0;
 }
 
@@ -849,6 +898,21 @@ static ENGINE_RAMFUNC_HI void drm_body_add(drums2_voice_t *v,
         }
         v->fm_idx_start = idx;
         v->fm_prev = fm_prev;
+    } else if (v->body2_on && v->harm2x && v->harm2_amt > 0.0f) {
+        const float b2lvl = v->body2_lvl;
+        const float h2 = v->harm2_amt;
+
+        for (i = 0; i < frames; i++) {
+            float body = dsp_sine_u32(ph) * 0.72f +
+                         dsp_sine_u32(ph2) * b2lvl +
+                         dsp_sine_u32(ph << 1) * h2;
+            dst[i] += body * ga;
+            ga += gs;
+            ph += inc;
+            inc = (uint32_t)((int32_t)inc + inc_step);
+            ph2 += inc2;
+            inc2 = (uint32_t)((int32_t)inc2 + inc2_step);
+        }
     } else if (v->body2_on) {
         const float b2lvl = v->body2_lvl;
 
@@ -1309,8 +1373,18 @@ static ENGINE_RAMFUNC_HI void drm_render(void *state, float *restrict out,
     float body_gain = dsp_clampf(p[DRUM_PARAM_BODY_LVL], 0.0f, 1.0f);
     float noise_gain = dsp_clampf(p[DRUM_PARAM_NOISE_LVL], 0.0f, 1.0f);
     float click_gain = dsp_clampf(p[DRUM_PARAM_CLICK_LVL], 0.0f, 1.0f);
-    float gain = v->fading ? (v->gain * v->fade) : v->gain;
+    const int fading = v->fading != 0u;
+    float gain = v->gain;
+    float fg = fading ? (v->fade_start * v->gain) : 0.0f;
+    float fg_step = 0.0f;
     const int shaped = (v->drive_on || v->grit_on);
+
+    if (fading && frames > 0u) {
+        float inv_f = (frames == ENGINE_BLOCK_FRAMES)
+                          ? (1.0f / (float)ENGINE_BLOCK_FRAMES)
+                          : dsp_lut_recip((float)frames);
+        fg_step = (v->fade - v->fade_start) * v->gain * inv_f;
+    }
 
     if (v->delay > 0u) {
         uint32_t skip = v->delay;
@@ -1319,6 +1393,7 @@ static ENGINE_RAMFUNC_HI void drm_render(void *state, float *restrict out,
         v->delay -= (uint16_t)skip;
         out += skip;
         frames -= skip;
+        fg += fg_step * (float)skip;
         if (frames == 0u) return;
     }
 
@@ -1330,8 +1405,9 @@ static ENGINE_RAMFUNC_HI void drm_render(void *state, float *restrict out,
         int body_active = (v->body_on && (amp > 0.0f || amp_step != 0.0f));
         int noise_active = (v->noise_on && (namp > 0.0f || namp_step != 0.0f));
         int click_active = (v->click_on && camp > 0.0f);
-        const int use_sbuf = (shaped || v->atk_left != 0u);
+        const int use_sbuf = (shaped || v->atk_left != 0u || fading);
         float sbuf[32];
+        float fbuf[32];
         float *dst = out;
         float pre_gain = gain;
 
@@ -1339,6 +1415,7 @@ static ENGINE_RAMFUNC_HI void drm_render(void *state, float *restrict out,
         if (!body_active && !noise_active && !click_active) {
             out += n;
             frames -= n;
+            fg += fg_step * (float)n;
             continue;
         }
 #endif
@@ -1373,7 +1450,7 @@ static ENGINE_RAMFUNC_HI void drm_render(void *state, float *restrict out,
             v->rng.state = rs;
             v->click_lp = clp;
             v->click_impulse = 0.0f;
-            if (camp < 1.0e-5f) { camp = 0.0f; v->click_on = 0; }
+            if (camp < 1.0e-5f) camp = 0.0f;
             v->click_amp = camp;
         }
 
@@ -1406,7 +1483,19 @@ static ENGINE_RAMFUNC_HI void drm_render(void *state, float *restrict out,
             v->atk_left = atk_left;
         }
 
-        if (shaped) {
+        if (fading) {
+            const float *fsrc = sbuf;
+
+            if (shaped) {
+                for (uint32_t i = 0; i < n; i++) fbuf[i] = 0.0f;
+                drm_drive_grit_out(v, sbuf, fbuf, n, 1.0f);
+                fsrc = fbuf;
+            }
+            for (uint32_t i = 0; i < n; i++) {
+                out[i] += fsrc[i] * fg;
+                fg += fg_step;
+            }
+        } else if (shaped) {
             drm_drive_grit_out(v, sbuf, out, n, gain);
         } else if (use_sbuf) {
             for (uint32_t i = 0; i < n; i++) out[i] += sbuf[i] * gain;
@@ -1442,7 +1531,7 @@ static float drums2_level(const void *state)
 static int drums2_done(const void *state)
 {
     const drums2_voice_t *v = state;
-    return !v->active;
+    return !v->active || (v->fading && v->fade <= 0.0f);
 }
 
 static void drums2_set_param(float *params, int id, float value)

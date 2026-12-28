@@ -314,6 +314,21 @@ bt_value_takeover_t g_bt_takeover;
 char g_status[40];
 
 int ui_sound_choice_open(void) { return 0; }
+static uint8_t s_sound_engine_chosen[PROJ_TRACKS];
+static uint8_t s_sound_preset_chosen[PROJ_TRACKS];
+int ui_sound_engine_chosen(int track)
+{
+    return (track >= 0 && track < PROJ_TRACKS) ? s_sound_engine_chosen[track] : 1;
+}
+void ui_sound_set_preset_chosen(int track, int chosen)
+{
+    if (track >= 0 && track < PROJ_TRACKS) {
+        if (chosen) s_sound_engine_chosen[track] = 1u;
+        s_sound_preset_chosen[track] = chosen ? 1u : 0u;
+    }
+}
+int proj_swap_apply(int is_redo) { (void)is_redo; return -1; }
+void led_frame_invalidate(void) {}
 
 uint32_t hal_millis(void) { return 0u; }
 
@@ -1048,6 +1063,42 @@ static void test_autom_board(void)
     CHECK(u1_knob_mode_turn(5, 1, 0) == 0 &&
           fabsf(proj_get()->tempo - 120.0f) < 1.0e-4f,
           "AUTOM board: K5 no longer edits TEMPO");
+
+    /* Sweep: with a lane on the pattern, every mapped knob changes what
+     * its cell shows (no dead knob left by the removed lane fields). */
+    {
+        proj_lane_t *lane;
+        int k, li, mapped = 0;
+
+        li = proj_lane_add(s_rec_pat, PROJ_DEST_PAN, 0);
+        lane = proj_lane_get(s_rec_pat, li);
+        CHECK(lane != NULL, "AUTOM sweep: a lane");
+        if (lane) proj_lane_event_add(lane, 0, 0.25f);
+        s_rec_pat->used = 1;
+        for (k = 0; k < 15; k++) {
+            char before[sizeof out[k].value];
+            int dir = 1;
+
+            u1_knob_mode_slots(0, out);
+            if (!out[k].mapped) continue;
+            mapped++;
+            memcpy(before, out[k].value, sizeof before);
+            if (u1_knob_mode_turn(k, dir, 0) != 1 ||
+                (u1_knob_mode_slots(0, out),
+                 strcmp(out[k].value, before) == 0)) {
+                dir = -1;
+                (void)u1_knob_mode_turn(k, dir, 0);
+                u1_knob_mode_slots(0, out);
+            }
+            CHECK(strcmp(out[k].value, before) != 0,
+                  "AUTOM sweep: every mapped knob changes its cell");
+            if (strcmp(out[k].value, before) == 0)
+                fprintf(stderr, "  sweep: K%d %s stuck at %s\n", k,
+                        out[k].label, before);
+            (void)u1_knob_mode_turn(k, -dir, 0);
+        }
+        CHECK(mapped >= 4, "AUTOM sweep: the four cells are mapped");
+    }
     s_rec_pat = NULL;
 }
 
@@ -1147,18 +1198,16 @@ static void test_twist_bypasses_lane(void)
     CHECK(lane->count == 2u && !autom_bypassed(0, PROJ_DEST_PAN, 0),
           "recording re-engages the lane it writes");
 
-    /* A default-only lane (no events yet) is still a lane the twist takes
-     * over; otherwise the loop wrap would snap the knob back. */
+    /* A lane with no events sends nothing, so there is nothing for a
+     * twist to take over: no bypass, no toast. */
     {
         int di = proj_lane_add(&s_rec_store, PROJ_DEST_SEND_A, 0);
-        proj_lane_t *dl = proj_lane_get(&s_rec_store, di);
 
-        dl->has_default = 1;
-        dl->def = 0.3f;
+        CHECK(di >= 0, "empty lane added");
         g_u1.rec_recording = 0;
         u3_record_autom(0, PROJ_DEST_SEND_A, 0, 0.8f);
-        CHECK(autom_bypassed(0, PROJ_DEST_SEND_A, 0),
-              "a default-only lane can be bypassed");
+        CHECK(!autom_bypassed(0, PROJ_DEST_SEND_A, 0),
+              "an empty lane is not bypassed");
     }
 
     g_u1.rec_recording = 0;
@@ -1263,6 +1312,235 @@ static void test_knob_wake_filter(void)
           "wake: a 2-step reversal passes at once");
 }
 
+extern uint32_t u1_knob_slot_rebuilds_test(void);
+extern void u1_knob_slot_rebuilds_reset_test(void);
+
+/* Regression coverage for BACKLOG #11/#12 across EVERY mode/page/overlay,
+ * Task 3 slot rebuild counts, pages-1/2/3/13/15, store-2, and input-5. */
+static void test_shift_map_all_screens_and_sweeps(void)
+{
+    ui_knob_slot_t *out = g_u1_knob_slots;
+    proj_project_t *p = proj_get();
+
+    memset(&g_u1, 0, sizeof g_u1);
+    proj_init(p);
+    g_u1.track = 0;
+
+    /* 1. Non-board overlays & carousels MUST report u1_knob_board_live() == 0
+     * so Shift-hold never opens an empty/13-blank-tile Shift map. */
+    s_overlay = U4_OV_PROJECT;
+    CHECK(!u1_knob_board_live(), "Shift-map: PROJECT has no live dial board");
+    s_overlay = U4_OV_TEXTENTRY;
+    CHECK(!u1_knob_board_live(), "Shift-map: TEXTENTRY has no live dial board");
+
+    s_overlay = U4_OV_MOD;
+    ui_mod_enter(&g_ui_ctx);
+    CHECK(ui_mod_page() == UI_MOD_PAGE_MATRIX && !u1_knob_board_live(),
+          "BACKLOG #11: MOD MATRIX has no live dial board");
+    ui_mod_button(&g_ui_ctx, UI_BTN_PAGE_DOWN, true);
+    CHECK(ui_mod_page() == UI_MOD_PAGE_KNOBS && u1_knob_board_live(),
+          "MOD KNOBS has a live dial board");
+
+    s_overlay = U4_OV_MASTER;
+    ui_fxpage_reset();
+    ui_fxpage_enter(&g_ui_ctx);
+    CHECK(ui_fxpage_level() == 0 && !u1_knob_board_live(),
+          "Shift-map: MASTER FX Carousel 1 has no live dial board");
+    ui_fxpage_button(&g_ui_ctx, UI_BTN_ENC, true); /* root=0 -> Carousel 2 */
+    CHECK(ui_fxpage_level() == 1 && !u1_knob_board_live(),
+          "Shift-map: MASTER FX Carousel 2 has no live dial board");
+    kd_open_board(UI_FX_BOARD_DUCKER);
+    CHECK(ui_fxpage_level() == 2 && u1_knob_board_live(),
+          "BACKLOG #12: MASTER FX DUCKER has a live dial board");
+
+    /* 2. Modes with carousels / non-board pages / open modals. */
+    s_overlay = U4_OV_NONE;
+    g_u1.mode = UI_MODE_SONG;
+    g_u1.page = UI_SONG_PAGE_ARRANGE;
+    CHECK(!u1_knob_board_live(), "Shift-map: SONG ARRANGE has no live dial board");
+    g_u1.page = UI_SONG_PAGE_KNOBS;
+    CHECK(u1_knob_board_live(), "Shift-map: SONG KNOBS has a live dial board");
+
+    /* SONG page 2 + Shift: K0=CUE, K5=TEMPO (no uninit stack read, pages-1). */
+    u1_knob_mode_slots(1, out);
+    CHECK(out[0].mapped && strcmp(out[0].label, "CUE") == 0,
+          "pages-1: SONG page 2 Shift K0 is CUE");
+    CHECK(out[5].mapped && strcmp(out[5].label, "TEMPO") == 0,
+          "pages-1: SONG page 2 Shift K5 is deterministic TEMPO");
+
+    g_u1.mode = UI_MODE_SOUND;
+    g_u1.page = 0;
+    CHECK(!u1_knob_board_live(), "Shift-map: SOUND START carousel has no board");
+    g_u1.page = 1;
+    CHECK(u1_knob_board_live(), "Shift-map: SOUND board page 1 is live");
+
+    g_u1.mode = UI_MODE_STEP;
+    g_u1.page = 0;
+    gen_board_init();
+    step_lane_init();
+    CHECK(gen_board_carousel_open() && !u1_knob_board_live(),
+          "Shift-map: STEP SOURCE carousel has no live dial board");
+    gen_board_carousel_toggle(0);
+    CHECK(!gen_board_carousel_open() && u1_knob_board_live(),
+          "Shift-map: STEP board is live after closing carousel");
+
+    g_u1.mode = UI_MODE_SYSTEM;
+    ui_system_enter(&g_ui_ctx);
+    CHECK(u1_knob_board_live(), "Shift-map: SYSTEM board is live when no modal");
+    /* Open ROOT choice modal -> Shift map must stay closed! */
+    g_ui_ctx.hl = 0;
+    ui_system_button(&g_ui_ctx, UI_BTN_ENC, true);
+    CHECK(ui_settings_modal_open() && !u1_knob_board_live(),
+          "Shift-map: SYSTEM choice modal suppresses Shift map");
+    ui_system_button(&g_ui_ctx, UI_BTN_FILL, true);
+    CHECK(!ui_settings_modal_open() && u1_knob_board_live(),
+          "Shift-map: closing SYSTEM modal restores live board");
+
+    /* SYSTEM push-only action tiles (K3 RESET, K4 FW UPD) stay silent on turn. */
+    g_bt_takeover.active = false;
+    g_u1_hl_knob = -1;
+    u1_apply_knob_turn(3, 0, 1, 1, 0, 0.0f);
+    CHECK(!g_bt_takeover.active,
+          "pages-13: SYSTEM RESET action knob does not fire bogus popup");
+    u1_apply_knob_turn(4, 0, 1, 1, 0, 0.0f);
+    CHECK(!g_bt_takeover.active,
+          "pages-13: SYSTEM FW UPD action knob does not fire bogus popup");
+
+    /* 3. KNOB SWEEP RULE: sweep all 15 knobs (+ Shift) on touched modes/overlays
+     * verifying Shift+knob ALWAYS sets g_u1_shift_map_block = 1 and never opens
+     * an empty overlay. */
+    {
+        static const struct { u4_overlay_t ov; int mode; int page; } sweep[] = {
+            { U4_OV_NONE,   UI_MODE_STEP,     0 },
+            { U4_OV_NONE,   UI_MODE_MIX,      0 },
+            { U4_OV_NONE,   UI_MODE_AUTOM,    0 },
+            { U4_OV_NONE,   UI_MODE_FILTER,   0 },
+            { U4_OV_NONE,   UI_MODE_MIDI,     0 },
+            { U4_OV_NONE,   UI_MODE_SYNC,     0 },
+            { U4_OV_NONE,   UI_MODE_RECSETUP, 0 },
+            { U4_OV_NONE,   UI_MODE_DISPLAY,  0 },
+            { U4_OV_NONE,   UI_MODE_SYSTEM,   0 },
+            { U4_OV_NONE,   UI_MODE_SESSION,  UI_SESSION_PAGE_CLIPS },
+            { U4_OV_NONE,   UI_MODE_SESSION,  UI_SESSION_PAGE_PATTERNS },
+            { U4_OV_NONE,   UI_MODE_SONG,     UI_SONG_PAGE_KNOBS },
+            { U4_OV_MOD,    UI_MODE_SOUND,    0 },
+            { U4_OV_MASTER, UI_MODE_SOUND,    0 },
+        };
+        for (unsigned s = 0; s < sizeof sweep / sizeof sweep[0]; s++) {
+            s_overlay = sweep[s].ov;
+            g_u1.mode = sweep[s].mode;
+            g_u1.page = sweep[s].page;
+            if (s_overlay == U4_OV_MASTER) kd_open_board(UI_FX_BOARD_DUCKER);
+            if (s_overlay == U4_OV_MOD) {
+                ui_mod_enter(&g_ui_ctx);
+                ui_mod_button(&g_ui_ctx, UI_BTN_PAGE_DOWN, true);
+            }
+            for (int k = 0; k < 15; k++) {
+                g_u1_shift_map_block = 0;
+                u1_apply_knob_turn(k, 1, 1, 1, 0, 0.0f);
+                CHECK(g_u1_shift_map_block == 1,
+                      "knob-sweep: Shift+knob always blocks Shift map");
+            }
+        }
+        s_overlay = U4_OV_NONE;
+    }
+
+    /* 4. STEP STEPS range metadata (input-5B / step-midi bbfae28): real 1..256 range. */
+    g_u1.mode = UI_MODE_STEP;
+    g_u1.page = 0;
+    u1_knob_mode_slots(0, out);
+    CHECK(out[STEP_PARAM_STEPS].min == 1.0f &&
+          out[STEP_PARAM_STEPS].max == 256.0f &&
+          out[STEP_PARAM_STEPS].kind == UI_CELL_CONTINUOUS &&
+          ui_step_knob_disc(STEP_PARAM_STEPS, 0) == 0,
+          "input-5: STEP STEPS exposes real 1..256 range (not div=3)");
+
+    /* 5. pages-2 / store-2: u1_sync_project_state() preserves mute/solo and
+     * sets focus_track = -1, using only 2 slot rebuilds (not 30!). */
+    proj_init(p);
+    p->track[2].muted = 1u;
+    p->track[5].soloed = 1u;
+    u1_knob_slot_rebuilds_reset_test();
+    u1_sync_project_state();
+    CHECK((g_u1.mix_mute_mask & (1u << 2)) != 0u &&
+          (g_u1.mix_solo_mask & (1u << 5)) != 0u,
+          "pages-2/store-2: u1_sync_project_state() restores saved mute/solo");
+    CHECK(g_ui_ctx.focus_track == -1,
+          "store-2: u1_sync_project_state() resets focus_track to -1");
+    CHECK(u1_knob_slot_rebuilds_test() <= 2u,
+          "Task 3: u1_sync_project_state() uses <= 2 slot rebuilds (was 30)");
+
+    /* 6. Task 3: u1_apply_knob_turn() rebuilds slots only ONCE (no duplicate
+     * u1_knob_hl_follow() rebuild). */
+    g_u1.mode = UI_MODE_MIX;
+    u1_knob_slot_rebuilds_reset_test();
+    u1_apply_knob_turn(0, 0, 1, 1, 0, 0.0f);
+    CHECK(u1_knob_slot_rebuilds_test() == 1u,
+          "Task 3: u1_apply_knob_turn() does 1 slot rebuild (was 2)");
+
+    /* 7. Stale slot cache invalidation when GEN source changes (EUCLID -> ARP)
+     * while popup is active. */
+    g_u1.mode = UI_MODE_STEP;
+    g_u1.page = 0;
+    g_track = 0;
+    proj_init(p);
+    gen_board_init();
+    gen_board_carousel_toggle(0);
+    (void)seq_ugen_set_source(p, 0, (int)p->track[0].active, GEN_SRC_EUCLID, 1);
+    u1_apply_knob_turn(0, 0, 1, 1, 0, 0.0f);
+    (void)seq_ugen_set_source(p, 0, (int)p->track[0].active, GEN_SRC_ARP, 1);
+    CHECK(!u1_knob_slots_fresh_for_popup(0, g_bt_takeover.last_turn_ms),
+          "slot cache: GEN source change invalidates cached popup slots");
+
+    /* 8. sound-5 / undo safety: UNDO on an unassigned track MUST NOT silently
+     * arm/unmute it, while UNDO of an engine switch on an assigned track DOES
+     * re-arm the restored engine. */
+    {
+        engine_config_t ec = { .sample_rate = 44100.0f, .max_voices = 16 };
+        int fm = engine_type_find("fm");
+        int wt = engine_type_find("wavetable");
+
+        memset(&g_ses, 0, sizeof g_ses);
+        proj_init(p);
+        CHECK(engine_init(&g_engine, &ec) == 0, "undo: engine init");
+        composer_undo_init();
+        composer_undo_attach(&g_engine, &g_la.seq, &g_fx);
+        u1_sync_project_state();
+        g_track = 2;
+        g_track_armed[2] = 0u;
+        s_sound_engine_chosen[2] = 0u;
+        s_sound_preset_chosen[2] = 0u;
+        /* Unassigned T03 MIX VOL edit -> UNDO must leave T03 disarmed. */
+        composer_undo_push_track(2, 0u, "LEVEL");
+        p->track[2].level = 1.0f;
+        u3_apply_undo_redo(0);
+        CHECK(g_track_armed[2] == 0u && s_sound_preset_chosen[2] == 0u,
+              "undo: unassigned track MIX edit UNDO stays disarmed");
+        /* Assigned T03 switched FM -> WT (disarmed awaiting preset) -> UNDO
+         * must restore FM and re-arm T03. */
+        composer_undo_init();
+        composer_undo_attach(&g_engine, &g_la.seq, &g_fx);
+        s_sound_engine_chosen[2] = 1u;
+        s_sound_preset_chosen[2] = 1u;
+        g_track_armed[2] = 1u;
+        engine_set_type(&g_engine, 2, fm);
+        p->track[2].type = (uint8_t)fm;
+        p->track[2].engine = (uint8_t)fm;
+        composer_undo_push_track(2, 0u, "ENGINE");
+        engine_set_type(&g_engine, 2, wt);
+        p->track[2].type = (uint8_t)wt;
+        p->track[2].engine = (uint8_t)wt;
+        g_track_armed[2] = 0u;
+        s_sound_preset_chosen[2] = 0u;
+        u3_apply_undo_redo(0);
+        CHECK((int)g_engine.tracks[2].type == fm &&
+              g_track_armed[2] == 1u && s_sound_preset_chosen[2] == 1u,
+              "sound-5: UNDO of engine switch on assigned track re-arms it");
+        g_track = 0;
+        g_track_armed[2] = 1u;
+    }
+}
+
 int main(void)
 {
     test_knob_wake_filter();
@@ -1281,6 +1559,7 @@ int main(void)
     test_sync_unstored_sound();
     test_step_board();
     test_gen_board_dispatch();
+    test_shift_map_all_screens_and_sweeps();
     printf("test_knob_dispatch: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

@@ -167,15 +167,21 @@ int hal_keypad_poll(void) { return 0; }
 void hal_leds_brightness(uint8_t b) { (void)b; }
 void led_frame_invalidate(void) { s_led_inval++; }
 int track_type(void) { return 0; }
-void u2_request_pat_sync(int track) { (void)track; }
+static int s_pat_sync_n;
+void u2_request_pat_sync(int track) { (void)track; s_pat_sync_n++; }
 void seq_cmd_push_extra(void) {}
 static int s_ensure_n, s_ensure_track;
+static int s_tempo_reset_n, s_mute_cmd_n;
 int seq_cmd_push(uint8_t type, uint8_t scope, uint16_t a, uint16_t b, float v)
 {
     (void)a; (void)b; (void)v;
     if (type == CMD_SES_CLIP_ENSURE) {
         s_ensure_n++;
         s_ensure_track = scope;
+    } else if (type == CMD_SEQ_TEMPO) {
+        s_tempo_reset_n++;
+    } else if (type == CMD_TRACK_MUTE) {
+        s_mute_cmd_n++;
     }
     return 0;
 }
@@ -196,11 +202,17 @@ static int s_turn_n, s_turn_knob, s_turn_delta, s_turn_shift, s_turn_fine;
 void u1_encoder_takeover(int cell)
 {
     if (g_u1.mode == UI_MODE_STEP) g_u1_hl_knob = (int8_t)cell;
+    g_bt_takeover.active = true;
 }
+static int s_apply_n, s_apply_knob, s_apply_delta, s_apply_fine;
 void u1_apply_knob_turn(int knob, int shift, int delta, int fire, int ghost,
                         float g)
 {
-    (void)knob; (void)shift; (void)delta; (void)fire; (void)ghost; (void)g;
+    (void)shift; (void)fire; (void)ghost; (void)g;
+    s_apply_n++;
+    s_apply_knob = knob;
+    s_apply_delta = delta;
+    s_apply_fine = g_ui_ctx.fine;
 }
 int g_fx_follow_track = -1;
 void ui_fxpage_enter(ui_ctx_t *c) { (void)c; }
@@ -214,10 +226,30 @@ int ui_fxpage_clear(ui_ctx_t *c) { (void)c; return 0; }
 int ui_sound_page_count(const ui_ctx_t *c) { (void)c; return 3; }
 int ui_sound_engine_chosen(int track) { (void)track; return 1; }
 int ui_sound_preset_chosen(int track) { (void)track; return 1; }
-int ui_sound_is_preset_page(const ui_ctx_t *c) { (void)c; return 0; }
+static int s_snd_preset_page, s_snd_choice_open, s_rack_page, s_rack_mode;
+static int s_snd_btn_fill, s_snd_btn_save, s_rand_calls, s_rand_mutate;
+int ui_sound_is_preset_page(const ui_ctx_t *c) { (void)c; return s_snd_preset_page; }
+int ui_sound_choice_open(void) { return s_snd_choice_open; }
+int ui_sample_rack_page(const ui_ctx_t *c) { (void)c; return s_rack_page; }
+int ui_sample_rack_mode(void) { return s_rack_mode; }
+void ui_sound_draw(ui_ctx_t *c) { (void)c; }
+void ui_sound_button(ui_ctx_t *c, int b, bool dn)
+{
+    (void)c;
+    if (!dn) return;
+    if (b == UI_BTN_FILL) s_snd_btn_fill++;
+    if (b == UI_BTN_SAVE) s_snd_btn_save++;
+}
+void ui_randomize_page(ui_ctx_t *c, int mutate)
+{
+    (void)c;
+    s_rand_calls++;
+    s_rand_mutate = mutate;
+}
 void ui_sound_leave_choice(ui_ctx_t *c) { (void)c; }
-/* No screen in these tests frees K0/K5 for its own board. */
-int u1_core_knobs(void) { return 0; }
+/* Configurable per test; 0 = frame owns K0/K5, 1 = screen owns K0/K5. */
+static int s_core_knobs;
+int u1_core_knobs(void) { return s_core_knobs; }
 int ui_sound_first_cell(const ui_ctx_t *c, int bank)
 {
     (void)c; (void)bank; return 0;
@@ -254,9 +286,11 @@ void u3_record_autom(int tr, int kind, uint16_t addr, float norm_01)
 }
 void u3_start_live_rec_pass(void) {}
 void u3_stop_live_rec_pass(void) {}
-void u3_start_transport_or_count_in(void) {}
+static int s_start_xport_n;
+void u3_start_transport_or_count_in(void) { s_start_xport_n++; }
 void ui_backend_hal_set_brightness(int b) { (void)b; }
-bool ui_textentry_active(void) { return false; }
+static bool s_te_active;
+bool ui_textentry_active(void) { return s_te_active; }
 void ui_textentry_close(void) {}
 void ui_textentry_draw(ui_ctx_t *c) { (void)c; }
 void ui_textentry_encoder(ui_ctx_t *c, int d) { (void)c; (void)d; }
@@ -264,7 +298,14 @@ void ui_textentry_pad(ui_ctx_t *c, int r, int col, int v, bool dn)
 {
     (void)c; (void)r; (void)col; (void)v; (void)dn;
 }
-void ui_textentry_button(ui_ctx_t *c, int b, bool dn) { (void)c; (void)b; (void)dn; }
+static int s_te_btn_save, s_te_btn_play;
+void ui_textentry_button(ui_ctx_t *c, int b, bool dn)
+{
+    (void)c;
+    if (!dn) return;
+    if (b == UI_BTN_SAVE) s_te_btn_save++;
+    if (b == UI_BTN_PLAY) s_te_btn_play++;
+}
 void ui_textentry_leds(ui_ctx_t *c, uint8_t led[8][16]) { (void)c; (void)led; }
 void ui_textentry_open(const char *title, const char *initial, int max_len,
                        ui_textentry_charset_t charset,
@@ -399,6 +440,10 @@ static void reset(void)
     memset(&g_cmd, 0, sizeof g_cmd);
     memset(&g_seq_cmd, 0, sizeof g_seq_cmd);
     memset(&g_u4_lane_clip, 0, sizeof g_u4_lane_clip);
+    memset(&g_bt_takeover, 0, sizeof g_bt_takeover);
+    memset(&g_u1_choice, 0, sizeof g_u1_choice);
+    g_u1_hl_knob = -1;
+    g_u1_hl_knob_shift = 0;
     composer_undo_init();
     composer_undo_set_clock(undo_clock);
     s_undo_now_ms = 1000u;
@@ -918,21 +963,17 @@ static void test_autom_bypass_cell(void)
     g_track = 0;
     g_u1.autom_lane = (uint8_t)li;
     g_u1.hl_index = 0;
-    g_u1.autom_menu_open = 0;
     g_u1_hl_knob = -1;                /* nav rows, not a knob cell */
     g_u1_hl_knob_shift = 0;
     autom_bypass_clear_all();
 
     u1_nav_adjust(0, 1, 0);           /* encoder push on LANE */
-    CHECK(g_u1.autom_menu_open == 0, "LANE push no longer opens a lane menu");
     CHECK(g_u1.hl_index == 0, "LANE push leaves the highlight on LANE");
-    lane->mute = 1;
 
     g_u1.hl_index = 3;
     u1_nav_adjust(1, 0, 0);           /* turn right */
     CHECK(autom_bypassed(0, PROJ_DEST_PAN, 0),
           "BYPASS right turn takes the destination over");
-    CHECK(lane->mute == 1, "BYPASS leaves MUTE alone");
     u1_nav_adjust(0, 1, 0);           /* push toggles back */
     CHECK(!autom_bypassed(0, PROJ_DEST_PAN, 0),
           "BYPASS push re-engages the destination");
@@ -1209,6 +1250,412 @@ static void test_step_enc_fine_and_multi_select(void)
           "quick encoder click on LENGTH without twist still clears selection");
 }
 
+/* step-12: a STEP pad held while the pads go to another page (or an
+ * overlay) never sends its release to STEP; back on STEP every other row
+ * must still place notes and the phantom pad must not paint. */
+static void pad_edge(int row, int col, int down)
+{
+    hal_event ev;
+
+    memset(&ev, 0, sizeof ev);
+    ev.id = row * 20 + col;
+    ev.value = down;
+    pad_event(&ev);
+}
+
+static void test_step_gesture_survives_page_trip(void)
+{
+    reset();
+    if (step_lane_view(0, 0) != STEP_VIEW_LANES)
+        (void)step_lane_toggle_view(0, 0);
+    if (step_lane_view(1, 0) != STEP_VIEW_LANES)
+        (void)step_lane_toggle_view(1, 0);
+    step_lane_init();
+    step_lane_enter(0, pat());
+    pad_edge(0, 3, 1);          /* hold a STEP pad */
+    pad(1, 19);                 /* SOUND page */
+    pad_edge(0, 3, 0);          /* released on SOUND */
+    pad(0, 19);                 /* back to STEP */
+    CHECK(g_u1.mode == UI_MODE_STEP, "back on STEP");
+    pad(2, 5);
+    CHECK(step_lane_on(0, 2, 5), "row 2 places a note after the page trip");
+    pad(0, 7);
+    CHECK(step_lane_on(0, 0, 7) && !step_lane_on(0, 0, 3),
+          "row 0 taps its own pad, no paint from the phantom pad");
+
+    /* The same through an overlay: FX opens over STEP, the release goes
+     * to the overlay. */
+    pad_edge(4, 2, 1);
+    pad(6, 18);                 /* FX overlay */
+    pad_edge(4, 2, 0);
+    pad(6, 18);                 /* FX closes */
+    pad(5, 9);
+    CHECK(step_lane_on(0, 5, 9) && !step_lane_on(0, 4, 2),
+          "rows answer after an overlay trip");
+
+    /* Holding a pad across a track switch must drop s_pad_step so the
+     * release does not land on the new track. */
+    proj_pattern_set_length(u2_active_pattern(0), 32u * PROJ_STEP_TICKS);
+    step_lane_invalidate();
+    step_lane_enter(0, u2_active_pattern(0));
+    g_u1.step_first = 16;
+    pad_edge(1, 4, 1);          /* held on Track 0 at abs_step=20 */
+    pad(1, 16);                 /* T02: switch to Track 1 */
+    CHECK(g_track == 1, "switched to Track 1");
+    pad_edge(1, 4, 0);          /* release after track switch */
+    CHECK(!step_lane_on(1, 1, 20) && !step_lane_on(1, 1, 4),
+          "track switch drops stale s_pad_step so release does not edit T02");
+    /* step-16: select_track() on STEP must reload s_lane before publish so
+     * g_u1.step_grid_mask reflects Track 1's pattern immediately. */
+    {
+        proj_pattern_t *p1 = u2_active_pattern(1);
+
+        reset();
+        step_lane_init();
+        add_step(p1, 4u * PROJ_STEP_TICKS, 64);
+        select_track(1);
+        CHECK((g_u1.step_grid_mask[0] & (1u << 4)) != 0,
+              "select_track() reloads s_lane before step_lane_publish");
+        step_lane_init();
+    }
+}
+
+/* step-18 + input-9 + seq-17 pt 2:
+ * (1) GEN encoder push must not activate fake Step Lock.
+ * (2) Shift+ENC and Hold-ENC+Twist keep g_u1_hl_knob across takeover.
+ * (3) u1_reset_knob_default resets K5 TEMPO only when !u1_core_knobs(), and
+ *     retired Shift+K5 never emits CMD_TRACK_MUTE. */
+static void test_gen_push_and_enc_takeover(void)
+{
+    reset();
+    step_lane_init();
+    s_gen_active = 1;
+    g_u1.mode = UI_MODE_STEP;
+    u1_nav_adjust(0, 1, 0);
+    CHECK(step_lane_sel_count(0) == 0 && g_u1.step_held_row == -1,
+          "GEN encoder push does not activate fake Step Lock");
+
+    /* Shift+ENC on GEN K5 (ALGO 1) with u1_core_knobs()=1 must NOT reset
+     * global TEMPO (120 BPM). */
+    s_core_knobs = 1;
+    s_tempo_reset_n = 0;
+    s_apply_n = 0;
+    g_u1_hl_knob = 5;
+    g_u1_hl_knob_shift = 0;
+    g_bt_takeover.active = true;
+    press(BTN_SHIFT, 1);
+    press(BTN_ENC, 1);
+    press(BTN_ENC, 0);
+    press(BTN_SHIFT, 0);
+    CHECK(s_tempo_reset_n == 0 && s_apply_n > 0 && s_apply_knob == 5,
+          "GEN Shift+ENC on K5 resets page knob, never global TEMPO");
+
+    /* Non-core screen (u1_core_knobs()=0): Shift+ENC on K5 resets TEMPO,
+     * and retired Shift+K5 layer (g_u1_hl_knob_shift=1) never pushes MUTE. */
+    s_core_knobs = 0;
+    s_tempo_reset_n = 0;
+    s_mute_cmd_n = 0;
+    g_u1_hl_knob = 5;
+    g_u1_hl_knob_shift = 0;
+    g_bt_takeover.active = true;
+    press(BTN_SHIFT, 1);
+    press(BTN_ENC, 1);
+    press(BTN_ENC, 0);
+    press(BTN_SHIFT, 0);
+    CHECK(s_tempo_reset_n == 1,
+          "non-core Shift+ENC on K5 resets global TEMPO");
+
+    s_tempo_reset_n = 0;
+    s_mute_cmd_n = 0;
+    g_u1_hl_knob = 5;
+    g_u1_hl_knob_shift = 1;
+    g_bt_takeover.active = true;
+    press(BTN_SHIFT, 1);
+    press(BTN_ENC, 1);
+    press(BTN_ENC, 0);
+    press(BTN_SHIFT, 0);
+    CHECK(s_tempo_reset_n == 0 && s_mute_cmd_n == 0 && g_seq_cmd.head == g_seq_cmd.tail,
+          "retired Shift+K5 reset never pushes CMD_TRACK_MUTE");
+    s_gen_active = 0;
+
+    /* input-9: Hold-ENC+Twist on FILTER (has_mops) preserves g_u1_hl_knob=7
+     * and passes fine=1 to u1_apply_knob_turn(). */
+    reset();
+    g_u1.mode = UI_MODE_FILTER;
+    g_u1_hl_knob = 7;
+    g_u1_hl_knob_shift = 0;
+    g_bt_takeover.active = true;
+    s_apply_n = 0;
+    s_apply_knob = -1;
+    s_apply_fine = 0;
+    press(BTN_ENC, 1);
+    u1_nav_adjust(1, 0, 0);
+    press(BTN_ENC, 0);
+    CHECK(s_apply_n == 1 && s_apply_knob == 7 && s_apply_fine == 1,
+          "Hold-ENC+Twist on FILTER keeps g_u1_hl_knob and passes fine=1");
+    s_core_knobs = 0;
+
+    /* Plain BTN_ENC push while a knob popup is active (g_u1_hl_knob >= 0) must
+     * NOT be swallowed:
+     * (a) AUTOM DEST (hl==1) opens SELECT AUTOM DEST choice popup.
+     * (b) MIX SEND FADER (hl==4) toggles send_post AND keeps its new takeover
+     *     popup active after BTN_ENC press + release.
+     * (c) Shift+ENC with g_u1_hl_knob >= 0 still resets the highlighted knob. */
+    reset();
+    g_u1.mode = UI_MODE_AUTOM;
+    g_u1.hl_index = 1; /* DEST */
+    g_u1_hl_knob = 2;  /* K3 just turned */
+    g_bt_takeover.active = true;
+    tap(BTN_ENC);
+    CHECK(g_u1_choice.active == 1 && g_u1_choice.kind == U1_CH_AUTOM_DEST &&
+          g_u1_hl_knob == -1 && !g_bt_takeover.active,
+          "plain BTN_ENC push during AUTOM takeover opens AUTOM DEST choice");
+
+    reset();
+    g_u1.mode = UI_MODE_MIX;
+    g_u1.hl_index = 4; /* SEND FADER */
+    proj_get()->track[0].send_post = 0u;
+    g_u1_hl_knob = 4;
+    g_bt_takeover.active = true;
+    tap(BTN_ENC);
+    CHECK(proj_get()->track[0].send_post == 1u &&
+          g_bt_takeover.active == true && g_u1_hl_knob == -1,
+          "plain BTN_ENC push on MIX hl==4 toggles send_post and keeps takeover");
+
+    reset();
+    g_u1.mode = UI_MODE_AUTOM;
+    g_u1.hl_index = 1;
+    g_u1_hl_knob = 2;
+    g_u1_hl_knob_shift = 0;
+    g_bt_takeover.active = true;
+    s_apply_n = 0;
+    s_apply_knob = -1;
+    press(BTN_SHIFT, 1);
+    tap(BTN_ENC);
+    press(BTN_SHIFT, 0);
+    CHECK(s_apply_n > 0 && s_apply_knob == 2 && !g_u1_choice.active,
+          "Shift+ENC on AUTOM with active hl_knob still resets the knob");
+}
+
+/* step-30: CLEAR (VIEW) on STEP ignores an open SOURCE carousel and refuses
+ * an active GEN board instead of wiping it to an empty read-only grid. */
+static void test_clear_step_respects_gen_and_carousel(void)
+{
+    reset();
+    step_lane_init();
+    add_step(pat(), 0u, 60);
+    s_car_open = 1;
+    tap(BTN_MASTER_FX);
+    CHECK(note_at(0u) == 60,
+          "VIEW CLEAR ignored while STEP SOURCE carousel is open");
+    s_car_open = 0;
+
+    s_gen_active = 1;
+    s_toast_head[0] = 0;
+    tap(BTN_MASTER_FX);
+    CHECK(note_at(0u) == 60 && strcmp(s_toast_head, "GEN ACTIVE") == 0,
+          "VIEW CLEAR refuses active GEN board with toast and keeps notes");
+    s_gen_active = 0;
+}
+
+/* input-10: held A/B must NOT arm g_u1_key_held on has_mops screens, overlays,
+ * or carousels (which main.c would otherwise repeat into u1_nav_step). */
+static void test_ab_repeat_gated(void)
+{
+    reset();
+    g_u1.mode = UI_MODE_FILTER; /* has_mops */
+    press(8, 1);
+    CHECK(g_u1_key_held[0] == 0,
+          "holding A on has_mops (FILTER) does not arm u1_nav_step repeat");
+    press(8, 0);
+
+    reset();
+    g_u1.mode = UI_MODE_STEP;
+    s_car_open = 1;
+    press(11, 1);
+    CHECK(g_u1_key_held[1] == 0,
+          "holding B on STEP SOURCE carousel does not arm u1_nav_step repeat");
+    press(11, 0);
+    s_car_open = 0;
+
+    reset();
+    g_u1.mode = UI_MODE_STEP;
+    press(8, 1);
+    CHECK(g_u1_key_held[0] == 1,
+          "holding A on plain STEP arms u1_nav_step repeat");
+    press(8, 0);
+    CHECK(g_u1_key_held[0] == 0, "releasing A disarms repeat");
+}
+
+/* store-16 + seq-7 pt 4 + pages-6 + pages-16:
+ * (1) PLAY on PROJECT confirm cancels without starting transport.
+ * (2) PLAY during count-in cancels count-in without restarting it.
+ * (3) SAVE/Shift+SAVE/PLAY/PREV/NEXT do not leak through TEXTENTRY.
+ * (4) Shift+PREV HOME jumps directly to page 0 instead of 16x wrapping. */
+static void test_play_modal_countin_and_home(void)
+{
+    static const ui_project_io_t io = {
+        .list = prj_list, .load = prj_load, .dirty = prj_dirty,
+    };
+
+    /* PROJECT confirm: PLAY cancels confirm without starting transport. */
+    reset();
+    s_start_xport_n = 0;
+    ui_project_set_io(&io);
+    g_u1_project_overlay = 1;
+    ui_project_enter(&g_ui_ctx);
+    tap(BTN_ENC);
+    CHECK(ui_project_phase() == UI_PROJECT_PHASE_CONFIRM,
+          "PROJECT entered CONFIRM phase");
+    tap(16); /* PLAY */
+    CHECK(ui_project_phase() == UI_PROJECT_PHASE_LIST && s_start_xport_n == 0,
+          "PLAY: NO cancels PROJECT confirm without starting transport");
+    ui_project_set_io(NULL);
+    g_u1_project_overlay = 0;
+
+    /* seq-7 pt 4: PLAY during count-in cancels it without restarting. */
+    reset();
+    s_start_xport_n = 0;
+    g_u1.rec_count_in_remaining = 4u;
+    tap(16);
+    CHECK(g_u1.rec_count_in_remaining == 0u && s_start_xport_n == 0,
+          "PLAY during count-in cancels instead of restarting count-in");
+
+    /* pages-6: TEXTENTRY routes SAVE/PLAY locally and blocks Shift+SAVE/PREV/NEXT. */
+    reset();
+    step_lane_init();
+    proj_pattern_set_length(pat(), 32u * PROJ_STEP_TICKS);
+    step_lane_enter(0, pat());
+    s_te_active = true;
+    s_save_calls = 0;
+    s_start_xport_n = 0;
+    s_te_btn_save = 0;
+    s_te_btn_play = 0;
+    g_u1.step_first = 4;
+    tap(BTN_SAVE);
+    press(BTN_SHIFT, 1);
+    tap(BTN_SAVE);
+    press(BTN_SHIFT, 0);
+    tap(16);
+    tap(15);
+    tap(17);
+    CHECK(s_save_calls == 0 && s_te_btn_save == 1 && s_te_btn_play == 1 &&
+          g_u1_project_overlay == 0 && s_start_xport_n == 0 &&
+          g_u1.step_first == 4,
+          "TEXTENTRY consumes SAVE/PLAY locally and blocks Shift+SAVE/PREV/NEXT");
+    s_te_active = false;
+    step_lane_init();
+
+    /* pages-16: Shift+PREV HOME jumps directly to page 0. */
+    reset();
+    g_u1.mode = UI_MODE_SESSION;
+    g_u1.page = 1;
+    press(BTN_SHIFT, 1);
+    tap(15);
+    press(BTN_SHIFT, 0);
+    CHECK(g_u1.page == 0, "Shift+PREV HOME lands directly on page 0");
+}
+
+/* sound-9 (pages-10) + sound-12 + sound-15 pt 2:
+ * (1) PATTERNS/Shift+PATTERNS reaches ui_randomize_page() on MOD and FX overlays.
+ * (2) FILL reaches SOUND sub-modals (choice/rack) and Shift+FILL reaches PRESETS.
+ * (3) SAVE on SOUND PRESETS dispatches UI_BTN_SAVE without save_project(). */
+static void test_sound_fx_mod_buttons(void)
+{
+    /* MOD overlay: RANDOMIZE and MUTATE reach ui_randomize_page(). */
+    reset();
+    g_u1_mod_overlay = 1;
+    s_rand_calls = 0;
+    tap(BTN_PATTERNS);
+    CHECK(s_rand_calls == 1 && s_rand_mutate == 0 &&
+          strcmp(g_status, "RANDOMIZE") == 0,
+          "MOD overlay PATTERNS dispatches RANDOMIZE");
+    press(BTN_SHIFT, 1);
+    tap(BTN_PATTERNS);
+    press(BTN_SHIFT, 0);
+    CHECK(s_rand_calls == 2 && s_rand_mutate == 1 &&
+          strcmp(g_status, "MUTATE") == 0,
+          "MOD overlay Shift+PATTERNS dispatches MUTATE");
+    g_u1_mod_overlay = 0;
+
+    /* FX overlay: PATTERNS dispatches ui_randomize_page() instead of init_active. */
+    reset();
+    g_u1_master_overlay = 1;
+    s_rand_calls = 0;
+    tap(BTN_PATTERNS);
+    CHECK(s_rand_calls == 1 && strcmp(g_status, "RANDOMIZE") == 0,
+          "FX overlay PATTERNS dispatches ui_randomize_page");
+    g_u1_master_overlay = 0;
+
+    /* SOUND sub-modals & PRESETS Shift+FILL dispatch UI_BTN_FILL, not UNDO. */
+    reset();
+    g_u1.mode = UI_MODE_SOUND;
+    s_snd_btn_fill = 0;
+    s_undo_n = 0;
+    s_snd_choice_open = 1;
+    tap(BTN_FILL);
+    CHECK(s_snd_btn_fill == 1 && s_undo_n == 0,
+          "FILL cancels open SOUND choice modal instead of running UNDO");
+    s_snd_choice_open = 0;
+
+    s_rack_page = 1;
+    s_rack_mode = UI_RACK_MENU;
+    tap(BTN_FILL);
+    CHECK(s_snd_btn_fill == 2 && s_undo_n == 0,
+          "FILL cancels open TAPE RACK sub-modal instead of running UNDO");
+    s_rack_page = 0;
+    s_rack_mode = UI_RACK_RACK;
+
+    s_snd_preset_page = 1;
+    press(BTN_SHIFT, 1);
+    tap(BTN_FILL);
+    press(BTN_SHIFT, 0);
+    CHECK(s_snd_btn_fill == 3 && s_undo_n == 0,
+          "Shift+FILL on SOUND PRESETS dispatches UI_BTN_FILL (delete preset)");
+    /* Plain FILL on PRESETS still runs UNDO. */
+    tap(BTN_FILL);
+    CHECK(s_snd_btn_fill == 3 && s_undo_n == 1,
+          "plain FILL on SOUND PRESETS still runs UNDO");
+
+    /* SAVE on SOUND PRESETS stores preset without stalling save_project(). */
+    s_save_calls = 0;
+    s_snd_btn_save = 0;
+    tap(BTN_SAVE);
+    CHECK(s_save_calls == 0 && s_snd_btn_save == 1,
+          "SAVE on SOUND PRESETS skips save_project() and dispatches UI_BTN_SAVE");
+    s_snd_preset_page = 0;
+
+    /* pages-15: MIX encoder at hl==4 edits SEND FADER (send_post), not SEND B. */
+    reset();
+    g_u1.mode = UI_MODE_MIX;
+    g_u1.hl_index = 4;
+    proj_get()->track[0].send_b = 0.25f;
+    proj_get()->track[0].send_post = 0u;
+    u1_nav_adjust(1, 0, 0);
+    CHECK(proj_get()->track[0].send_post == 1u &&
+          fabsf(proj_get()->track[0].send_b - 0.25f) < 1e-6f,
+          "MIX encoder at hl==4 toggles send_post without modifying send_b");
+    u1_nav_adjust(0, 0, 1); /* reset default -> PRE (0) */
+    CHECK(proj_get()->track[0].send_post == 0u,
+          "MIX encoder Shift+push at hl==4 resets send_post to PRE (0)");
+
+    /* step-11: PIANO Shift+Tap on an empty pad places+selects (rc==3) and must
+     * immediately call u2_request_pat_sync() + proj_mark_dirty(). */
+    reset();
+    step_lane_init();
+    if (step_lane_view(0, 0) != STEP_VIEW_PIANO)
+        (void)step_lane_toggle_view(0, 0);
+    s_pat_sync_n = 0;
+    g_proj_dirty = 0;
+    press(BTN_SHIFT, 1);
+    pad(4, 2);
+    press(BTN_SHIFT, 0);
+    CHECK(s_pat_sync_n == 1 && g_proj_dirty != 0,
+          "PIANO Shift+Tap on empty pad triggers pattern sync and marks dirty");
+    (void)step_lane_toggle_view(0, 0);
+    step_lane_init();
+}
+
 int main(void)
 {
     test_shift_view_never_clears();
@@ -1228,6 +1675,12 @@ int main(void)
     test_project_confirm_next_prev();
     test_stop_keeps_generator();
     test_carousel_gen_ensures_clip();
+    test_step_gesture_survives_page_trip();
+    test_gen_push_and_enc_takeover();
+    test_clear_step_respects_gen_and_carousel();
+    test_ab_repeat_gated();
+    test_play_modal_countin_and_home();
+    test_sound_fx_mod_buttons();
     if (s_fails) {
         printf("test_buttons: %d failures\n", s_fails);
         return 1;

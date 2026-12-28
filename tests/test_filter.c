@@ -353,6 +353,93 @@ static void test_engine_stage(void)
     }
 }
 
+/* audio-16: PM must never wrap read pointer past write head into stale ring audio. */
+static void test_comb_pm_clamp(void)
+{
+    static float line[DSP_COMB2_LINE];
+    dsp_comb2_t c;
+    float buf[4] = { -1.0f, 0.0f, 0.0f, 0.0f };
+    uint32_t i;
+
+    dsp_comb2_init(&c, line, DSP_COMB2_LINE, 44100.0f);
+    for (i = 0; i < DSP_COMB2_LINE; i++) line[i] = 10.0f;
+    c.w = 500u;
+    /* Clear recent 200 samples behind write head; leave stale +10.0 ahead of w. */
+    for (i = 1; i <= 200u; i++) line[(c.w - i) & c.mask] = 0.0f;
+    dsp_comb2_prepare(&c, 84.28f, 0.5f, 1.0f, 0.0f, 0.0f, 88.2f, 1.0f);
+    dsp_comb2_process(&c, buf, 1u);
+    CHECK(fabsf(buf[0]) < 1.0e-3f,
+          "comb PM clamps delay >= 1.0 (never reads stale audio ahead of w)");
+}
+
+/* audio-17: track FILTER comb resonator tail must ring after last dry voice ends. */
+static void test_comb_tail_rings(void)
+{
+    static engine_t e;
+    engine_config_t cfg;
+    float p[DSP_FILTER_PARAMS];
+    float l[64], r[64];
+    int b, ended = 0;
+    float tail_rms = 0.0f;
+
+    engine_config_defaults(&cfg);
+    cfg.max_voices = 8;
+    cfg.voice_budget = ENGINE_BUDGET_UNLIMITED;
+    cfg.track_type[0] = (uint8_t)engine_type_find("drums2");
+    cfg.track_polyphony[0] = 4;
+    if (engine_init(&e, &cfg) != 0) { CHECK(0, "comb tail init"); return; }
+
+    /* Short clicky kick into high-decay comb with GATE=0. */
+    engine_param(&e, 0, 10, 0.02f); /* short BODY DEC */
+    engine_param(&e, 0, 12, 0.02f); /* short NOISE DEC */
+    neutral(p);
+    p[DSP_FILTER_COMB_MIX] = 100.0f;
+    p[DSP_FILTER_DECAY] = 95.0f;
+    p[DSP_FILTER_GATE] = 0.0f;
+    engine_filter_apply(&e, 0, p);
+    engine_flush_params(&e);
+
+    engine_note_on(&e, 0, 36, 1.0f);
+    for (b = 0; b < 80; b++) {
+        engine_render_raw(&e, l, r, 64);
+        if (engine_active_voices(&e) == 0 && !ended) {
+            ended = 1;
+            /* Next block after dry voice finishes must still ring! */
+            engine_render_raw(&e, l, r, 64);
+            tail_rms = rms(l, 0, 64);
+            break;
+        }
+    }
+    CHECK(ended == 1, "dry drum voice finished");
+    CHECK(tail_rms > 1.0e-3f,
+          "track FILTER comb tail rings smoothly after last dry voice finishes");
+}
+
+/* audio-7 pt 1: dsp_tanh_approx matches Pade [3/2] cleanly with odd symmetry
+ * and exact +/-1 saturation beyond +/-3 (both PLAY=0 and PLAY=1 paths). */
+static void test_tanh_approx(void)
+{
+    float max_err = 0.0f;
+
+    CHECK(dsp_tanh_approx(3.5f) == 1.0f, "dsp_tanh_approx saturates at +1.0");
+    CHECK(dsp_tanh_approx(-3.5f) == -1.0f, "dsp_tanh_approx saturates at -1.0");
+    CHECK(dsp_tanh_approx(0.0f) == 0.0f, "dsp_tanh_approx(0) == 0");
+    for (int i = -3000; i <= 3000; i++) {
+        float x = (float)i * 0.001f;
+        float x2 = x * x;
+        float ref = x * (27.0f + x2) / (27.0f + 9.0f * x2);
+        float y = dsp_tanh_approx(x);
+        float e = fabsf(y - ref);
+
+        if (e > max_err) max_err = e;
+        if (i > 0 && fabsf(y + dsp_tanh_approx(-x)) > 1.0e-7f) {
+            CHECK(0, "dsp_tanh_approx odd symmetry");
+            return;
+        }
+    }
+    CHECK(max_err <= 3.0e-4f, "dsp_tanh_approx matches Pade [3/2] within 3e-4");
+}
+
 int main(void)
 {
     test_bypass();
@@ -363,6 +450,9 @@ int main(void)
     test_morph();
     test_stability();
     test_engine_stage();
+    test_comb_pm_clamp();
+    test_comb_tail_rings();
+    test_tanh_approx();
     printf("filter dsp: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

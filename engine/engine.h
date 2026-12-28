@@ -219,7 +219,8 @@ typedef struct {
     float filt_p[DSP_FILTER_PARAMS];
     uint32_t filt_held[4];
     uint16_t filt_key_notes;
-    uint8_t filt_pad[2];
+    uint8_t comb_tail;          /* blocks left to drain active comb tail */
+    uint8_t bus_tail;           /* 1 while bus_mix insert/ducker tail rings */
     dsp_filter_t filt;
     _Alignas(16) uint8_t track_state[ENGINE_MAX_TRACK_STATE_BYTES];
 } engine_track_t;
@@ -362,6 +363,13 @@ void engine_track_all_notes_off(engine_t *e, int track);
 /* Settle smoothed params to their targets and rebuild every track cache.
  * Called at boot after presets/project load, before hal_audio_start(). */
 void engine_flush_params(engine_t *e);
+void engine_flush_track_params(engine_t *e, int track);
+/* Keep bus_mix running on a zeroed track bus while an insert/ducker tail rings. */
+static inline void engine_set_bus_tail(engine_t *e, int track, int active)
+{
+    if (!e || track < 0 || track >= ENGINE_MAX_TRACKS) return;
+    e->tracks[track].bus_tail = active ? 1u : 0u;
+}
 void engine_all_notes_off(engine_t *e);
 
 void engine_param(engine_t *e, int track, int id, float value);
@@ -420,5 +428,94 @@ float engine_last_post_peak(const engine_t *e);
  * Returns the number of active voices on the same track with the same engine type,
  * writing up to max pointers into out. */
 int engine_track_siblings(const void *voice_state, engine_voice_t **out, int max);
+
+#define ENGINE_MASTER_GAIN_ALPHA 0.005f
+#define ENGINE_MASTER_GAIN_EPS   1.0e-4f
+
+/* Apply master gain (with makeup) to one stereo block.  Takes the 4x unrolled
+ * steady-state fast path when *gain == target; otherwise smooths per sample
+ * and snaps *gain = target once |target - *gain| < ENGINE_MASTER_GAIN_EPS so
+ * float32 rounding never stalls before reaching a non-zero target.
+ * Returns 1 when the steady-state fast path ran, 0 when smoothing ran. */
+static inline int engine_master_gain_block(float *left, float *right,
+                                           size_t frames, float *gain,
+                                           float target, float makeup,
+                                           float *out_sg)
+{
+    float g = *gain;
+    float sg = g * makeup;
+    size_t i;
+
+    if (g == target) {
+        size_t n4 = frames & ~(size_t)3u;
+
+        for (i = 0u; i < n4; i += 4u) {
+            float l0 = left[i] * sg;
+            float r0 = right[i] * sg;
+            float l1 = left[i + 1u] * sg;
+            float r1 = right[i + 1u] * sg;
+            float l2 = left[i + 2u] * sg;
+            float r2 = right[i + 2u] * sg;
+            float l3 = left[i + 3u] * sg;
+            float r3 = right[i + 3u] * sg;
+
+#if !defined(PLAY) || !PLAY
+            if (l0 != l0) l0 = 0.0f;
+            if (r0 != r0) r0 = 0.0f;
+            if (l1 != l1) l1 = 0.0f;
+            if (r1 != r1) r1 = 0.0f;
+            if (l2 != l2) l2 = 0.0f;
+            if (r2 != r2) r2 = 0.0f;
+            if (l3 != l3) l3 = 0.0f;
+            if (r3 != r3) r3 = 0.0f;
+#endif
+            left[i] = l0;
+            right[i] = r0;
+            left[i + 1u] = l1;
+            right[i + 1u] = r1;
+            left[i + 2u] = l2;
+            right[i + 2u] = r2;
+            left[i + 3u] = l3;
+            right[i + 3u] = r3;
+        }
+        for (; i < frames; i++) {
+            float l = left[i] * sg;
+            float r = right[i] * sg;
+
+#if !defined(PLAY) || !PLAY
+            if (l != l) l = 0.0f;
+            if (r != r) r = 0.0f;
+#endif
+            left[i] = l;
+            right[i] = r;
+        }
+        if (out_sg) *out_sg = sg;
+        return 1;
+    }
+
+    for (i = 0u; i < frames; i++) {
+        float gs, l, r;
+
+        g += (target - g) * ENGINE_MASTER_GAIN_ALPHA;
+        gs = g * makeup;
+        l = left[i] * gs;
+        r = right[i] * gs;
+#if !defined(PLAY) || !PLAY
+        if (l != l) l = 0.0f;
+        if (r != r) r = 0.0f;
+#endif
+        left[i] = l;
+        right[i] = r;
+    }
+    {
+        float diff = target - g;
+
+        if (diff < 0.0f) diff = -diff;
+        if (diff < ENGINE_MASTER_GAIN_EPS) g = target;
+    }
+    *gain = g;
+    if (out_sg) *out_sg = g * makeup;
+    return 0;
+}
 
 #endif

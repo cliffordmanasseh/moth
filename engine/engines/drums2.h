@@ -44,8 +44,6 @@ typedef struct {
     uint8_t drift_on;
     uint8_t noise_bp;
     uint8_t noise_hp;
-    uint8_t shape_body;
-    uint8_t shape_noise;
     uint8_t harm2x;
     uint8_t rattle_on;
     uint8_t clap_on;
@@ -63,13 +61,13 @@ typedef struct {
     float drift_amt;
     float drift_semis;
     float fade;
+    float fade_start;
     float fade_step;
 
-    /* BODY envelope: raw exponential, shaped by the snap exponent. */
+    /* BODY envelope: raw exponential. */
     float body_raw;
     float body_coef;
     float body_coef32;
-    float body_gamma;
     float body_amp;
     float body_step;
 
@@ -77,7 +75,8 @@ typedef struct {
     float noise_raw;
     float noise_coef;
     float noise_coef32;
-    float noise_gamma;
+    float clap_tail_coef;
+    float clap_tail_coef32;
     float noise_amp;
     float noise_step;
 
@@ -139,6 +138,7 @@ typedef struct {
     float col_z1;
     float col_z2;
     float click_impulse;
+    float click_impulse0;
     float rattle_ph;
     float rattle_inc;
     float rattle_depth;

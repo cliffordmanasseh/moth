@@ -15,8 +15,8 @@ uint8_t g_sim_rgb[8][20][3];     /* last LED frame, read by the harness */
 /* Undo snapshot for a generator pass fired from the LED/control tick. */
 UI_SIZE static void u1_gen_undo(void *user, const proj_pattern_t *pat)
 {
-    (void)user;
-    if (pat) u3_push_undo_pat(g_track, pat, 0u, "GEN");
+    int tr = (int)(intptr_t)user;
+    if (pat) u3_push_undo_pat(tr, pat, 0u, "GEN");
 }
 
 UI_SIZE void led_frame(void)
@@ -43,13 +43,22 @@ UI_SIZE void led_frame(void)
     }
     g_u1.track_sounding_mask = sounding;
 
-    if (proj_get() != g_ui_last_proj) {
-        g_ui_last_proj = proj_get();
-        project_v2_apply();
-        /* The project's level, not the audibility-gated engine volume. */
-        for (i = 0; i < 16; i++)
-            g_u1_trk_base_vol[i] = proj_get()->track[i].level;
-        g_led_dirty = 1u;
+    {
+        proj_project_t *cur_proj = proj_get();
+
+        /* Never hijack a PendSV CUE swap: cue_finish_main() adopts the cued
+         * project without running project_v2_apply() live or wiping samples.
+         * Load proj_get() before g_cue_swapped so a PendSV preemption between
+         * the two reads cannot leak through. */
+        if (cur_proj != g_ui_last_proj &&
+            !atomic_load_explicit(&g_cue_swapped, memory_order_acquire)) {
+            g_ui_last_proj = cur_proj;
+            project_v2_apply();
+            /* The project's level, not the audibility-gated engine volume. */
+            for (i = 0; i < 16; i++)
+                g_u1_trk_base_vol[i] = cur_proj->track[i].level;
+            g_led_dirty = 1u;
+        }
     }
 
     /* A generator track whose clip the control side grew fills again here
@@ -61,6 +70,41 @@ UI_SIZE void led_frame(void)
             u2_request_pat_sync(i);
             if (i == g_track) g_ui_sent_sig = 0;
             g_led_dirty = 1u;
+        }
+    }
+
+    /* Service armed source handoffs and FREE-run seed advances on every
+     * track, regardless of which track or screen is currently focused. */
+    {
+        static uint8_t s_gen_was_playing;
+        int playing_now = g_playing != 0;
+
+        if (playing_now || s_gen_was_playing) {
+            s_gen_was_playing = (uint8_t)playing_now;
+            for (i = 0; i < PROJ_TRACKS; i++) {
+                int armed = playing_now ? gen_board_armed(i) : -1;
+                gen_page_t *gp = gen_board_page(i);
+
+                if (!playing_now || (armed < 0 && !gp->free_run)) {
+                    gp->last_rel = -1;
+                    gp->last_page = -1;
+                    continue;
+                }
+                {
+                    proj_pattern_t *tpat = u2_active_pattern(i);
+                    int is_smp = composer_is_sample_track(
+                        g_engine.tracks[i].type);
+
+                    if (gen_board_service(i, u2_track_play_tick(i), 1,
+                                          tpat, is_smp, u1_gen_undo,
+                                          (void *)(intptr_t)i) >= 0) {
+                        if (tpat) u2_request_pat_sync(i);
+                        if (armed >= 0) proj_mark_dirty();
+                        if (i == g_track) g_ui_sent_sig = 0;
+                        g_led_dirty = 1u;
+                    }
+                }
+            }
         }
     }
 
@@ -83,20 +127,19 @@ UI_SIZE void led_frame(void)
         return;
     }
 
+#ifndef SIM_BUILD
+    /* Skip rendering if the previous WS2812 DMA transfer is still in flight;
+     * project swap, refill and GEN service above have already run, and
+     * g_led_dirty stays set so the next pass transmits the update. */
+    if (hal_ws2812_busy()) return;
+#endif
+
     if (g_u1.mode == UI_MODE_STEP &&
         u1_frame_screen() == FRAME_SCREEN_STEP) {
         const proj_pattern_t *pat = u2_active_pattern(g_track);
         uint32_t ph_tick = u2_track_play_tick(g_track);
-        int is_sample = composer_is_sample_track(track_type());
 
         step_lane_enter(g_track, (proj_pattern_t *)pat);
-        /* A committed mid-song handoff lands on the next page boundary. */
-        if (gen_board_service(g_track, ph_tick, g_playing,
-                              (proj_pattern_t *)pat, is_sample,
-                              u1_gen_undo, NULL) >= 0) {
-            if (pat) u2_request_pat_sync(g_track);
-            g_ui_sent_sig = 0;
-        }
         u1_step_window_sync();
         step_lane_publish(&g_u1, g_track, g_playing ? (int)ph_tick : -1);
     } else if (g_u1.mode == UI_MODE_AUTOM &&
@@ -115,26 +158,24 @@ UI_SIZE void led_frame(void)
         composer_autom_sync_view(&g_u1, pat, g_la.seq.tick);
     }
 
-    {
-        u4_overlay_t cur_ov = u4_active_overlay();
-        switch (cur_ov) {
-        /* FX owns 18/R6 and MOD owns 19/R3, so each overlay lights its own
-         * pad.  PROJECT has no pad; the five settings pages are ordinary
-         * column 18 modes and light themselves. */
-        case U4_OV_MASTER:   g_u1.active_col_ov = UI_COL_DEST_OV_FX; break;
-        case U4_OV_MOD:      g_u1.active_col_ov = UI_COL_DEST_OV_MOD; break;
-        default:             g_u1.active_col_ov = UI_COL_DEST_NONE; break;
-        }
+    switch ((u4_overlay_t)cur_ov) {
+    /* FX owns 18/R6 and MOD owns 19/R3, so each overlay lights its own
+     * pad.  PROJECT has no pad; the five settings pages are ordinary
+     * column 18 modes and light themselves. */
+    case U4_OV_MASTER:   g_u1.active_col_ov = UI_COL_DEST_OV_FX; break;
+    case U4_OV_MOD:      g_u1.active_col_ov = UI_COL_DEST_OV_MOD; break;
+    default:             g_u1.active_col_ov = UI_COL_DEST_NONE; break;
     }
     composer_render_leds(&g_u1, rgb);
-    if (g_u1.mode == UI_MODE_SESSION || g_u1.mode == UI_MODE_SONG) {
+    if (cur_ov == U4_OV_NONE &&
+        (g_u1.mode == UI_MODE_SESSION || g_u1.mode == UI_MODE_SONG)) {
         /* SESSION (both pages) and SONG own the 8x16 grid and T01-T16 with
          * the spec's pad grammar; cols 18/19 keep the frame's mode LEDs. */
         u4_sync_ui_ctx(0);
         ui_session_rgb(&g_ui_ctx, rgb);
     } else {
         u4_mode_ops_t mops;
-        if (u4_mode_ops(g_u1.mode, u4_active_overlay(), &mops) && mops.leds) {
+        if (u4_mode_ops(g_u1.mode, (u4_overlay_t)cur_ov, &mops) && mops.leds) {
             uint8_t led8x16[8][16];
             memset(led8x16, 0, sizeof led8x16);
             u4_sync_ui_ctx(0);
@@ -182,14 +223,12 @@ UI_SIZE void led_frame(void)
 #endif
     {
         static uint8_t s_prev[8][20][3] UI_SDRAM;
-        static uint32_t s_prev_gen;
-        uint32_t gen = g_led_inval_gen;
-        int same = (s_prev_gen == gen && gen != 0u &&
+        static uint8_t s_prev_valid;
+        static int16_t s_prev_brt = -1;
+        int brt = ui_settings_led_brt();
+        int same = (s_prev_valid && s_prev_brt == (int16_t)brt &&
                     memcmp(s_prev, rgb, sizeof rgb) == 0);
 
-#ifndef SIM_BUILD
-        if (hal_ws2812_busy()) return;
-#endif
         s_idle_gen = g_led_inval_gen;
         s_idle_sounding = sounding;
         s_idle_mode = (uint8_t)g_u1.mode;
@@ -203,7 +242,8 @@ UI_SIZE void led_frame(void)
         g_led_dirty = 0u;
         if (same) return;
         memcpy(s_prev, rgb, sizeof rgb);
-        s_prev_gen = gen;
+        s_prev_brt = (int16_t)brt;
+        s_prev_valid = 1u;
     }
     hal_leds_clear();
     for (r = 0; r < 8; r++) {

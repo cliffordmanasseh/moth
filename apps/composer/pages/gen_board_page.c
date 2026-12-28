@@ -20,10 +20,11 @@
 #include "ui_mode.h"
 
 /* The mini-bar lives between the shared board (last tile ends at y 212)
- * and the PREV / PLAY / NEXT footer (baseline 232). */
+ * and the PREV / PLAY / NEXT footer (bt_footer clears y 220..240): the
+ * same band and bar grammar as the manual STEP page's mini-bar. */
 #define BAR_X      6
-#define BAR_Y0     216
-#define BAR_Y1     223
+#define BAR_Y0     213
+#define BAR_Y1     217
 #define BAR_STEP   19
 #define BAR_W      12
 
@@ -50,27 +51,19 @@ static void draw_mini_bar(ui_dl_t *dl, const ui_theme_t *t,
 
         for (lane = 0; lane < GEN_LANES; lane++)
             if (v->note_mask[lane] & (uint16_t)(1u << col)) n++;
-        h = 2 + n;
-        if (h > 7) h = 7;
+        h = 1 + n;
+        if (h > 4) h = 4;
         if (!in_range) {
             gfx_rect(dl, x, BAR_Y1 - 1, x + BAR_W, BAR_Y1, t->faint,
                      UI_ROLE_FAINT);
             continue;
         }
-        gfx_rect(dl, x, BAR_Y1 - 7, x + BAR_W, BAR_Y1, t->faint,
-                 UI_ROLE_FAINT);
+        gfx_rect(dl, x, BAR_Y0, x + BAR_W, BAR_Y1, t->faint, UI_ROLE_FAINT);
         if (col == (int)v->play_col) {
             gfx_rect(dl, x, BAR_Y0, x + BAR_W, BAR_Y1, t->red, UI_ROLE_NOW);
         } else if (n > 0) {
             gfx_rect(dl, x, BAR_Y1 - h, x + BAR_W, BAR_Y1, t->ink,
                      UI_ROLE_INK);
-        }
-        for (lane = 0; lane < GEN_LANES; lane++) {
-            if (v->lock_mask[lane] & (uint16_t)(1u << col)) {
-                bt_dot(dl, x + BAR_W - 2, BAR_Y0 - 1, 2, t->red,
-                       UI_ROLE_NOW);
-                break;
-            }
         }
     }
 }
@@ -163,7 +156,7 @@ static void draw_carousel(ui_dl_t *dl, const ui_theme_t *t,
 void gen_board_view(gen_page_view_t *v, int track, int page,
                     uint32_t play_tick, int playing, int hl_knob)
 {
-    gen_page_t *pg = gen_board_page(0);
+    gen_page_t *pg = gen_board_page(track);
     ui_knob_slot_t slots[GEN_PARAM_COUNT];
     int i, lane, col, pc;
 
@@ -196,21 +189,18 @@ void gen_board_view(gen_page_view_t *v, int track, int page,
         ui_snprintf(v->label[i], sizeof v->label[i], "%s", slots[i].label);
         ui_snprintf(v->value[i], sizeof v->value[i], "%s", slots[i].value);
         v->norm[i] = slots[i].norm;
-        v->global[i] = (uint8_t)((i % 5) == 4);
+        v->mapped[i] = slots[i].mapped;
     }
+    if (v->active < GEN_PARAM_COUNT && !v->mapped[v->active])
+        v->active = 0xFF;
     for (lane = 0; lane < GEN_LANES; lane++) {
         for (col = 0; col < STEP_PAGE_STEPS; col++) {
             int vcol = page * STEP_PAGE_STEPS + col;   /* view column */
 
             if (step_lane_col_on(track, lane, vcol))
                 v->note_mask[lane] |= (uint16_t)(1u << col);
-            if (step_lane_col_user_locked(track, lane, vcol)) {
-                v->lock_mask[lane] |= (uint16_t)(1u << col);
-                v->lock_n++;
-            }
         }
     }
-    v->bot_l = (v->source == GEN_SRC_STEP) ? "STEP" : "GEN";
 }
 
 void gen_board_page_draw(ui_dl_t *dl, const ui_theme_t *t,
@@ -232,8 +222,15 @@ void gen_board_page_draw(ui_dl_t *dl, const ui_theme_t *t,
     bt_header(dl, t, "STEP", v->context, v->playing != 0, v->active != 0xFF);
 
     for (i = 0; i < GEN_PARAM_COUNT; i++) {
-        ui_knob_slot_set(&slots[i], v->label[i], v->value[i], v->norm[i], i);
-        if ((int)v->active == i) active = i;
+        /* An unmapped knob (K1: the root is the project's) is a blank
+         * tile, never a dial and never highlighted. */
+        if (v->mapped[i]) {
+            ui_knob_slot_set(&slots[i], v->label[i], v->value[i], v->norm[i],
+                             i);
+            if ((int)v->active == i) active = i;
+        } else {
+            memset(&slots[i], 0, sizeof slots[i]);
+        }
     }
     if (v->source == GEN_SRC_STEP)
         ui_snprintf(hero, sizeof hero, "STEP");

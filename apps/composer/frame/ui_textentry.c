@@ -497,8 +497,17 @@ void ui_textentry_draw(ui_ctx_t *c)
                  : "R7: SH BKSP SPACE < > ESC OK",
              UI_ROLE_GREY);
 
-    ui_mode_hint(c->dl, t, 224,
-                 s.status[0] ? s.status : "PAD TYPE · A/B CUR · PUSH OK");
+    /* Draw validation errors above y=220 so bt_footer() never hides them
+     * (ui-5).  Idle prompt sits cleanly on the same line in grey. */
+    if (s.status[0]) {
+        char msg[48];
+        ui_mode_copy_fit(msg, (int)sizeof msg, s.status, UI_FONT_BT_8,
+                         UI_MODE_RIGHT - UI_MODE_X);
+        gfx_text(c->dl, UI_MODE_X, 200, UI_FONT_BT_8, t->red, msg, UI_ROLE_NOW);
+    } else {
+        gfx_text(c->dl, UI_MODE_X, 200, UI_FONT_BT_8, t->grey,
+                 "PAD TYPE \xc2\xb7 A/B CUR \xc2\xb7 PUSH OK", UI_ROLE_GREY);
+    }
 }
 
 void ui_textentry_leds(ui_ctx_t *c, uint8_t led[8][16])
@@ -514,15 +523,17 @@ void ui_textentry_leds(ui_ctx_t *c, uint8_t led[8][16])
             char ch = '\0';
             const char *lbl = "";
             if (!decode_key(r, col, &k, &ch, &lbl)) continue;
-            if (k == KEY_OK || k == KEY_CANCEL) {
-                led[r][col] = 3;
+            if (k == KEY_OK) {
+                led[r][col] = ui_led_make(2, 1, 0);
+            } else if (k == KEY_CANCEL) {
+                led[r][col] = ui_led_make(0, 1, 0);
             } else if (k == KEY_SHIFT) {
-                led[r][col] = s.shift ? 3 : 1;
+                led[r][col] = ui_led_make(1, s.shift ? 1 : 0, 0);
             } else if (k == KEY_BKSP || k == KEY_DEL || k == KEY_CLEAR ||
                        k == KEY_LEFT || k == KEY_RIGHT) {
-                led[r][col] = 2;
+                led[r][col] = ui_led_make(3, 0, 0);
             } else {
-                led[r][col] = 1;
+                led[r][col] = ui_led_make(4, 0, 0);
             }
         }
     }

@@ -24,12 +24,14 @@ static inline float ins_clampf(float v, float lo, float hi)
     return v;
 }
 
-/* One-pole coefficient for y += a (x - y) at fc Hz. */
+/* One-pole coefficient for y += a (x - y) at fc Hz.  Out of line in
+ * fx_insert_dispatch.c so each insert's prepare() shares one copy instead
+ * of inlining dsp_lut_exp() across every parameter branch. */
+float fx_ins_onepole(float fc);
+
 static inline float ins_onepole(float fc)
 {
-    if (fc < 1.0f) fc = 1.0f;
-    if (fc > FX_SAMPLE_RATE * 0.45f) fc = FX_SAMPLE_RATE * 0.45f;
-    return 1.0f - dsp_lut_exp(-2.0f * 3.14159265f * fc / FX_SAMPLE_RATE);
+    return fx_ins_onepole(fc);
 }
 
 static inline float ins_dc_block(float x, float *x1, float *y1)

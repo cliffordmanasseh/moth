@@ -134,6 +134,12 @@ void fx_track_comp_copy_prepared(fx_track_comp_t *dst,
     if (!src->enabled) {
         dst->gain_curr = 1.0f;
         dst->env_db = 0.0f;
+        dst->sc_hpf.s = 0.0f;
+        dst->sc_lpf = 0.0f;
+        dst->hold_rem = 0;
+        dst->trigger_env = 0.0f;
+        dst->trigger_state = 0;
+        dst->trigger_offset = -1;
         return;
     }
     dst->threshold_db = src->threshold_db;
@@ -148,7 +154,7 @@ void fx_track_comp_copy_prepared(fx_track_comp_t *dst,
     dst->sc_hpf_alpha = src->sc_hpf_alpha;
     dst->sc_lpf_alpha = src->sc_lpf_alpha;
     dst->hold_ctr = src->hold_ctr;
-    dst->hold_rem = src->hold_rem;
+    if (dst->hold_rem > src->hold_ctr) dst->hold_rem = src->hold_ctr;
     dst->detector = src->detector;
     dst->sc_source = src->sc_source;
     dst->sc_track_idx = src->sc_track_idx;
@@ -225,8 +231,9 @@ float fx_comp_static_curve(float x_db, float threshold_db, float ratio, float kn
     }
 }
 
-/* 8-sample common gain computer and ramp helpers */
-static inline float comp_calc_gain_target(float level, float *env_db,
+/* 8-sample common gain computer (out-of-line to avoid 4x flash bloat across
+ * the detector loops; runs only once per 8 samples). */
+static __attribute__((noinline)) float comp_calc_gain_target(float level, float *env_db,
                                          int32_t *hold_rem, int32_t hold_ctr,
                                          float threshold_db, float slope,
                                          float knee_db, float half_knee, float inv_two_knee,
@@ -456,12 +463,28 @@ static void comp_process_trigger(fx_track_comp_t *st, float *restrict bus, uint3
     const float tr_dec8 = st->trigger_dec8;
     const float tr_alpha_att = st->trigger_alpha_att;
     const float tr_alpha_dec = st->trigger_alpha_dec;
-    const float tr_depth = st->trigger_depth;
+    float tr_depth = st->trigger_depth;
     const float makeup_lin = st->makeup_lin;
     const float mix = st->mix;
+    const int32_t hold_ctr = st->hold_ctr;
+    int32_t hold_rem = st->hold_rem;
     float gain_curr = st->gain_curr;
     int32_t tr_offset = st->trigger_offset;
     uint8_t tr_state = st->trigger_state;
+
+    if (tr_state == 0 && tr_offset < 0 && tr_env == 0.0f &&
+        gain_curr == 1.0f && makeup_lin == 1.0f) {
+        return;
+    }
+    if (st->threshold_mod_db != 0.0f) {
+        float eff_thr = st->threshold_db + st->threshold_mod_db;
+        float gr_db = (eff_thr < 0.0f) ? (st->slope * (-eff_thr)) : 0.0f;
+        tr_depth = 1.0f - fx_db_to_lin(-gr_db);
+        if (tr_depth < 0.0f) tr_depth = 0.0f;
+        if (tr_depth > 1.0f) tr_depth = 1.0f;
+    }
+    const float dry_g = 1.0f - mix;
+    const float wet_mk = mix * makeup_lin;
 
     uint32_t base = 0;
     for (; base + 8u <= frames; base += 8u) {
@@ -476,10 +499,19 @@ static void comp_process_trigger(fx_track_comp_t *st, float *restrict bus, uint3
             }
             tr_state = 1;
             for (uint32_t s = k; s < 8; s++) {
-                tr_env += tr_alpha_att * (1.0f - tr_env);
-                if (tr_env >= 0.99f) {
-                    tr_env = 1.0f;
-                    tr_state = 2;
+                if (tr_state == 1) {
+                    tr_env += tr_alpha_att * (1.0f - tr_env);
+                    if (tr_env >= 0.99f) {
+                        tr_env = 1.0f;
+                        if (hold_ctr > 0) {
+                            hold_rem = hold_ctr;
+                            tr_state = 3;
+                        } else {
+                            tr_state = 2;
+                        }
+                    }
+                } else if (tr_state == 2) {
+                    tr_env -= tr_alpha_dec * tr_env;
                 }
             }
             tr_offset = -1;
@@ -488,6 +520,18 @@ static void comp_process_trigger(fx_track_comp_t *st, float *restrict bus, uint3
                 tr_env = 1.0f - (1.0f - tr_env) * tr_att8;
                 if (tr_env >= 0.99f) {
                     tr_env = 1.0f;
+                    if (hold_ctr > 0) {
+                        hold_rem = hold_ctr;
+                        tr_state = 3;
+                    } else {
+                        tr_state = 2;
+                    }
+                }
+            } else if (tr_state == 3) {
+                if (hold_rem > 0) {
+                    hold_rem--;
+                }
+                if (hold_rem <= 0) {
                     tr_state = 2;
                 }
             } else if (tr_state == 2) {
@@ -501,7 +545,7 @@ static void comp_process_trigger(fx_track_comp_t *st, float *restrict bus, uint3
 
         float g_duck = 1.0f - tr_depth * tr_env;
         if (g_duck < 0.0f) g_duck = 0.0f;
-        float g_eff = (1.0f - mix) + mix * g_duck * makeup_lin;
+        float g_eff = dry_g + wet_mk * g_duck;
 
         comp_apply_gain_ramp(&bus[base], &gain_curr, g_eff);
     }
@@ -509,6 +553,7 @@ static void comp_process_trigger(fx_track_comp_t *st, float *restrict bus, uint3
 
     st->trigger_env = fx_flush_denormal(tr_env);
     st->gain_curr = gain_curr;
+    st->hold_rem = hold_rem;
     st->trigger_offset = tr_offset;
     st->trigger_state = tr_state;
 }

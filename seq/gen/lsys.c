@@ -114,12 +114,12 @@ static int lsys_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_lsys = {
-    "lsys", "LSYS", "TREE", "Lindenmayer branching rewrite",
+    "LSYS",
     {
         lsys_ugen_params[0], lsys_ugen_params[1], lsys_ugen_params[2],
         lsys_ugen_params[3], lsys_ugen_params[4], lsys_ugen_params[5],
         lsys_ugen_params[6]
     },
-    lsys_fill, NULL
+    lsys_fill
 };
 

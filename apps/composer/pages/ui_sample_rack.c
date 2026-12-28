@@ -440,7 +440,16 @@ UI_SIZE static void draw_meter(ui_dl_t *dl, const ui_theme_t *t,
     char txt[24];
 
     if (total == 0) total = 1;
-    frac = (int)(((uint64_t)used * 1000u + total / 2u) / total);
+    {
+        uint32_t u = used, tot = total;
+
+        if (u > tot) u = tot;
+        while (tot > 4000000u) {
+            u >>= 1;
+            tot >>= 1;
+        }
+        frac = (int)((u * 1000u + tot / 2u) / tot);
+    }
     if (frac < 0) frac = 0;
     if (frac > 1000) frac = 1000;
     rl = UI_RACK_SPOOL_HUB + 1 +
@@ -503,7 +512,7 @@ UI_SIZE static void draw_meter(ui_dl_t *dl, const ui_theme_t *t,
     gfx_rect(dl, 84, UI_RACK_METER_Y1 - 8, UI_RACK_RECT_X1,
              UI_RACK_METER_Y1 - 5, t->faint, UI_ROLE_FAINT);
     if (frac > 0) {
-        int w = (int)(((long long)(UI_RACK_RECT_X1 - 84) * frac) / 1000);
+        int w = ((UI_RACK_RECT_X1 - 84) * frac) / 1000;
 
         if (w < 1) w = 1;
         gfx_rect(dl, 84, UI_RACK_METER_Y1 - 8, 84 + w, UI_RACK_METER_Y1 - 5,
@@ -614,9 +623,12 @@ UI_SIZE static void start_load(int folder, int index, int slot, int kind)
         s.mode = UI_RACK_BUSY;
         s.load_kind = (uint8_t)kind;
         s.replace_slot = (int8_t)slot;
-        ui_snprintf(s.loading, sizeof s.loading, "%s",
-                    nm ? (strrchr(nm, '/') ? strrchr(nm, '/') + 1 : nm)
-                       : "LOADING");
+        {
+            const char *base = nm ? strrchr(nm, '/') : NULL;
+
+            ui_snprintf(s.loading, sizeof s.loading, "%s",
+                        nm ? (base ? base + 1 : nm) : "LOADING");
+        }
         ui_snprintf(s.status, sizeof s.status, "%s",
                     kind == LOAD_REPLACE ? "REPLACING" : "LOADING");
     } else if (rc == -2) {

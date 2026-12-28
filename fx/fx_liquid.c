@@ -26,6 +26,7 @@
 #include <string.h>
 
 #define FX_LIQ_PI 3.14159265358979323846f
+#if !PLAY
 #define FX_LIQ_HIST_MASK (FX_LIQUID_HIST_FRAMES - 1u)
 
 ENGINE_SDRAM static int16_t s_liquid_hist[FX_LIQUID_HIST_FRAMES];
@@ -34,6 +35,7 @@ ENGINE_SDRAM static int16_t s_liquid_hist[FX_LIQUID_HIST_FRAMES];
  * instance (one send/insert at a time on the board).  Lives in single-cycle
  * SRAM (.bss), keeping both SDRAM scratch traffic and audio stack usage at 0. */
 static int16_t s_grain_pair[2][FX_LIQUID_GRAIN_SCRATCH] __attribute__((aligned(4)));
+#endif
 
 /* Octave 0 (MIDI 0..11, C-1..B-1) in Hz for exact table+shift MIDI->Hz. */
 static const float k_oct0_hz[12] = {
@@ -168,6 +170,7 @@ static inline int sample_radius_class(const fx_liquid_t *fx, float u_cls)
     return lo;
 }
 
+__attribute__((optimize("Os")))
 void fx_liquid_rebuild_classes(fx_liquid_t *fx)
 {
     float r_min = fx->params.r_min;
@@ -295,6 +298,7 @@ static void liquid_spawn_bubble(fx_liquid_t *fx)
     res->pan_l = pan_l;
     res->pan_r = pan_r;
 
+#if !PLAY
     /* Optional impact click: off by default, capped at -24 dB (0.0631) */
     float imp = fx->params.impact;
     if (imp > 0.0001f) {
@@ -306,6 +310,10 @@ static void liquid_spawn_bubble(fx_liquid_t *fx)
         res->ping_amp = 0.0f;
         res->ping_decay = 0.0f;
     }
+#else
+    res->ping_amp = 0.0f;
+    res->ping_decay = 0.0f;
+#endif
     res->active = 1u;
 
     res_update_coeffs(res, fx->inv_sr);
@@ -314,8 +322,12 @@ static void liquid_spawn_bubble(fx_liquid_t *fx)
 void fx_liquid_init(fx_liquid_t *fx, float sr, uint32_t seed)
 {
     memset(fx, 0, sizeof(*fx));
+#if !PLAY
     memset(s_liquid_hist, 0, sizeof(s_liquid_hist));
     fx->hist = s_liquid_hist;
+#else
+    fx->hist = NULL;
+#endif
     fx->sr = (sr > 1000.0f) ? sr : 44100.0f;
     fx->inv_sr = 1.0f / fx->sr;
     fx->rng = seed ? seed : 0x51A7F321u;
@@ -336,7 +348,11 @@ void fx_liquid_init_slot(fx_liquid_t *fx, float sr, uint32_t seed,
 
 int16_t *fx_liquid_engine_hist(void)
 {
+#if !PLAY
     return s_liquid_hist;
+#else
+    return NULL;
+#endif
 }
 
 void fx_liquid_reset_runtime(fx_liquid_t *fx, uint32_t seed)
@@ -345,7 +361,8 @@ void fx_liquid_reset_runtime(fx_liquid_t *fx, uint32_t seed)
     fx->rng = seed ? seed : 0x51A7F321u;
     fx->env = 0.0f;
     fx->birth_accum = 0.0f;
-    fx->sample_counter = 0;
+    fx->sync_phase = 0.0f;
+    fx->sync_step = 0u;
     fx->births_total = 0;
     fx->last_birth_hz = 0.0f;
     fx->write_pos = 0;
@@ -353,6 +370,7 @@ void fx_liquid_reset_runtime(fx_liquid_t *fx, uint32_t seed)
     memset(fx->grains, 0, sizeof fx->grains);
 }
 
+__attribute__((optimize("Os")))
 void fx_liquid_set_preset(fx_liquid_t *fx, fx_liquid_preset_t preset, int is_send)
 {
     fx_liquid_params_t *p = &fx->params;
@@ -421,6 +439,7 @@ void fx_liquid_set_preset(fx_liquid_t *fx, fx_liquid_preset_t preset, int is_sen
         p->follow = 0.5f;
         break;
 
+#if !PLAY
     case FX_LIQ_DISS_DROPLETS:
         p->mode = FX_LIQ_MODE_DISSOLVE;
         p->source = FX_LIQ_SRC_INPUT;
@@ -480,6 +499,7 @@ void fx_liquid_set_preset(fx_liquid_t *fx, fx_liquid_preset_t preset, int is_sen
         p->follow = 0.5f;
         p->jitter = 0.45f;
         break;
+#endif
 
     case FX_LIQ_GURGLE_BASS:
     default:
@@ -632,6 +652,7 @@ FX_RAMFUNC void fx_liquid_resonate_render(fx_liquid_t *restrict fx,
         res->ic1eq = ic1; res->ic2eq = ic2; res->gain = 2.0f * gain;
     }
 
+#if !PLAY
     /* Rare impact click: only executes when impact > 0 and freshly spawned */
     for (int j = 0; j < na; j++) {
         fx_liquid_res_t *res = &fx->res[act[j]];
@@ -646,6 +667,7 @@ FX_RAMFUNC void fx_liquid_resonate_render(fx_liquid_t *restrict fx,
         }
         res->ping_amp = (pg > 1e-6f) ? pg : 0.0f;
     }
+#endif
 
     for (uint32_t i = 0; i < frames; i++) {
         float wl = wet_l[i];
@@ -669,7 +691,9 @@ static void fx_liquid_resonate_prepare(fx_liquid_t *fx,
 {
     const float env_atk = 0.02f;
     const float env_rel = 0.0008f;
+#if !PLAY
     fx_liquid_source_t src_mode = fx->params.source;
+#endif
     float inv_sr = fx->inv_sr;
 
     /* Retire decayed resonators and advance chirps once per block in flash. */
@@ -688,6 +712,45 @@ static void fx_liquid_resonate_prepare(fx_liquid_t *fx,
         }
     }
 
+#if PLAY
+    /* PLAY=1 board build: ins_liquid.c hardcodes tempo_sync=0 and
+     * source=FX_LIQ_SRC_INPUT, so noise/tempo_sync paths are unreachable. */
+    {
+        float env_norm = 0.0f;
+        if (follow > 0.0f) {
+            float env = fx->env;
+            const float atk4 = env_atk * 4.0f;
+            const float rel4 = env_rel * 4.0f;
+            for (uint32_t i = 0; i < n; i += 4u) {
+                float abs_in = fast_fabsf(0.5f * (in_l[i] + in_r[i]));
+                float coef = (abs_in > env) ? atk4 : rel4;
+                env += coef * (abs_in - env);
+            }
+            if (env < 1e-7f) {
+                env = 0.0f;
+                env_norm = 0.0f;
+            } else {
+                env_norm = env * 4.0f;
+                if (env_norm > 2.0f) env_norm = 2.0f;
+            }
+            fx->env = env;
+        }
+        if (!fx->params.freeze) {
+            float eff_rate = base_rate * ((1.0f - follow) + follow * env_norm);
+            fx->birth_accum += eff_rate * ((float)n * inv_sr);
+            while (fx->birth_accum >= 1.0f) {
+                fx->birth_accum -= 1.0f;
+                if (fx->birth_accum > 4.0f) fx->birth_accum = 0.0f;
+                liquid_spawn_bubble(fx);
+            }
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            ex_buf[i] = 0.5f * (in_l[i] + in_r[i]);
+        }
+        return;
+    }
+}
+#else
     if (!fx->params.tempo_sync) {
         /* Fast block-rate env + birth scheduler + excitation */
         float env_norm = 0.0f;
@@ -744,11 +807,11 @@ static void fx_liquid_resonate_prepare(fx_liquid_t *fx,
             }
             fx->rng = rng;
         }
-        fx->sample_counter += n;
         return;
     }
 
-    /* Tempo-synced path: hoist grid divisions and 64-bit phase math per block */
+    /* Tempo-synced path: incremental single-precision phase in [0, grid)
+     * avoids 64-bit / double soft-float math and never loses precision. */
     const float bpm = (fx->params.bpm > 20.0f) ? fx->params.bpm : 120.0f;
     const float bpb = (fx->params.births_per_beat > 0.25f) ? fx->params.births_per_beat : 1.0f;
     const float grid = (fx->sr * 60.0f) / (bpm * bpb);
@@ -756,13 +819,13 @@ static void fx_liquid_resonate_prepare(fx_liquid_t *fx,
     const float grid_dt = grid * inv_sr;
     const int do_births = (!fx->params.freeze && base_rate > 0.0f);
 
-    uint32_t step_idx = 0u;
-    float phase_in_step = 0.0f;
-    if (do_births) {
-        double sc = (double)fx->sample_counter;
-        double gd = (double)grid;
-        step_idx = (uint32_t)(sc / gd);
-        phase_in_step = (float)(sc - (double)step_idx * gd);
+    uint32_t step_idx = fx->sync_step;
+    float phase_in_step = fx->sync_phase;
+    if (phase_in_step >= grid) {
+        uint32_t adv = (uint32_t)(phase_in_step / grid);
+        phase_in_step -= (float)adv * grid;
+        if (phase_in_step < 0.0f) phase_in_step = 0.0f;
+        step_idx += adv;
     }
 
     float env = fx->env;
@@ -823,9 +886,20 @@ static void fx_liquid_resonate_prepare(fx_liquid_t *fx,
         }
     }
 
+    if (!do_births) {
+        phase_in_step += (float)n;
+        if (phase_in_step >= grid) {
+            uint32_t adv = (uint32_t)(phase_in_step / grid);
+            phase_in_step -= (float)adv * grid;
+            if (phase_in_step < 0.0f) phase_in_step = 0.0f;
+            step_idx += adv;
+        }
+    }
+
     fx->env = env;
     fx->rng = rng;
-    fx->sample_counter += n;
+    fx->sync_phase = phase_in_step;
+    fx->sync_step = step_idx;
 }
 
 static void liquid_spawn_grain(fx_liquid_t *fx)
@@ -1204,8 +1278,8 @@ static void fx_liquid_dissolve_prepare(fx_liquid_t *fx,
         gr->read_pos = (gr->read_pos + (gr->phase_q12 >> 12)) & FX_LIQ_HIST_MASK;
         gr->phase_q12 &= 0xFFFu;
     }
-    fx->sample_counter += n;
 }
+#endif
 
 void fx_liquid_process(fx_liquid_t *fx,
                        const float *in_l, const float *in_r,
@@ -1236,6 +1310,7 @@ void fx_liquid_process(fx_liquid_t *fx,
     if (follow > 1.0f) follow = 1.0f;
 
     float base_rate = fx->params.rate;
+#if !PLAY
     if (fx->params.tempo_sync) {
         float bpm = fx->params.bpm > 20.0f ? fx->params.bpm : 120.0f;
         base_rate = (bpm * (1.0f / 60.0f)) * fx->params.births_per_beat;
@@ -1254,7 +1329,9 @@ void fx_liquid_process(fx_liquid_t *fx,
                                       wet_g);
             pos += n;
         }
-    } else {
+    } else
+#endif
+    {
         float ex_buf[32];
         uint32_t pos = 0;
         while (pos < frames) {
@@ -1292,8 +1369,10 @@ uint16_t fx_liquid_weight(int stereo)
     return stereo ? 273u : 279u;
 }
 
+#if !PLAY
 uint16_t fx_liquid_dissolve_weight(int stereo)
 {
     /* Re-measure on Renode after optimization (was 344 / 350 cyc/smp). */
     return stereo ? 344u : 350u;
 }
+#endif

@@ -4,7 +4,7 @@
 #include "fx/fx_insert_dsp.h"
 
 /* Rectifier decision, shared with the shape test. */
-float fx_ins_rect_ref(int mode, float x, float bias)
+static inline float ins_rect_eval(int mode, float x, float bias)
 {
     switch (mode) {
     case 1: {
@@ -20,6 +20,11 @@ float fx_ins_rect_ref(int mode, float x, float bias)
         return r < 0.0f ? 0.0f : r;
     }
     }
+}
+
+float fx_ins_rect_ref(int mode, float x, float bias)
+{
+    return ins_rect_eval(mode, x, bias);
 }
 
 void fx_ins_rectifier_prepare(fx_track_insert_t *ins, const float *p, int n)
@@ -38,6 +43,7 @@ void fx_ins_rectifier_process(fx_track_insert_t *ins, float *restrict bus,
 {
     const int mode = (int)ins->p[0];
     const float sub = ins->p[1];
+    const float one_m_sub = 1.0f - sub;
     const float bias = ins->p[2];
     const float tone = ins->p[3];
     const float thresh = ins->p[4];
@@ -48,6 +54,7 @@ void fx_ins_rectifier_process(fx_track_insert_t *ins, float *restrict bus,
     float x1 = ins->tiny.rectifier.dc_x1;
     float y1 = ins->tiny.rectifier.dc_y1;
     float q = ins->tiny.rectifier.q;
+    uint8_t armed = ins->tiny.rectifier.armed;
 
     if (q == 0.0f) q = 1.0f;
     for (uint32_t i = 0; i < frames; i++) {
@@ -64,11 +71,16 @@ void fx_ins_rectifier_process(fx_track_insert_t *ins, float *restrict bus,
             gate = 1.0f;
         }
         xg = x * gate;
-        r = fx_ins_rect_ref(mode, xg, bias);
-        /* sub-octave comparator with +/-0.002 hysteresis */
-        if (xg > 0.002f && q < 0.0f) q = 1.0f;
-        else if (xg < -0.002f && q > 0.0f) q = -1.0f;
-        sw = (1.0f - sub) * r + sub * (q * env);
+        r = ins_rect_eval(mode, xg, bias);
+        /* True f/2 sub-octave flip-flop with +/-0.002 hysteresis: arm on
+         * negative half-cycle, toggle q on the next positive zero crossing. */
+        if (xg < -0.002f) {
+            armed = 1u;
+        } else if (xg > 0.002f && armed) {
+            q = -q;
+            armed = 0u;
+        }
+        sw = one_m_sub * r + sub * (q * env);
         tp += tone * (sw - tp);
         {
             float v = ins_dc_block(tp, &x1, &y1);
@@ -81,4 +93,5 @@ void fx_ins_rectifier_process(fx_track_insert_t *ins, float *restrict bus,
     ins->tiny.rectifier.dc_x1 = x1;
     ins->tiny.rectifier.dc_y1 = y1;
     ins->tiny.rectifier.q = q;
+    ins->tiny.rectifier.armed = armed;
 }

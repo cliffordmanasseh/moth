@@ -86,12 +86,9 @@ void usb_syslog_emit(const char *msg)
 static void emit_telemetry(void)
 {
     char line[SYSLOG_LINE];
-    uint32_t cb = g_audio_frames >= 128u
-        ? (uint32_t)(((uint64_t)g_audio_sum * 100u) /
-                     (g_audio_frames / 128u) / AUDIO_PERIOD_CYCLES)
-        : 0u;
-    uint32_t mx = (uint32_t)(((uint64_t)g_audio_max * 100u) /
-                             AUDIO_PERIOD_CYCLES);
+    uint32_t cbs = g_audio_frames >> 7;
+    uint32_t cb = cbs ? ((g_audio_sum / cbs) * 100u) / AUDIO_PERIOD_CYCLES : 0u;
+    uint32_t mx = (g_audio_max * 100u) / AUDIO_PERIOD_CYCLES;
     uint32_t bpm = (g_la.seq.bpm_milli + 500u) / 1000u;
 
     ui_snprintf(line, sizeof line,

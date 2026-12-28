@@ -39,7 +39,13 @@ static const seq_lane_step_t k_step_default = {
     .cents = 0,
 };
 
-void seq_lane_set_source(seq_lane_source_fn fn, void *user)
+#if defined(__GNUC__) && !defined(__clang__)
+#define LANE_COLD __attribute__((optimize("Os")))
+#else
+#define LANE_COLD
+#endif
+
+LANE_COLD void seq_lane_set_source(seq_lane_source_fn fn, void *user)
 {
     s_source = fn;
     s_source_user = user;
@@ -52,13 +58,13 @@ static inline int clamp_i(int v, int lo, int hi)
     return v;
 }
 
-void seq_lane_defaults(seq_lane_step_t *s)
+LANE_COLD void seq_lane_defaults(seq_lane_step_t *s)
 {
     if (!s) return;
     *s = k_step_default;
 }
 
-void seq_lane_pattern_defaults(seq_lane_pattern_t *p)
+LANE_COLD void seq_lane_pattern_defaults(seq_lane_pattern_t *p)
 {
     int lane, step;
 
@@ -76,7 +82,7 @@ void seq_lane_pattern_defaults(seq_lane_pattern_t *p)
             p->step[lane][step] = k_step_default;
 }
 
-static void seq_lane_sanitise(seq_lane_step_t *s)
+LANE_COLD static void seq_lane_sanitise(seq_lane_step_t *s)
 {
     if (!s) return;
     s->flags &= (uint8_t)(SEQ_LANE_FLAG_ON | SEQ_LANE_FLAG_LOCKED |
@@ -106,7 +112,7 @@ static void seq_lane_sanitise(seq_lane_step_t *s)
 
 static uint16_t seq_lane_pool_owner(int index);
 
-void seq_lane_pattern_sanitise(seq_lane_pattern_t *p)
+LANE_COLD void seq_lane_pattern_sanitise(seq_lane_pattern_t *p)
 {
     int lane, step, page;
 
@@ -138,7 +144,7 @@ void seq_lane_pattern_sanitise(seq_lane_pattern_t *p)
 
 /* ---- the page pool ----------------------------------------------------- */
 
-void seq_lane_pool_init(void)
+LANE_COLD void seq_lane_pool_init(void)
 {
     memset(s_pool_used, 0, sizeof s_pool_used);
     memset(s_pool_owner, 0, sizeof s_pool_owner);
@@ -151,7 +157,7 @@ static inline uint16_t seq_lane_pool_owner(int index)
     return s_pool_owner[index];
 }
 
-static int seq_lane_pool_alloc(int pages)
+LANE_COLD static int seq_lane_pool_alloc(int pages)
 {
     int start = -1, run = 0, i;
 
@@ -182,7 +188,7 @@ static int seq_lane_pool_alloc(int pages)
     return -1;
 }
 
-static void seq_lane_pool_free(int base, int pages, uint16_t grant)
+LANE_COLD static void seq_lane_pool_free(int base, int pages, uint16_t grant)
 {
     int i;
 
@@ -195,7 +201,7 @@ static void seq_lane_pool_free(int base, int pages, uint16_t grant)
     }
 }
 
-int seq_lane_pool_used(void)
+LANE_COLD int seq_lane_pool_used(void)
 {
     int n = 0;
 
@@ -213,7 +219,7 @@ seq_lane_step_t *seq_lane_pool_page(int base, int index)
     return &s_pool[base + index - 1].cell[0][0];
 }
 
-int seq_lane_pattern_resize(seq_lane_pattern_t *p, int steps)
+LANE_COLD int seq_lane_pattern_resize(seq_lane_pattern_t *p, int steps)
 {
     int want_pages, keep_pages, i;
 
@@ -276,7 +282,7 @@ int seq_lane_pattern_resize(seq_lane_pattern_t *p, int steps)
     return steps;
 }
 
-void seq_lane_pattern_release(seq_lane_pattern_t *p)
+LANE_COLD void seq_lane_pattern_release(seq_lane_pattern_t *p)
 {
     if (!p) return;
     if (p->page_base >= 0 && p->pages > 1 && p->grant != 0u)
@@ -346,7 +352,7 @@ uint32_t seq_lane_ratch_rate_ticks(int rate)
     return k_ratch_ticks[rate];
 }
 
-const char *seq_lane_ratch_rate_name(int rate)
+LANE_COLD const char *seq_lane_ratch_rate_name(int rate)
 {
     if (rate < 0 || rate >= (int)SEQ_RATCH_RATE_COUNT) rate = SEQ_RATCH_AUTO;
     return k_ratch_names[rate];
@@ -360,7 +366,7 @@ uint32_t seq_lane_zoom_ticks(int zoom)
     return ticks[zoom];
 }
 
-const char *seq_lane_playhead_name(int mode)
+LANE_COLD const char *seq_lane_playhead_name(int mode)
 {
     static const char *const names[SEQ_PH_COUNT] = {
         "FWD", "REV", "PING", "PING+", "ODD/EVN", "IN-OUT", "OUT-IN",
@@ -387,7 +393,7 @@ int seq_lane_length_32(const seq_lane_step_t *s)
     return ((int)s->length - 198) * 32;
 }
 
-void seq_lane_set_length_32(seq_lane_step_t *s, int len32)
+LANE_COLD void seq_lane_set_length_32(seq_lane_step_t *s, int len32)
 {
     uint32_t raw;
 
@@ -446,7 +452,7 @@ static const char *const k_glide_sync_names[SEQ_GLIDE_SYNC_COUNT] = {
     "6 ST", "8 ST", "12 ST", "1 BAR", "2 BARS", "4 BARS"
 };
 
-const char *seq_lane_glide_sync_name(int glide)
+LANE_COLD const char *seq_lane_glide_sync_name(int glide)
 {
     int idx = glide - SEQ_GLIDE_SYNC_BASE;
 
@@ -484,7 +490,7 @@ uint16_t seq_lane_glide_ms(int glide, uint32_t step_ticks, uint32_t bpm_milli)
     return (uint16_t)ms;
 }
 
-int seq_lane_glide_scale(int glide, int factor)
+LANE_COLD int seq_lane_glide_scale(int glide, int factor)
 {
     int idx = glide - SEQ_GLIDE_SYNC_BASE;
     int want, best, best_d, i;

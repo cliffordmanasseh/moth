@@ -661,6 +661,9 @@ static void test_audit(void)
     }
 }
 
+extern uint32_t u1_knob_slot_rebuilds_test(void);
+extern void u1_knob_slot_rebuilds_reset_test(void);
+
 static void test_expiry(void)
 {
     char name[24], value[24];
@@ -676,6 +679,71 @@ static void test_expiry(void)
           "popup text is still available before expiry");
     bt_takeover_tick(&g_bt_takeover, 1000u);
     CHECK(!g_bt_takeover.active, "popup expires 1 s after the last movement");
+
+    /* BACKLOG #7 / ui-1 regression: stale now_ms captured before SysTick ticked
+     * (now_ms < last_turn_ms) must NOT underflow and kill the fresh popup. */
+    bt_takeover_on_turn(&g_bt_takeover, 1001u, "CUTOFF", "2400Hz", "T01", 0.5f);
+    CHECK(g_bt_takeover.active, "popup armed at t=1001");
+    bt_takeover_tick(&g_bt_takeover, 1000u);
+    CHECK(g_bt_takeover.active,
+          "BACKLOG #7: stale now_ms (1000 < 1001) does not kill popup");
+    bt_takeover_tick(&g_bt_takeover, 2000u);
+    CHECK(g_bt_takeover.active, "popup still alive at +999 ms");
+    bt_takeover_tick(&g_bt_takeover, 2001u);
+    CHECK(!g_bt_takeover.active, "popup expires cleanly at +1000 ms");
+
+    /* Unsigned 32-bit wraparound around 0xFFFFFFFFu -> 0. */
+    bt_takeover_on_turn(&g_bt_takeover, 0xFFFFFFF0u, "RES", "50%", "T01", 0.5f);
+    bt_takeover_tick(&g_bt_takeover, 0xFFFFFFEFu);
+    CHECK(g_bt_takeover.active, "wrap: stale now_ms before last_turn_ms stays active");
+    bt_takeover_tick(&g_bt_takeover, 0x000003D0u);
+    CHECK(g_bt_takeover.active, "wrap: +992 ms stays active across 32-bit wrap");
+    bt_takeover_tick(&g_bt_takeover, 0x000003D8u);
+    CHECK(!g_bt_takeover.active, "wrap: +1000 ms expires cleanly across 32-bit wrap");
+}
+
+static void test_popup_capture_zero_rebuilds(void)
+{
+    static ui_dl_t dl;
+    ui_knob_slot_t cap;
+    ui_knob_slot_t slots[15];
+    uint32_t before;
+
+    fresh();
+    use_engine("fm", 2);
+    drive(0, 0, 1);
+    CHECK(g_bt_takeover.active && g_u1_hl_knob == 0,
+          "capture: FM core K0 turn arms popup");
+
+    /* 1. Captured slot from ui_mode_knob_board_band() avoids slot rebuild. */
+    u1_knob_mode_slots(0, slots);
+    ui_dl_init(&dl);
+    ui_mode_knob_capture_begin(0, &cap);
+    ui_mode_knob_board(&dl, ui_theme_bigtype(), slots, 0, "CORE", NULL);
+    CHECK(ui_mode_knob_capture_take() == 1 && cap.mapped &&
+          strcmp(cap.label, slots[0].label) == 0,
+          "capture: board draw captures active knob slot");
+    u1_knob_slot_rebuilds_reset_test();
+    before = u1_knob_slot_rebuilds_test();
+    ui_popup_build_captured(&dl, 10u, &cap);
+    CHECK(u1_knob_slot_rebuilds_test() == before,
+          "Task 3: ui_popup_build_captured() triggers 0 slot rebuilds");
+
+    /* 2. Fresh g_u1_knob_slots after u1_apply_knob_turn() triggers 0 rebuilds
+     * on the turn's redraw, then consumes the fresh flag so a later external
+     * change (MIDI CC / automation) refreshes the popup instead of showing
+     * stale cached text. */
+    drive(0, 0, 1);
+    u1_knob_slot_rebuilds_reset_test();
+    ui_dl_init(&dl);
+    ui_popup_build(&dl, 10u);
+    CHECK(u1_knob_slot_rebuilds_test() == 0u,
+          "Task 3: ui_popup_build() reuses fresh g_u1_knob_slots with 0 rebuilds");
+    u1_knob_slot_rebuilds_reset_test();
+    ui_dl_init(&dl);
+    ui_popup_build(&dl, 20u);
+    CHECK(u1_knob_slot_rebuilds_test() == 1u,
+          "Task 3: subsequent redraw without turn refreshes live popup text");
 }
 
 static void test_eve_budget(void)
@@ -692,6 +760,64 @@ static void test_eve_budget(void)
     CHECK(used > 0 && used < 150, "the popup adds < 150 EVE words");
 }
 
+static int s_gate_calls;
+
+static void count_gate(void *u, int t, int armed)
+{
+    (void)u; (void)t; (void)armed;
+    s_gate_calls++;
+}
+
+/* CUE/LOAD arming after NEW PROJECT: ui_sound_mark_preset_chosen sets both
+ * engine_chosen and preset_chosen without firing the per-track gate sink,
+ * so one u1_apply_track_audibility pushes 16 volumes with no burst. */
+static void test_cue_arms_tracks(void)
+{
+    static const ui_sound_channel_sinks_t sinks = {
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, count_gate
+    };
+    cmd_t c;
+    int vol = 0, off = 0, other = 0, t;
+
+    ui_sound_set_channel_sinks(&sinks);
+    for (t = 0; t < PROJ_TRACKS; t++) {
+        g_track_armed[t] = 0u;
+        ui_sound_set_engine_chosen(t, 0);
+        g_u1_trk_base_vol[t] = 0.8f;
+    }
+    g_u1.mix_mute_mask = 0u;
+    g_u1.mix_solo_mask = 0u;
+    g_u1.mix_mom_mute_mask = 0u;
+    cmd_ring_init(&g_cmd);
+    s_gate_calls = 0;
+
+    for (t = 0; t < PROJ_TRACKS; t++) {
+        g_track_armed[t] = 1u;
+        ui_sound_mark_preset_chosen(t, 1);
+    }
+    u1_apply_track_audibility();
+
+    for (t = 0; t < PROJ_TRACKS; t++) {
+        CHECK(g_track_armed[t] == 1u, "CUE: every track armed");
+        CHECK(ui_sound_engine_chosen(t) == 1, "CUE: every engine chosen");
+        CHECK(ui_sound_preset_chosen(t) == 1, "CUE: every preset chosen");
+    }
+    CHECK(s_gate_calls == 0, "CUE: no per-track gate pushes");
+    while (cmd_pop(&g_cmd, &c) == 0) {
+        if (c.type == CMD_PARAM_SET && c.domain == 1 &&
+            c.value > 0.79f && c.value < 0.81f)
+            vol++;
+        else if (c.type == CMD_PARAM_SET && c.domain == CMD_DOMAIN_ALL_OFF)
+            off++;
+        else
+            other++;
+    }
+    CHECK(vol == PROJ_TRACKS, "CUE: one full-level volume push per track");
+    CHECK(off == 0, "CUE: no track left silent");
+    ui_sound_set_channel_sinks(NULL);
+    for (t = 0; t < PROJ_TRACKS; t++) g_track_armed[t] = 1u;
+}
+
 int main(int argc, char **argv)
 {
     s_dump = argc > 1 && strcmp(argv[1], "--dump") == 0;
@@ -701,7 +827,9 @@ int main(int argc, char **argv)
     test_gen();
     test_audit();
     test_expiry();
+    test_popup_capture_zero_rebuilds();
     test_eve_budget();
+    test_cue_arms_tracks();
     printf("test_ui_popup: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

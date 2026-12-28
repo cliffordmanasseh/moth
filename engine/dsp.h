@@ -28,7 +28,12 @@ ENGINE_INLINE float dsp_clampf(float x, float lo, float hi)
 
 ENGINE_INLINE float dsp_flushf(float x)
 {
+#if defined(__arm__) && PLAY
+    /* Hardware FPSCR.FZ (and FPDSCR.FZ for ISRs) flushes subnormals in 0 cyc. */
+    return x;
+#else
     return (fast_fabsf(x) < DSP_FLUSH) ? 0.0f : x;
+#endif
 }
 
 ENGINE_INLINE float dsp_softclip(float x)
@@ -91,13 +96,6 @@ static inline float dsp_sine_u32_fast(uint32_t phase)
 #else
     return dsp_sine_table4096[phase >> 20];
 #endif
-}
-
-extern const int16_t dsp_sine_q15[257];
-
-static inline int32_t dsp_sine_q15_u32(uint32_t phase)
-{
-    return (int32_t)dsp_sine_q15[phase >> 24];
 }
 
 static inline float dsp_midi_hz(int note)
@@ -179,10 +177,29 @@ ENGINE_INLINE float dsp_tanh_approx(float x)
 {
     float x2;
 
-    if (x > 3.0f) x = 3.0f;
-    else if (x < -3.0f) x = -3.0f;
+    if (x > 3.0f) return 1.0f;
+    if (x < -3.0f) return -1.0f;
     x2 = x * x;
+#if PLAY
+    /* Division-free Pade [3/2] via x*(27+x^2)/(27+9x^2) = x*(1/9 + (8/3)/(3+x^2)):
+     * single-immediate IEEE-754 reciprocal seed (0x7F000000u - bits(3+x^2))
+     * plus two Newton-Raphson steps (max error vs Pade [3/2] is 1.88e-4,
+     * 1 Thumb-2 rsb, zero vdiv.f32, zero LUT loads; non-bit-identical vs Pade). */
+    {
+        float d = 3.0f + x2;
+        union { float f; uint32_t u; } b;
+        float r;
+
+        b.f = d;
+        b.u = 0x7F000000u - b.u;
+        r = b.f;
+        r = r * (2.0f - d * r);
+        r = r * (2.0f - d * r);
+        return x * (0.111111111f + 2.66666667f * r);
+    }
+#else
     return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+#endif
 }
 
 /* TPT state-variable filter (Zavalishin).  The coefficients, including the

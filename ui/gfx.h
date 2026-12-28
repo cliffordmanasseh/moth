@@ -9,7 +9,7 @@
 #define UI_SCREEN_W 320
 #define UI_SCREEN_H 240
 #define UI_DL_MAX_COMMANDS 1024
-#define UI_MAX_POINTS 72
+#define UI_MAX_POINTS 16
 
 typedef enum {
     GFX_CMD_NONE = 0,

@@ -44,41 +44,91 @@
 
 #include <stddef.h>
 
+/* Nesting-safe PendSV exclusion for main-loop calls that mutate the live
+ * session bank (ses_live_adopt_shape). */
+#if defined(__arm__) && !defined(SIM_BUILD)
+static inline uint32_t live_pendsv_lock(void)
+{
+    uint32_t prev;
+
+    __asm volatile("mrs %0, basepri" : "=r"(prev));
+    __asm volatile("msr basepri_max, %0" :: "r"(0xF0u) : "memory");
+    __asm volatile("dsb 0xf" ::: "memory");
+    return prev;
+}
+
+static inline void live_pendsv_unlock(uint32_t prev)
+{
+    __asm volatile("msr basepri, %0" :: "r"(prev) : "memory");
+    __asm volatile("dsb 0xf" ::: "memory");
+}
+#else
+static atomic_flag s_live_lock = ATOMIC_FLAG_INIT;
+
+static inline uint32_t live_pendsv_lock(void)
+{
+    while (atomic_flag_test_and_set_explicit(&s_live_lock,
+                                             memory_order_acquire)) { }
+    return 0u;
+}
+
+static inline void live_pendsv_unlock(uint32_t prev)
+{
+    (void)prev;
+    atomic_flag_clear_explicit(&s_live_lock, memory_order_release);
+}
+#endif
+
 /* The cell source registered with seq/lane.c.  A mirror pattern is one of
- * the 16 project pattern blocks this engine drives. */
+ * the 16 project pattern blocks this engine drives: compute the track index
+ * in O(1) from the pointer offset within s->live.p->track[] instead of
+ * scanning all 16 SDRAM entries on every cell lookup. */
 static const seq_lane_step_t *live_source(void *user, const seq_lane_pattern_t *p,
                                           int lane, int step, int *handled)
 {
     ses_t *s = user;
+    const proj_project_t *proj;
+    const ses_live_track_t *lt;
     ses_bank_t *b;
+    uintptr_t base, addr;
     int t;
 
     if (!s || !handled) return NULL;
-    for (t = 0; t < SES_TRACKS; t++) {
-        const ses_live_track_t *lt = &s->live.tr[t];
-
-        if (!lt->mirror || lt->mirror != p) continue;
-        *handled = 1;
-        b = ses_active(s);
-        if (lt->clip < 0 && !s->tr.running) {
-            /* Stopped and unbound: the cells are the clip PLAY will launch
-             * (the live combination), so STEP edits made before the first
-             * PLAY land in it.  Answering NULL here dropped every such edit
-             * (BUG_HUNT 43). */
-            int live = ses_clip_index(t, b->live[t]);
-
-            /* b->live[] holds a column; reading it as a clip index sent
-             * every track's edits into T1's clips (BUG_HUNT 59). */
-            if (live < 0 || live >= SES_CLIPS || !b->clip[live].used)
-                return NULL;
-            return ses_clip_cell_const(b, live, lane, step);
-        }
-        if (lt->clip < 0 || lt->clip >= SES_CLIPS) return NULL;
-        if (!b->clip[lt->clip].used) return NULL;
-        return ses_clip_cell_const(b, lt->clip, lane, step);
+    proj = s->live.p;
+    if (!proj) {
+        *handled = 0;
+        return NULL;
     }
-    *handled = 0;
-    return NULL;
+    base = (uintptr_t)proj->track;
+    addr = (uintptr_t)p;
+    if (addr < base || addr >= base + sizeof proj->track) {
+        *handled = 0;
+        return NULL;
+    }
+    t = (int)((addr - base) / sizeof proj->track[0]);
+    lt = &s->live.tr[t];
+    if (lt->mirror != p) {
+        *handled = 0;
+        return NULL;
+    }
+    *handled = 1;
+    b = ses_active(s);
+    if (lt->clip < 0 && !s->tr.running) {
+        /* Stopped and unbound: the cells are the clip PLAY will launch
+         * (the live combination), so STEP edits made before the first
+         * PLAY land in it.  Answering NULL here dropped every such edit
+         * (BUG_HUNT 43). */
+        int live = ses_clip_index(t, b->live[t]);
+
+        /* b->live[] holds a column; reading it as a clip index sent
+         * every track's edits into T1's clips (BUG_HUNT 59). */
+        if (live < 0 || live >= SES_CLIPS || !b->clip[live].used)
+            return NULL;
+        return ses_clip_cell_const(b, live, lane, step);
+    }
+    if (lt->clip < 0 || lt->clip >= SES_CLIPS) return NULL;
+    if (!b->clip[lt->clip].used) return NULL;
+    return ses_clip_cell_const(b, lt->clip, lane, step);
 }
 
 static int clamp_i(int v, int lo, int hi)
@@ -188,27 +238,56 @@ void ses_live_adopt_shape(ses_t *s, int track)
     ses_bank_t *b;
     ses_live_track_t *lt;
     proj_pattern_t *m;
-    int live, steps, zoom;
+    int live, steps, zoom, old_steps;
+    uint32_t irq;
 
     if (!s || track < 0 || track >= SES_TRACKS) return;
-    if (!s->live.attached || !s->live.p) return;
+    irq = live_pendsv_lock();
+    if (!s->live.attached || !s->live.p) {
+        live_pendsv_unlock(irq);
+        return;
+    }
     b = ses_active(s);
     lt = &s->live.tr[track];
-    m = pat_of(lt->mirror);
-    if (!m) return;
+    m = lt->mirror ? pat_of(lt->mirror) : NULL;
+    if (!m) {
+        live_pendsv_unlock(irq);
+        return;
+    }
     live = lt->clip >= 0 ? lt->clip : stopped_live_clip(s, b, track);
-    if (live < 0 || live >= SES_CLIPS || !b->clip[live].used) return;
+    if (live < 0 || live >= SES_CLIPS || !b->clip[live].used) {
+        live_pendsv_unlock(irq);
+        return;
+    }
+    old_steps = (int)b->clip[live].steps;
     steps = clamp_i((int)m->lanes.steps, 1, SES_MAX_STEPS);
     zoom = m->lanes.zoom < SEQ_LANE_ZOOM_COUNT ? m->lanes.zoom
                                                : SEQ_LANE_ZOOM_16;
-    if (ses_clip_resize(b, live, steps, zoom) != SES_OK) return;
+    /* A SES_CLIP_STOP clip's mirror has steps inflated to the pattern cycle so
+     * the player rests past c->steps; do not adopt that inflated step count
+     * back into the clip unless the user actually changed m->lanes.steps. */
+    if (b->clip[live].end_mode == SES_CLIP_STOP && steps == (int)lt->steps)
+        steps = old_steps;
+    if (steps != old_steps || zoom != (int)b->clip[live].zoom) {
+        if (ses_clip_resize(b, live, steps, zoom) != SES_OK) {
+            live_pendsv_unlock(irq);
+            return;
+        }
+        /* Growing a generator track's clip beyond its previous pages means the
+         * generator filled the new steps before the clip had pages for them:
+         * request a UI refill so steps beyond the old length are populated. */
+        if (steps > old_steps && s->live.p->track[track].ugen.source != 0u)
+            atomic_store_explicit(&lt->refill, 1u, memory_order_release);
+    }
     b->clip[live].seed = m->lanes.seed;
     if (m->lanes.playhead < SEQ_PH_COUNT)
         b->clip[live].playhead = m->lanes.playhead;
     lt->shape1 = (uint16_t)(live + 1);
-    lt->steps = (uint16_t)steps;
+    lt->steps = (uint16_t)(b->clip[live].end_mode == SES_CLIP_STOP &&
+                           steps == old_steps ? m->lanes.steps : steps);
     lt->zoom = (uint8_t)zoom;
     b->rev++;
+    live_pendsv_unlock(irq);
 }
 
 const seq_lane_pattern_t *ses_live_mirror(const ses_t *s, int track)
@@ -219,19 +298,27 @@ const seq_lane_pattern_t *ses_live_mirror(const ses_t *s, int track)
 
 /* ------------------------------------------------------------ automation --- */
 
-static void mirror_autom(ses_t *s, int t, proj_pattern_t *m)
+static void mirror_autom(ses_t *s, int t, proj_pattern_t *m, int clip)
 {
     const ses_bank_t *b = ses_active_const(s);
-    const ses_live_track_t *lt = &s->live.tr[t];
-    const ses_auto_t *a = lt->clip >= 0
-                          ? ses_clip_auto_const(b, lt->clip) : NULL;
-    const ses_patch_t *patch = lt->clip >= 0
-                               ? ses_clip_patch(b, lt->clip) : NULL;
+    const ses_auto_t *a = clip >= 0
+                          ? ses_clip_auto_const(b, clip) : NULL;
+    const ses_patch_t *patch = clip >= 0
+                               ? ses_clip_patch(b, clip) : NULL;
     int n = 0, i, k;
 
     atomic_fetch_or_explicit(&proj_autom_busy_mask, 1u << (unsigned)t,
                              memory_order_release);
-    memset(m->lane, 0, sizeof m->lane);
+    /* Clear only lanes previously in use instead of memsetting all 8,384 B of
+     * m->lane[] across 16 tracks (134 KiB SDRAM) inside PendSV. */
+    {
+        uint16_t old_mask = m->lane_mask;
+
+        for (i = 0; i < PROJ_LANES; i++) {
+            if ((old_mask & (uint16_t)(1u << i)) || m->lane[i].used)
+                memset(&m->lane[i], 0, sizeof m->lane[i]);
+        }
+    }
     m->lane_mask = 0u;
     for (i = 0; i < SES_AUTO_LANES; i++) {
         const ses_auto_lane_t *src;
@@ -249,8 +336,6 @@ static void mirror_autom(ses_t *s, int t, proj_pattern_t *m)
             dst->res = src->res;
             dst->addr = src->addr;
             dst->count = (uint16_t)count;
-            dst->has_default = 1u;
-            dst->def = src->def;
             for (k = 0; k < count; k++) {
                 dst->ev[k].tick = src->ev[k].tick;
                 dst->ev[k].value = src->ev[k].value;
@@ -273,27 +358,27 @@ static void mirror_autom(ses_t *s, int t, proj_pattern_t *m)
             dst->kind = PROJ_DEST_ENGINE;
             dst->addr = (uint16_t)i;
             dst->count = 1u;
-            dst->has_default = 1u;
             {
                 float v = patch->v[i];
 
                 if (!(v >= 0.0f)) v = 0.0f;
                 if (v > 1.0f) v = 1.0f;
-                dst->def = v;
+                dst->ev[0].value = v;
             }
             dst->ev[0].tick = 0u;
-            dst->ev[0].value = dst->def;
             m->lane_mask |= (uint16_t)(1u << n);
             n++;
         }
     }
-    proj_autom_rev++;
+    proj_autom_bump();
     atomic_fetch_and_explicit(&proj_autom_busy_mask, ~(1u << (unsigned)t),
                               memory_order_release);
 }
 
 /* Adopt the pattern's automation edits (the AUTOM page bumps proj_autom_rev)
- * back into the clip. */
+ * back into the clip.  Empty tracks never allocate auto_slots (prevents the
+ * 64-slot pool leak), and stopped-live tracks adopt pre-PLAY edits without
+ * wiping pre-populated clip automation when the mirror is still empty. */
 static void adopt_autom(ses_t *s)
 {
     ses_bank_t *b = ses_active(s);
@@ -303,11 +388,30 @@ static void adopt_autom(ses_t *s)
         ses_live_track_t *lt = &s->live.tr[t];
         proj_pattern_t *m;
         ses_auto_t *a;
-        int i, k;
+        int clip, has_any, i, k;
 
-        if (lt->clip < 0 || !lt->mirror) continue;
+        if (!lt->mirror) continue;
+        clip = lt->clip >= 0 ? lt->clip
+                             : (lt->shape1 > 0u ? (int)lt->shape1 - 1
+                                                : stopped_live_clip(s, b, t));
+        if (clip < 0 || clip >= SES_CLIPS || !b->clip[clip].used) continue;
         m = pat_of(lt->mirror);
-        a = ses_clip_auto(b, lt->clip);
+        has_any = 0;
+        for (i = 0; i < SES_AUTO_LANES; i++)
+            if (m->lane[i].used) { has_any = 1; break; }
+        if (!has_any) {
+            /* If a playing track cleared all its lanes, free its auto_slot;
+             * never allocate a slot for an empty track, and never erase a
+             * stopped clip's pre-populated slot while the mirror is empty. */
+            if (lt->clip >= 0 && b->clip[clip].autom >= 0 &&
+                b->clip[clip].autom < SES_AUTO_SLOTS) {
+                memset(&b->auto_slot[b->clip[clip].autom], 0,
+                       sizeof b->auto_slot[0]);
+                b->clip[clip].autom = SES_NONE;
+            }
+            continue;
+        }
+        a = ses_clip_auto(b, clip);
         if (!a) continue;
         for (i = 0; i < SES_AUTO_LANES; i++) {
             const proj_lane_t *src = &m->lane[i];
@@ -323,7 +427,6 @@ static void adopt_autom(ses_t *s)
             dst->kind = src->kind;
             dst->res = src->res;
             dst->addr = src->addr;
-            dst->def = src->has_default ? src->def : 0.0f;
             count = clamp_i((int)src->count, 0, SES_AUTO_EVENTS);
             dst->count = (uint16_t)count;
             for (k = 0; k < count; k++) {
@@ -341,7 +444,8 @@ static void adopt_autom(ses_t *s)
  * into clip `clip` (the bound clip, or a stopped track's live clip).  A
  * change rebinds the player only when `rebind` is set: a stopped, unbound
  * track has nothing playing to release. */
-static void adopt_fields(ses_t *s, int t, int clip, int rebind)
+static __attribute__((noinline)) void adopt_fields(ses_t *s, int t, int clip,
+                                                   int rebind)
 {
     ses_bank_t *b = ses_active(s);
     ses_live_track_t *lt = &s->live.tr[t];
@@ -356,9 +460,12 @@ static void adopt_fields(ses_t *s, int t, int clip, int rebind)
     zoom = m->lanes.zoom < SEQ_LANE_ZOOM_COUNT ? m->lanes.zoom : c->zoom;
     ph = m->lanes.playhead < SEQ_PH_COUNT ? m->lanes.playhead : c->playhead;
     if (steps != (int)lt->steps || zoom != (int)lt->zoom) {
-        int grew = steps > (int)c->steps;
+        int new_steps = (c->end_mode == SES_CLIP_STOP &&
+                         steps == (int)lt->steps)
+                        ? (int)c->steps : steps;
+        int grew = new_steps > (int)c->steps;
 
-        if (ses_clip_resize(b, clip, steps, zoom) == SES_OK) {
+        if (ses_clip_resize(b, clip, new_steps, zoom) == SES_OK) {
             changed = 1;
             /* A generator filled the new steps before the clip had them
              * (the cells resolve to the clip): the UI fills again.  Not
@@ -449,6 +556,8 @@ static void write_fields(ses_t *s, int t, ses_clip_t *c)
             lt->length == length)
             return;
 
+        uint32_t old_len = m->length;
+
         m->lanes.steps = steps;
         m->lanes.zoom = zoom;
         m->lanes.playhead = ph;
@@ -461,6 +570,7 @@ static void write_fields(ses_t *s, int t, ses_clip_t *c)
         lt->seed = seed;
         lt->length = length;
         lt->bind = 0u;
+        if (length != old_len) proj_autom_bump();
     }
 }
 
@@ -475,11 +585,27 @@ static void switch_mirror(ses_t *s, int t)
     int next = (cur == 0) ? 1 : 0;
 
     if (next < 0 || next >= PROJ_PATTERNS) next = 0;
+    /* When rebinding the same clip (e.g. STEPS/PLAYHEAD change while playing),
+     * preserve its used automation lanes on the new mirror slot. */
+    if (!lt->autom_dirty && cur >= 0 && cur < PROJ_PATTERNS && next != cur) {
+        const proj_pattern_t *old_m = &p->track[t].pattern[cur];
+        proj_pattern_t *new_m = &p->track[t].pattern[next];
+        uint16_t keep = old_m->lane_mask;
+        uint16_t drop = (uint16_t)(new_m->lane_mask & ~keep);
+        int i;
+
+        for (i = 0; i < PROJ_LANES; i++) {
+            if (keep & (uint16_t)(1u << i))
+                new_m->lane[i] = old_m->lane[i];
+            else if ((drop & (uint16_t)(1u << i)) || new_m->lane[i].used)
+                memset(&new_m->lane[i], 0, sizeof new_m->lane[i]);
+        }
+        new_m->lane_mask = keep;
+    }
     p->track[t].active = (uint8_t)next;
     /* The automation window must follow the pattern; publish it before the
      * revision the audio waits on. */
-    atomic_signal_fence(memory_order_release);
-    proj_autom_rev++;
+    proj_autom_bump();
     lt->mirror = &p->track[t].pattern[next].lanes;
     lt->bind = 0u;
     /* The old slot keeps no project pages; the new slot's inline page is
@@ -494,11 +620,34 @@ static void switch_mirror(ses_t *s, int t)
 static void bind_clip(ses_t *s, int t, int want, ses_clip_t *c)
 {
     ses_live_track_t *lt = &s->live.tr[t];
-    proj_pattern_t *m = pat_of(lt->mirror);
+    proj_pattern_t *m = lt->mirror ? pat_of(lt->mirror) : NULL;
+    int prev = lt->clip;
 
     lt->clip = want;
-    lt->bind = 1u;
-    lt->autom_dirty = 1u;
+    /* Initial stopped attach (prev == -2, want == -1): keep the loaded
+     * project's active pattern and all 16 automation lanes untouched. */
+    if (want < 0) {
+        lt->bind = (prev >= 0) ? 1u : 0u;
+        lt->autom_dirty = 0u;
+        return;
+    }
+    /* Stopped -> PLAY launching the same clip whose lanes are already on the
+     * mirror: keep all 16 lanes x 64 events unless the mirror is empty or the
+     * clip has a patch snapshot to mirror. */
+    if (prev < 0) {
+        const ses_bank_t *b = ses_active_const(s);
+        int same_stopped = (lt->shape1 == (uint16_t)(want + 1));
+
+        lt->bind = same_stopped ? 0u : 1u;
+        if (same_stopped && m && m->lane_mask != 0u &&
+            !ses_clip_patch(b, want))
+            lt->autom_dirty = 0u;
+        else
+            lt->autom_dirty = 1u;
+    } else {
+        lt->bind = 1u;
+        lt->autom_dirty = 1u;
+    }
     if (m && c) {
         /* Seed the shape from the clip before the first write. */
         lt->steps = c->steps;
@@ -522,13 +671,8 @@ void ses_live_sync(ses_t *s)
     if (!l->attached || !p) return;
     b = ses_active(s);
     rev = proj_autom_rev;
-    if (l->autom_rev_seen != rev) {
-        int i;
-
+    if (l->autom_rev_seen != rev)
         adopt_autom(s);
-        for (i = 0; i < SES_TRACKS; i++)
-            if (l->tr[i].clip >= 0) l->tr[i].autom_dirty = 1u;
-    }
     for (t = 0; t < SES_TRACKS; t++) {
         ses_live_track_t *lt = &l->tr[t];
         proj_pattern_t *m = mirror_of(p, t);
@@ -544,7 +688,7 @@ void ses_live_sync(ses_t *s)
             lt->mirror = &m->lanes;
             lt->clip = -2;          /* force a bind on the new block */
             lt->shape1 = 0u;
-            lt->bind = 1u;
+            lt->bind = 0u;
         }
         if (lt->clip == want && want >= 0) adopt_fields(s, t, want, 1);
         if (lt->clip != want && lt->clip >= 0 && lt->clip < SES_CLIPS)
@@ -560,8 +704,15 @@ void ses_live_sync(ses_t *s)
              * so the placeholder never shrinks the clip. */
             int live = stopped_live_clip(s, b, t);
 
-            if (live >= 0 && lt->shape1 == (uint16_t)(live + 1))
+            if (live >= 0 && lt->shape1 == (uint16_t)(live + 1)) {
                 adopt_fields(s, t, live, 0);
+            } else if (lt->shape1 != 0u &&
+                       lt->shape1 != (uint16_t)(live + 1)) {
+                /* Switched to a different stopped clip (or cleared to none):
+                 * replace the old clip's mirror automation so it cannot leak
+                 * into the new clip on PLAY or adopt_autom(). */
+                lt->autom_dirty = 1u;
+            }
             c = live >= 0 ? &b->clip[live] : NULL;
             lt->shape1 = (uint16_t)(live + 1);
         } else {
@@ -570,7 +721,11 @@ void ses_live_sync(ses_t *s)
         write_fields(s, t, c);
         m = pat_of(lt->mirror);
         if (lt->autom_dirty) {
-            mirror_autom(s, t, m);
+            int aclip = lt->clip >= 0 ? lt->clip
+                                      : (lt->shape1 > 0u ? (int)lt->shape1 - 1
+                                                         : -1);
+
+            mirror_autom(s, t, m, aclip);
             lt->autom_dirty = 0u;
         }
     }

@@ -39,7 +39,9 @@ ENGINE_INLINE int any_render_voice(const engine_t *e)
 static int any_track_dirty(const engine_t *e)
 {
     for (int t = 0; t < ENGINE_MAX_TRACKS; t++)
-        if (e->params_dirty[t] || e->gain_dirty[t]) return 1;
+        if (e->params_dirty[t] || e->gain_dirty[t] ||
+            e->tracks[t].comb_tail || e->tracks[t].bus_tail)
+            return 1;
     return 0;
 }
 #endif
@@ -101,7 +103,7 @@ volatile uint32_t g_eng_prof[4];
 #define PROF_STORE(i, t0) ((void)(t0))
 #endif
 
-static void track_set_type(engine_t *e, int track, int type)
+static ENGINE_COLD void track_set_type(engine_t *e, int track, int type)
 {
     engine_track_t *t = &e->tracks[track];
     const engine_vtable_t *vt = engine_type(type);
@@ -170,15 +172,17 @@ static void engine_float_mode(void)
 #endif
 }
 
-int engine_init(engine_t *e, const engine_config_t *cfg)
+ENGINE_COLD int engine_init(engine_t *e, const engine_config_t *cfg)
 {
     int t;
 
     if (!e || !cfg) return -1;
     engine_float_mode();
+#if !(defined(__arm__) && PLAY)
     /* The nearest-index sine table lives in SRAM and is rebuilt from its
      * quarter wave here, before any voice can read it. */
     dsp_sine_table4096_init();
+#endif
     if (cfg->max_voices == 0 || cfg->max_voices > ENGINE_MAX_VOICES) return -1;
     if (cfg->sample_rate < 8000.0f || cfg->sample_rate > 192000.0f) return -1;
     if (engine_type_count() <= 0) return -1;
@@ -581,6 +585,19 @@ static engine_voice_t *voice_victim(engine_t *e, int track, int only_track,
     return v;
 }
 
+static void track_filter_key_on(engine_track_t *tr, int note)
+{
+    uint32_t bit = 1u << (note & 31);
+    uint32_t *w = &tr->filt_held[note >> 5];
+
+    if (!(*w & bit)) {
+        *w |= bit;
+        if (tr->filt_key_notes != 0xFFFFu) tr->filt_key_notes++;
+    }
+    dsp_filter_set_note(&tr->filt, note);
+    dsp_filter_set_gate(&tr->filt, 1);
+}
+
 int engine_note_on_locked_cents(engine_t *e, int track, int note,
                                 float velocity, int16_t cents,
                                 const engine_lock_t *locks, int n)
@@ -611,47 +628,36 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
     /* 0 is not "unlimited": it means the guard has no room for a new voice. */
     if (e->voice_budget == 0) return -1;
 
-    /* FILTER page keyboard tracking and the GATE damper read the exact key
-     * state, not the voice pool: a stolen voice must not close the comb
-     * while the key is still held. */
-    {
-        uint32_t bit = 1u << (note & 31);
-        uint32_t *w = &tr->filt_held[note >> 5];
-
-        if (!(*w & bit)) {
-            *w |= bit;
-            if (tr->filt_key_notes != 0xFFFFu) tr->filt_key_notes++;
-        }
-        dsp_filter_set_note(&tr->filt, note);
-        dsp_filter_set_gate(&tr->filt, 1);
-    }
-
     {
         uint16_t need = engine_voice_weight(e, track);
+        uint16_t min_w = (e->voice_budget == ENGINE_BUDGET_UNLIMITED ||
+                          e->budget_used + need <= e->voice_budget)
+                             ? 0u
+                             : (uint16_t)(e->budget_used + need - e->voice_budget);
 
         if (tr->active >= tr->polyphony) {
-            v = voice_victim(e, track, 1, need);
+            v = voice_victim(e, track, 1, min_w);
             if (!v) return -1;
             voice_fade(e, v, 1, track, note, velocity, cents);
             if (locks && n > 0)
                 engine_pending_locks_store(e, (int)(v - e->voices), locks, n);
+            track_filter_key_on(tr, note);
             return 0;
         }
 
-        if ((e->voice_budget == ENGINE_BUDGET_UNLIMITED ||
-             e->budget_used + need <= e->voice_budget) &&
-            e->active_voices < e->max_voices) {
+        if (min_w == 0u && e->active_voices < e->max_voices) {
             v = voice_free(e);
             if (v) {
                 voice_begin(e, v, track, note, velocity, cents, ++e->age,
                             locks, n);
                 tr->active++;
                 e->active_voices++;
+                track_filter_key_on(tr, note);
                 return 0;
             }
         }
 
-        v = voice_victim(e, track, 0, need);
+        v = voice_victim(e, track, 0, min_w);
         if (!v) return -1;
     }
     {
@@ -670,6 +676,7 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
         }
         v->owner = (uint8_t)track;
     }
+    track_filter_key_on(tr, note);
     return 0;
 }
 
@@ -974,35 +981,42 @@ void engine_all_notes_off(engine_t *e)
  * smoothed params to their targets and rebuild every track cache, so the
  * first note-on already has the preset coefficients and note_on never runs
  * expf/powf. */
+void engine_flush_track_params(engine_t *e, int track)
+{
+    engine_track_t *tr;
+    const engine_vtable_t *vt;
+    int i;
+
+    if (!e || !track_ok(track)) return;
+    tr = &e->tracks[track];
+    vt = tr->vt;
+    for (i = 0; i < (int)vt->param_count; i++) {
+        int id = vt->param_info[i].id;
+
+        tr->params[id] = tr->params_target[id];
+    }
+    tr->volume = tr->volume_target;
+    tr->pan = tr->pan_target;
+    e->gain_dirty[track] = 1;
+    tr->param_dirty_mask = 0ull;
+    tr->param_epoch++;
+    if (tr->type == ENGINE_ID_FM)
+        fm_bind_track_slot(tr->params, tr->params_target, track);
+    if (vt->track_prepare)
+        vt->track_prepare(tr->track_state, tr->params, e->sample_rate);
+    e->params_dirty[track] = 0;
+}
+
 void engine_flush_params(engine_t *e)
 {
     int t;
 
     if (!e) return;
-    for (t = 0; t < ENGINE_MAX_TRACKS; t++) {
-        engine_track_t *tr = &e->tracks[t];
-        const engine_vtable_t *vt = tr->vt;
-        int i;
-
-        for (i = 0; i < (int)vt->param_count; i++) {
-            int id = vt->param_info[i].id;
-
-            tr->params[id] = tr->params_target[id];
-        }
-        tr->volume = tr->volume_target;
-        tr->pan = tr->pan_target;
-        e->gain_dirty[t] = 1;
-        tr->param_dirty_mask = 0ull;
-        tr->param_epoch++;
-        if (tr->type == ENGINE_ID_FM)
-            fm_bind_track_slot(tr->params, tr->params_target, t);
-        if (vt->track_prepare)
-            vt->track_prepare(tr->track_state, tr->params, e->sample_rate);
-        e->params_dirty[t] = 0;
-    }
+    for (t = 0; t < ENGINE_MAX_TRACKS; t++)
+        engine_flush_track_params(e, t);
 }
 
-void engine_set_type(engine_t *e, int track, int type)
+ENGINE_COLD void engine_set_type(engine_t *e, int track, int type)
 {
     int i;
     if (!e || !track_ok(track) || !type_ok(type)) return;
@@ -1025,6 +1039,7 @@ void engine_set_type(engine_t *e, int track, int type)
         uint32_t pt = PROF_NOW();
 
         dsp_filter_reset(&e->tracks[track].filt);
+        e->tracks[track].comb_tail = 0;
         PROF_SET(1, pt);                    /* filter reset */
     }
     {
@@ -1035,7 +1050,7 @@ void engine_set_type(engine_t *e, int track, int type)
     }
 }
 
-void engine_set_polyphony(engine_t *e, int track, int cap)
+ENGINE_COLD void engine_set_polyphony(engine_t *e, int track, int cap)
 {
     engine_track_t *tr;
     if (!e || !track_ok(track)) return;
@@ -1064,11 +1079,17 @@ uint32_t engine_voice_weight_sum(const engine_t *e)
 {
     uint32_t sum = 0;
 
-    if (!e) return 0;
-    for (int i = 0; i < (int)e->max_voices; i++) {
-        const engine_voice_t *v = &e->voices[i];
+    if (!e || e->active_voices == 0u) return 0;
+    for (int w = 0; w < ((ENGINE_MAX_VOICES + 31) / 32); w++) {
+        uint32_t m = e->active_mask[w];
 
-        if (v->active && !v->retiring) sum += v->weight;
+        while (m) {
+            int bit = __builtin_ctz(m);
+            int i = (w << 5) + bit;
+            m &= m - 1u;
+            if (i >= (int)e->max_voices) break;
+            if (!e->voices[i].retiring) sum += e->voices[i].weight;
+        }
     }
     return sum;
 }
@@ -1225,11 +1246,18 @@ int engine_mod_active(const engine_t *e, int track)
 
 void engine_mod_clear(engine_t *e, int track)
 {
+    engine_track_t *tr;
+
     if (!e || !track_ok(track)) return;
-    e->tracks[track].mod_on = 0;
-    e->tracks[track].mod_volume = 0.0f;
-    e->tracks[track].mod_pan = 0.0f;
+    tr = &e->tracks[track];
+    tr->mod_on = 0;
+    tr->mod_volume = 0.0f;
+    tr->mod_pan = 0.0f;
+    tr->param_epoch++;
+    e->params_dirty[track] = 1;
     e->gain_dirty[track] = 1;
+    if (tr->vt && tr->vt->track_prepare)
+        tr->vt->track_prepare(tr->track_state, tr->params, e->sample_rate);
 }
 
 float engine_modulated_value(const engine_t *e, int track, int id)
@@ -1479,6 +1507,15 @@ ENGINE_RAMCODE static void render_block(engine_t *e, float *left, float *right, 
             if (synth_moved) tr->param_epoch++;
         }
         if (tr->render_active) {
+            if (!tr->filt.bypass && tr->filt.comb_mix > 0.0f)
+                tr->comb_tail = 8u;
+            else
+                tr->comb_tail = 0u;
+        } else if (tr->comb_tail) {
+            if (tr->filt.bypass || tr->filt.comb_mix <= 0.0f)
+                tr->comb_tail = 0u;
+        }
+        if (tr->render_active || tr->comb_tail || tr->bus_tail) {
             float *b = bus[t];
             uint32_t k4 = n & ~3u;
 
@@ -1498,6 +1535,9 @@ ENGINE_RAMCODE static void render_block(engine_t *e, float *left, float *right, 
                 b[k + 3] = 0.0f;
             }
             for (; k < n; k++) b[k] = 0.0f;
+        } else if (e->gain_dirty[t]) {
+            track_target_gain(tr, &tr->gain_l, &tr->gain_r);
+            e->gain_dirty[t] = 0;
         }
     }
 
@@ -1594,9 +1634,21 @@ ENGINE_RAMCODE static void render_block(engine_t *e, float *left, float *right, 
          * regardless of track order. */
         while (fm) {
             int ft = __builtin_ctz(fm);
+            engine_track_t *ftr = &e->tracks[ft];
 
             fm &= fm - 1u;
-            dsp_filter_process(&e->tracks[ft].filt, bus[ft], n);
+            if (ftr->render_active || ftr->comb_tail) {
+                dsp_filter_process(&ftr->filt, bus[ft], n);
+                if (!ftr->render_active && ftr->comb_tail) {
+                    float pk = 0.0f;
+                    for (k = 0; k < n; k++) {
+                        float a = fast_fabsf(bus[ft][k]);
+                        if (a > pk) pk = a;
+                    }
+                    if (pk > 1.0e-5f) ftr->comb_tail = 8u;
+                    else ftr->comb_tail--;
+                }
+            }
         }
 
         s_render_used_mask = used_mask;
@@ -1724,9 +1776,18 @@ ENGINE_RAMCODE static void render_internal(engine_t *e, float *left, float *righ
     e->post_peak = 0.0f;
 
 #if PLAY
-    /* Silent tracks do no per-track work.  A dirty track still needs its
-     * coefficient/gain pass so the next note starts from the right state. */
+    /* Silent tracks do no per-track work.  A dirty track (or active comb tail)
+     * still needs its pass, and block_hook still advances free-running MOD LFOs. */
     if (!any_render_voice(e) && !any_track_dirty(e)) {
+        if (e->block_hook) {
+            size_t rem = frames;
+            while (rem > 0u) {
+                uint32_t n = (uint32_t)(rem > ENGINE_BLOCK_FRAMES
+                                            ? ENGINE_BLOCK_FRAMES : rem);
+                e->block_hook(e->block_user, n);
+                rem -= n;
+            }
+        }
         e->frames += (uint32_t)frames;
         return;
     }
