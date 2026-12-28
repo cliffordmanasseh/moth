@@ -543,6 +543,11 @@ static void row_step(ui_ctx_t *c, const set_row_t *r, int delta, int shift)
 
 /* ---------------------------------------------------------------- board --- */
 
+int ui_settings_modal_open(void)
+{
+    return (s.choice_open != 0u) || (s.fw_state != FW_UI_OFF);
+}
+
 static int page_knob_map(ui_ctx_t *c, int page, int shift,
                          ui_knob_slot_t out[15])
 {
@@ -557,11 +562,35 @@ static int page_knob_map(ui_ctx_t *c, int page, int shift,
     pg = &s_pages[page];
     n = (int)pg->count;
     for (int i = 0; i < n && i < 15; i++) {
+        const set_row_t *r = &pg->rows[i];
+        range_meta_t rm;
         char val[24];
+        float mn = 0.0f, mx = 1.0f, stp = 1.0f;
+        uint8_t kind = UI_CELL_DISCRETE;
 
-        row_value(c, &pg->rows[i], val, sizeof val);
-        ui_knob_slot_set_range(&out[i], row_label(c, &pg->rows[i]), val,
-                               row_norm(c, &pg->rows[i]), 0.0f, 1.0f, i);
+        row_value(c, r, val, sizeof val);
+        ui_knob_slot_set(&out[i], row_label(c, r), val, row_norm(c, r), i);
+        if (r->kind == SET_TEMPO) {
+            mn = 20.0f; mx = 300.0f; stp = 1.0f;
+            kind = UI_CELL_CONTINUOUS;
+        } else if (is_midi_row(r->id)) {
+            mn = 0.0f; mx = 16.0f; stp = 1.0f;
+            kind = UI_CELL_DISCRETE;
+        } else if (range_meta(r->id, &rm)) {
+            mn = (float)rm.lo; mx = (float)rm.hi; stp = (float)rm.step;
+            kind = UI_CELL_CONTINUOUS;
+        } else if (r->kind == SET_CHOICE) {
+            int cnt = choice_count(r->id);
+            mn = 0.0f; mx = (float)(cnt > 1 ? cnt - 1 : 1); stp = 1.0f;
+            kind = UI_CELL_DISCRETE;
+        } else if (r->kind == SET_ACTION) {
+            kind = UI_CELL_ACTION;
+            out[i].flags |= UI_CELL_NO_RAND;
+        }
+        out[i].min = mn;
+        out[i].max = mx;
+        out[i].step = stp;
+        out[i].kind = kind;
     }
     return 1;
 }
@@ -634,9 +663,10 @@ static void fw_draw_card(ui_ctx_t *c, const char *title,
         gfx_text(c->dl, UI_MODE_X, 92, UI_FONT_BT_11, t->ink, line2, UI_ROLE_INK);
     if (line3 && line3[0])
         gfx_text(c->dl, UI_MODE_X, 124, UI_FONT_BT_9, t->red, line3, UI_ROLE_NOW);
-    ui_mode_rule(c->dl, t, 206);
+    ui_mode_rule(c->dl, t, 200);
     if (hint && hint[0])
-        ui_mode_hint(c->dl, t, 218, hint);
+        gfx_text(c->dl, UI_MODE_X, 206, UI_FONT_BT_8, t->grey, hint,
+                 UI_ROLE_GREY);
 }
 
 static void page_button(ui_ctx_t *c, int page, int btn, bool down)
@@ -828,7 +858,8 @@ static void page_draw(ui_ctx_t *c, int page)
     }
     {
         ui_knob_slot_t slots[15];
-        const char *hint = "A/B ROW  TURN EDIT  PUSH SELECT  SH+PUSH DEF";
+        const ui_theme_t *t = ui_mode_theme_bt(c);
+        const char *warn = NULL;
 
         (void)page_knob_map(c, page, c->shift != 0, slots);
         if (page == SET_PAGE_MIDI)
@@ -837,16 +868,21 @@ static void page_draw(ui_ctx_t *c, int page)
             ui_snprintf(ctx, sizeof ctx, "%s // %s", pg->title, pg->ctx);
         if (page == SET_PAGE_SYSTEM && s.reset_confirm &&
             s.reset_page == SET_PAGE_SYSTEM)
-            hint = "FACTORY RESET ARMED  PUSH AGAIN";
+            warn = "FACTORY RESET ARMED  PUSH AGAIN";
         else if (page == SET_PAGE_SYNC && !ui_settings_tempo_editable(c))
-            hint = "EXTERNAL CLOCK  TEMPO LOCKED";
+            warn = "EXTERNAL CLOCK  TEMPO LOCKED";
         if (page == SET_PAGE_SYSTEM) {
-            ui_mode_knob_board_rows(c->dl, ui_mode_theme_bt(c), slots,
-                                    (int)c->hl, ctx, hint, 1);
+            ui_mode_knob_board_rows(c->dl, t, slots, (int)c->hl, ctx, NULL, 1);
             system_info_draw(c);
+            if (warn)
+                gfx_text(c->dl, UI_MODE_X, 204, UI_FONT_BT_9, t->red, warn,
+                         UI_ROLE_NOW);
+        } else if (page == SET_PAGE_SYNC && warn) {
+            ui_mode_knob_board_rows(c->dl, t, slots, (int)c->hl, ctx, NULL, 1);
+            gfx_text(c->dl, UI_MODE_X, 114, UI_FONT_BT_9, t->red, warn,
+                     UI_ROLE_NOW);
         } else {
-            ui_mode_knob_board(c->dl, ui_mode_theme_bt(c), slots, (int)c->hl,
-                               ctx, hint);
+            ui_mode_knob_board(c->dl, t, slots, (int)c->hl, ctx, NULL);
         }
     }
 }
@@ -854,6 +890,8 @@ static void page_draw(ui_ctx_t *c, int page)
 static void page_pad(ui_ctx_t *c, int page, int row, int col, int vel,
                      bool down)
 {
+    /* The MIDI pad grid is a read-only overview (test_settings_pages):
+     * track selection belongs to columns 16/17. */
     (void)c;
     (void)page;
     (void)row;

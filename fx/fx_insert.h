@@ -31,7 +31,11 @@ typedef struct {
     float osc_c, osc_s;     /* quadrature local oscillator               */
     float fb;               /* feedback sample                           */
 } fx_ins_shift_state_t;
-typedef struct { float ic1[3], ic2[3], env; } fx_ins_formant_state_t;
+typedef struct {
+    float ic1[3], ic2[3], env;
+    float last_vowel, last_shift, last_k;
+    float a1[3], a2[3], g2[3], gn_base[3];
+} fx_ins_formant_state_t;
 typedef struct { float y, hp, dc_x1, dc_y1; } fx_ins_melt_state_t;
 typedef struct {
     uint32_t rng;
@@ -42,6 +46,7 @@ typedef struct {
 typedef struct {
     float gate, env, tone, dc_x1, dc_y1;
     float q;            /* sub-octave flip-flop */
+    uint8_t armed;      /* 1 after negative crossing, toggles q on positive */
 } fx_ins_rect_state_t;
 typedef struct { float osc_c, osc_s, lp; } fx_ins_chorus_state_t;
 typedef struct { float lp, hp, lp2; } fx_ins_pool_state_t;

@@ -127,11 +127,16 @@ void sample_lib_clear_slots(void)
 
 int sample_lib_scan(void)
 {
-    int n;
+    int i, n;
 
     ensure_init();
     if (!s.fs || !s.fs->scan) return -1;
-    sample_lib_reset();
+    /* Only refresh the directory listing; do not abort an in-flight load or
+     * wipe sample_pool occupancy (sample_lib_slot_sample reads the pool). */
+    memset(&s.name, 0, sizeof s.name);
+    memset(&s.size, 0, sizeof s.size);
+    for (i = 0; i < SAMPLE_LIB_MAX; i++) s.slot_index[i] = -1;
+    s.count = 0;
     n = s.fs->scan(s.fs->user, add_name, &s);
     if (n < 0) return -1;
     return (int)s.count;
@@ -237,7 +242,7 @@ static int wav_install(uint8_t *buf, uint32_t len, int slot)
     while (pos + 8 <= len) {
         uint32_t clen = le32(buf + pos + 4);
         uint32_t body = pos + 8;
-        uint32_t next = body + ((clen + 1u) & ~1u);
+        uint32_t next;
 
         if (memcmp(buf + pos, "fmt ", 4) == 0 && clen >= 16 &&
             body + 16 <= len) {
@@ -251,7 +256,9 @@ static int wav_install(uint8_t *buf, uint32_t len, int slot)
             data_bytes = clen;
             got_data = 1;
         }
-        if (next <= pos) break;
+        if (clen > len - body) break;
+        next = body + ((clen + 1u) & ~1u);
+        if (next <= pos || next > len) break;
         pos = next;
     }
 
@@ -320,9 +327,25 @@ int sample_lib_poll(void)
 
 int sample_lib_slot_sample(int slot)
 {
+    const sample_entry_t *e;
+
     ensure_init();
     if (slot < 0 || slot >= SAMPLE_POOL_MAX_SAMPLES) return -1;
-    return s.slot_index[slot] >= 0 ? slot : -1;
+    /* sample_pool_get() returns &s_silent_entry (in_use=1) for empty slots;
+     * sample_pool_get_mut() returns NULL unless the real slot is occupied. */
+    e = sample_pool_get_mut(slot);
+    return e ? slot : -1;
+}
+
+void sample_lib_slot_removed(int slot)
+{
+    int i;
+
+    ensure_init();
+    if (slot < 0 || slot >= SAMPLE_POOL_MAX_SAMPLES) return;
+    for (i = slot; i < SAMPLE_POOL_MAX_SAMPLES - 1; i++)
+        s.slot_index[i] = s.slot_index[i + 1];
+    s.slot_index[SAMPLE_POOL_MAX_SAMPLES - 1] = -1;
 }
 
 const char *sample_lib_slot_name(int slot)

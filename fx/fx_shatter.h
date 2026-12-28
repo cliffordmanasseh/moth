@@ -52,6 +52,7 @@ typedef struct {
     uint8_t oct_max;        /* Max MIDI octave (default 9 -> B9) */
     uint8_t eco;            /* 0 = 16 shards, 1 = 8 shards */
     uint8_t freeze;         /* 1 = stop new fractures/bounces */
+    uint8_t max_shards;     /* 0 = default (eco?8:16), else explicit cap 1..16 */
     float mix;              /* [0, 1], 0 = bit-exact bypass */
     float shatter;          /* [0, 1], 0 = silent wet, 1 = max shards + 40 ms spread */
     float glint;            /* [0, 1], 0 = input slice, 1 = 0.5 ms click */

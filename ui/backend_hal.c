@@ -30,44 +30,67 @@ void ui_backend_hal_set_brightness(int pct)
  * (a partial drawing, never a stall or a faulted chip). */
 #define UI_DL_WORD_BUDGET 1900
 
-/* Exact RAM_DL word cost of one command as hal_ui.c / EVE expands it. */
-static int dl_cmd_words(const gfx_cmd_t *cmd) {
-    if (!cmd) return 0;
-    switch (cmd->type) {
-        case GFX_CMD_RECT:
-            return 3;                          /* batched VERTEX2F x2 (+ COLOR_RGB) */
-        case GFX_CMD_LINE:
-            return 3;                          /* batched VERTEX2F x2 (+ COLOR_RGB) */
-        case GFX_CMD_STRIP: {
-            int n = cmd->data.strip.count;
-            if (n < 2) n = 2;
-            return n + 5;                      /* width, COLOR, BEGIN, n, END, width */
-        }
-        case GFX_CMD_POLY:
-            /* backend_hal draws polygons as their outline (n lines). */
-            return cmd->data.poly.count * 5;
-        case GFX_CMD_TEXT:
-        case GFX_CMD_TEXT_HANDLE: {
-            const char *s = (cmd->type == GFX_CMD_TEXT)
-                ? cmd->data.text.text : cmd->data.text_handle.text;
-            size_t len = s ? strlen(s) : 0;
-            return 4 + (int)len;               /* COLOR, BEGIN/END, per-glyph VERTEX2II */
-        }
-        case GFX_CMD_BITMAP:
-            return 8;
-        default:
-            return 0;
-    }
-}
-
 static int dl_budget_warned;
-
 static int s_stream_idx = 0;
 static int s_stream_words = 0;
 static uint8_t s_stream_active = 0;
 static uint8_t s_batch_prim = 0;       /* 0 = none, 1 = RECTS, 2 = LINES */
 static uint32_t s_batch_rgb = 0xFFFFFFFFu;
 static int s_batch_lw = 16;
+
+/* Exact RAM_DL word cost of emitting `cmd` given the live batch state
+ * (s_batch_prim, s_batch_rgb, s_batch_lw), so unbatched interleaved
+ * rects/lines and per-glyph text expansion are never undercounted (ui-7). */
+static int dl_cmd_words_live(const gfx_cmd_t *cmd) {
+    int w = 0;
+    int close_w;
+    uint32_t rgb;
+
+    if (!cmd) return 0;
+    close_w = s_batch_prim ? (s_batch_lw != 16 ? 2 : 1) : 0;
+    rgb = cmd->rgb & 0xFFFFFFu;
+
+    switch (cmd->type) {
+        case GFX_CMD_RECT:
+            if (s_batch_prim != 1u) w += close_w + 1;
+            if (rgb != s_batch_rgb) w += 1;
+            return w + 2;
+        case GFX_CMD_LINE: {
+            int lw = cmd->data.line.width_16th > 16
+                ? cmd->data.line.width_16th : 16;
+            if (lw > 4095) lw = 4095;
+            if (s_batch_prim != 2u || s_batch_lw != lw)
+                w += close_w + (lw != 16 ? 2 : 1);
+            if (rgb != s_batch_rgb) w += 1;
+            return w + 2;
+        }
+        case GFX_CMD_STRIP: {
+            int n = cmd->data.strip.count;
+            int lw = cmd->data.strip.width_16th;
+            if (n < 2) return close_w;
+            if (lw < 1) lw = 1;
+            else if (lw > 4095) lw = 4095;
+            w += close_w + (lw != 16 ? 2 : 0) + (rgb != s_batch_rgb ? 1 : 0);
+            return w + n + 2;
+        }
+        case GFX_CMD_TEXT: {
+            const char *s = cmd->data.text.text;
+            size_t len = s ? strlen(s) : 0;
+            w += close_w + (rgb != s_batch_rgb ? 1 : 0);
+            return w + 3 + (int)len;
+        }
+#if UI_FONT_DIAG && P2_DIAG
+        case GFX_CMD_TEXT_HANDLE: {
+            const char *s = cmd->data.text_handle.text;
+            size_t len = s ? strlen(s) : 0;
+            w += close_w + (rgb != s_batch_rgb ? 1 : 0);
+            return w + 3 + (int)len;
+        }
+#endif
+        default:
+            return 0;
+    }
+}
 
 static uint32_t eve_v2f(int x, int y)
 {
@@ -166,22 +189,6 @@ static void render_cmd(const gfx_cmd_t *cmd)
             if (lw != 16) eve_cmdb_word(0x0E000000u | 16u);
             break;
         }
-        case GFX_CMD_POLY:
-            /* EVE polygon fills use EDGE_STRIP + scissor, the prime suspect in
-             * an observed coprocessor fault.  On the board, draw every polygon as
-             * its outline (the host renderer still shows the designed fill or
-             * hatch, and the layout tests are unchanged). */
-            {
-                int n = cmd->data.poly.count;
-                const int *p = cmd->data.poly.xy;
-                batch_end();
-                s_batch_rgb = 0xFFFFFFFFu;
-                for (int k = 0; k < n; k++) {
-                    int k2 = (k + 1) % n;
-                    hal_ui_line(p[k * 2], p[k * 2 + 1], p[k2 * 2], p[k2 * 2 + 1], cmd->rgb);
-                }
-            }
-            break;
         case GFX_CMD_TEXT: {
             int font_id = cmd->data.text.font;
             int handle = 0;
@@ -200,14 +207,7 @@ static void render_cmd(const gfx_cmd_t *cmd)
             }
             break;
         }
-        case GFX_CMD_BITMAP:
-            batch_end();
-            s_batch_rgb = 0xFFFFFFFFu;
-            hal_ui_bitmap(cmd->data.bitmap.x, cmd->data.bitmap.y,
-                          cmd->data.bitmap.src, cmd->data.bitmap.w,
-                          cmd->data.bitmap.h, cmd->data.bitmap.fmt,
-                          cmd->rgb);
-            break;
+#if UI_FONT_DIAG && P2_DIAG
         case GFX_CMD_TEXT_HANDLE: {
             /* An explicit EVE handle, not a ui_fonts[] id: backend_hal
              * sends the handle and hal_ui_text emits CMD_TEXT with it. */
@@ -226,6 +226,7 @@ static void render_cmd(const gfx_cmd_t *cmd)
                             cmd->rgb, s);
             break;
         }
+#endif
         default:
             break;
     }
@@ -266,6 +267,10 @@ void ui_backend_hal_begin(const ui_dl_t *dl) {
     } else {
         hal_ui_begin(0x000000);
     }
+    if (!hal_ui_dl_active()) {
+        s_stream_active = 0;
+        return;
+    }
 
     s_stream_idx = start_idx;
     s_stream_words = 0;
@@ -292,9 +297,10 @@ int ui_backend_hal_step(const ui_dl_t *dl, int max_cmds) {
     int budget_hit = 0;
     for (; s_stream_idx < end; s_stream_idx++) {
         const gfx_cmd_t *cmd = &dl->commands[s_stream_idx];
+        int cw = dl_cmd_words_live(cmd);
 
-        s_stream_words += dl_cmd_words(cmd);
-        if (s_stream_words > UI_DL_WORD_BUDGET) {
+        /* Reserve 2 words for final batch_end() + LINE_WIDTH restore. */
+        if (s_stream_words + cw + 2 > UI_DL_WORD_BUDGET) {
             /* Over the RAM_DL budget: stop rather than fault the chip.
              * hal_ui_end() below still closes and swaps the partial
              * list, so the panel keeps updating. */
@@ -308,6 +314,7 @@ int ui_backend_hal_step(const ui_dl_t *dl, int max_cmds) {
             budget_hit = 1;
             break;
         }
+        s_stream_words += cw;
         render_cmd(cmd);
     }
 

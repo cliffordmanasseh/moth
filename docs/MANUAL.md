@@ -306,8 +306,8 @@ The 3 by 5 knob board holds the settings of **one step**:
 |---|---|---|---|
 | K1 | **NOTE** | C1 to C6 (MIDI 24 to 84). **Shift + K1** moves an octave. | C4 |
 | K2 | **VELOCITY** | 1 to 127 | 100 |
-| K3 | **LENGTH** | 3 % to 255 % of a step. Over 100 % the note ties into the next step; over 200 % it runs across several steps. | 75 % |
-| K4 | **GLIDE** | 0 to 100 (units of 10 ms): a slide into the step. **On a sample track this knob picks the sample slot 1 to 64.** | OFF |
+| K3 | **LENGTH** | Arbitrary length from `1/32 ST` up to `16 BARS` (notes longer than `1 ST` tie cleanly across steps). Plain K3 or encoder turn walks musical stops (`1/32 ST` .. `16 BARS`); **Push-Hold Encoder + Twist** adjusts in `±1/32 ST` fine increments; **Shift + Push-Hold Encoder + Twist** and **Shift + K3** step by `±1 ST` while preserving any sub-step offset. | `3/4 ST` |
+| K4 | **GLIDE** | `OFF`, then `10MS` to `1000MS` (10 ms steps), then beat-synced lengths from `1/4 ST` to `4 BARS` (`1/4 ST`, `1/2 ST`, `1 ST`, `1.5 ST`, `2 ST`, `3 ST`, `4 ST`, `6 ST`, `8 ST`, `12 ST`, `1 BAR`, `2 BARS`, `4 BARS`). Beat-synced glide follows the project tempo live and shows the live millisecond readout in the popup (for example `2 ST · 250MS`). Plain K4 steps through curated ms and synced stops; **Shift + K4** or **Push-Hold Encoder + Twist** steps by 10 ms (and through each synced stop). **On a sample track this knob picks the sample slot 1 to 64.** | OFF |
 | K5 | **ZOOM** | the length of one step: 4 bars, 2 bars, 1 bar, 1/2, 1/2T, 1/4, 1/4T, 1/8, 1/8T, **1/16**, 1/16T, 1/32, 1/32T, 1/64, 1/128. This is a track-wide setting. | 1/16 |
 | K6 | **RATCHET** | 1 to 8 repeats inside the step | 1 |
 | K7 | **RATCH SLOPE** | -100 to +100: a velocity ramp across the repeats. +100 ends at twice the step's velocity, -100 fades to silence. | 0 |
@@ -320,7 +320,7 @@ The 3 by 5 knob board holds the settings of **one step**:
 | K14 | **ACTION** | PLAY, SKIP, OCT+1, OCT-1, R-NOTE (random note), R-VEL (random velocity), RATCH, JUMP | PLAY |
 | K15 | **PLAYHEAD** | the playing order: FWD, REV, PING, PING+, ODD/EVN, IN-OUT, OUT-IN, 2F-1B, DRUNK, SHUF, RAND. Track-wide. | FWD |
 
-Under the board a thin **mini-bar** shows the 16 steps of the page: a taller bar for more notes in a column, a red bar for the playhead, a red dot over a step that carries its own settings, and an underline under the selected step.
+Under the board a thin **mini-bar** shows the 16 steps of the page: a taller bar for more notes in a column, a red bar for the playhead, a red dot over a step that carries its own settings, and an underline under each selected step column.
 
 ### 7.3 The pad grid: placing steps
 
@@ -330,16 +330,18 @@ The pad grid is the **lane grid**: **8 rows = 8 voice lanes**, **16 columns = 16
 
 | Gesture | Result |
 |---|---|
-| **Tap** an empty pad | places a step with the current *brush* settings (the board values) |
-| **Tap** a step | removes it |
+| **Tap** an empty pad | places a step with the current *brush* settings (the board values) and returns to `BRUSH` |
+| **Tap** a step | removes it (tap-to-clear, unchanged even when steps are selected) |
 | **Drag** along a lane | paints (or erases, depending on the first pad) every pad you cross |
-| **Hold** a pad for about half a second, then let go, or **Shift + tap** | selects that step for editing (next section) |
+| **Hold** a pad for about half a second, then let go | selects that single step for editing ([section 7.4](#74-editing-one-step-step-lock)) |
+| **Shift + tap** a step | toggles that step in or out of the multi-note selection |
+| **Shift + hold pad A + tap pad B** | marquee-selects every placed note inside the rectangle between A and B |
 
 The playhead column lights while the transport runs.
 
 ![The playhead running along the pattern](manual/img/step_playing.png)
 
-**Lane colours.** Every lane has its own colour, in both views: lane 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 violet, 8 pink. On a sample track a step shows the colour of its sample slot instead. A step with its own values (step lock) is at full brightness, a plain step a little dimmer. The selected step and a note under the playhead light white.
+**Lane colours.** Every lane has its own colour, in both views: lane 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 violet, 8 pink. On a sample track a step shows the colour of its sample slot instead. A step with its own values (step lock) is at full brightness, a plain step a little dimmer. Selected steps and a note under the playhead light white.
 
 ### 7.3.1 The PIANO view
 
@@ -354,7 +356,7 @@ In the PIANO view the **8 rows are 8 notes of the project scale**, highest at th
 
 ![Shift + A: the roll scrolled up one row; the toast shows the new range](manual/img/step_piano_scroll.png)
 
-The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold or Shift + tap to select). Each tap names the note it placed or removed in a toast (for example **C#4 / ADDED S01**), and the brush's NOTE dial follows the last note you placed.
+The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold to select one step, Shift + tap to toggle multi-select, and Shift + hold A + tap B to marquee-select a box of notes). Each tap names the note it placed or removed in a toast (for example **C#4 / ADDED S01**), and the brush's NOTE dial follows the last note you placed.
 
 ![A tap in the PIANO view: the toast names the note and step](manual/img/step_piano_add.png)
 
@@ -373,7 +375,7 @@ The screen shows **LINKED / GLIDE ON**.
 
 ![Two notes linked: the later one now glides from the earlier one](manual/img/step_linked.png)
 
- The later note now glides from the earlier one. If it had no glide yet it takes the brush glide, or 100 ms if the brush glide is OFF; adjust it with K4 in step lock. If the earlier note's lane is free at the later step, the later note simply moves into that lane (it takes the lane's colour). Otherwise it stays where it is and remembers which lane to glide from.
+ The later note now glides from the earlier one. If it had no glide yet it takes the brush glide (milliseconds or beat-synced), or 100 ms if the brush glide is OFF; adjust it with K4 in step lock. If the earlier note's lane is free at the later step, the later note simply moves into that lane (it takes the lane's colour). Otherwise it stays where it is and remembers which lane to glide from.
 
 - **Far apart:** on a pattern longer than 16 steps, press **NEXT** or **PREV** until both notes are on the pads (they scroll one step at a time), then hold them as usual.
 - **Unlink:** do the same hold on a linked pair. The screen shows **UNLINKED / GLIDE OFF** and the glide is set to OFF.
@@ -386,7 +388,7 @@ The new note still starts its own envelope; the link only changes where its pitc
 
 ### 7.4 Editing one step (Step Lock)
 
-Select a step with a hold or Shift + tap. The header changes to `LOCK V2 S07` (lane 2, step 7) and the tiles now edit **only that step**. This is *step lock*. Steps that carry their own values show a red dot in the mini-bar.
+Select a single step with a hold (or Shift + tap when nothing is selected). The header changes to `LOCK V2 S07` (lane 2, step 7) and the tiles now edit **only that step**. This is *step lock*. Steps that carry their own values show a red dot in the mini-bar.
 
 ![A step selected: LOCK V2 S07](manual/img/step_lock.png)
 
@@ -396,7 +398,18 @@ Turn a knob: the popup at the top of the screen shows the new value.
 
 ![VELOCITY of the same step lowered to 40](manual/img/step_lock_vel.png)
 
-With no step selected the header says `BRUSH`: the board then sets the defaults for steps you place afterwards. Selection is dropped when it scrolls off the pads or you change track.
+**Sticky brush (on single-note edit only).** When you edit a parameter of a single selected step, Moth copies that step's per-step settings (NOTE, VELOCITY, LENGTH, GLIDE, RATCHET, RATCH SLOPE, RATCH PITCH, RATCH RATE, NUDGE, CHANCE and ACTION) into the brush, so the next step you place inherits the sound of the note you just tuned. Merely selecting a step without editing it leaves the brush untouched.
+
+**Multi-note selection.** You can select and edit several notes together in both the LANES and PIANO views:
+
+- **Shift + tap** a placed step to toggle it into or out of the selection.
+- **Shift + hold pad A + tap pad B** to marquee-select every placed note inside the rectangle between A and B.
+- The header shows `SEL N` (for example `SEL 3`, or `PIANO A3-E4 · SEL 3` in PIANO view), all selected pads light white, and their columns are underlined in the mini-bar.
+- Turning a knob or the encoder edits every selected note in one undoable batch: **NOTE**, **VELOCITY**, **LENGTH**, **NUDGE**, **RATCH SLOPE** and **RATCH PITCH** move relatively so chords, dynamics and durations shift together; **GLIDE** (or sample slot), **RATCHET**, **RATCH RATE**, **CHANCE** and **ACTION** set all selected notes to the same value. When selected notes disagree on a parameter, its tile displays `MIXED` while the popup shows the anchor's live value.
+- **Push the encoder** to clear the selection and return to `BRUSH` (tapping an empty pad to place a new note also returns to `BRUSH`). Tap-to-clear (tapping a lit pad to erase it) and **VIEW** CLEAR (emptying the whole pattern) work as usual.
+- Multi-note selections stay active when you scroll with **PREV / NEXT**, so you can select notes across pages. A single-step selection is dropped if it scrolls off the pads, and changing track always drops the selection.
+
+With no step selected the header says `BRUSH`: the board then sets the defaults for steps you place afterwards.
 
 ### 7.5 Zoom, length and pages
 
@@ -416,9 +429,12 @@ With a generator engaged the board still pages 16 steps at a time.
 | **PATTERNS** | **RANDOMIZE**: re-rolls the notes of the 16 steps on the pads (a new random pattern in the project scale) |
 | **Shift + PATTERNS** | **MUTATE**: changes about a fifth of the unlocked steps and leaves the rest |
 | **FILL** | **UNDO** the last change; **Shift + FILL** is REDO |
-| **VIEW** | **CLEAR**: empties the whole pattern (undo brings it back) |
+| **VIEW** | **CLEAR**: empties the whole pattern (undo brings it back), unchanged whether steps are selected or not |
 | **Shift + VIEW** | switches the pad grid between the **LANES** and **PIANO** views, generators included ([section 7.3.1](#731-the-piano-view)); it never clears |
 | **Shift + A / Shift + B** | in the PIANO view, scrolls the roll up / down by one row; hold to keep scrolling |
+| **Encoder push** | clears any active single- or multi-step selection back to `BRUSH` |
+| **Push-Hold Encoder + Twist** | fine-tunes the focused tile (for LENGTH: `±1/32 ST`; for GLIDE: 10 ms / synced stops) |
+| **Shift + Push-Hold Encoder + Twist** | steps LENGTH by `±1 ST` (same as **Shift + K3**), preserving any sub-step offset |
 
 ![RANDOMIZE](manual/img/step_randomize.png)
 
@@ -1243,7 +1259,7 @@ See [section 18.3](#183-the-rec-set-page).
 |---|---|
 | K1 **ROOT** | the project's root note (C to B): the one root for the scale keyboard, STEP and the generators |
 | K2 **SCALE** | the project's one scale (chromatic is the default). Each track's SCALE knob only chooses to LOCK to it or play CHROM. |
-| K3 **AUTOSAVE** | ON or OFF: keep the live background snapshot current after changes |
+| K3 **AUTOSAVE** | ON or OFF: keep the live background snapshot current when stopped and on STOP |
 | K4 **RESET** | **factory reset**. Push once to arm (the tile reads `CONFIRM?`), push again to run. |
 
 Below the four dials, the page shows read-only information as text:
@@ -1273,7 +1289,7 @@ A fresh Moth saves to `COMPOSER.SYN`. Once you have used **SAVE AS** (below), SA
 
 At the next start Moth reopens the last session: the project you last saved or loaded, or `AUTOSAVE.LIV` when it holds newer work. It no longer forces `COMPOSER.SYN` or an empty project back on you. A project made with **NEW PROJECT** and not saved yet also comes back empty, as you left it. If there is no resume record yet (an older card), Moth uses `COMPOSER.SYN` as before; an older `AUTOSAVE.SYN` is still read if no live snapshot exists.
 
-With **AUTOSAVE** on (SYSTEM page), Moth keeps a live background snapshot. It starts about 1.5 seconds after the last change, immediately when you press STOP, and it also runs while the transport plays: the snapshot is built without stopping or muting the song, and the card write is sliced into the main loop. The snapshot is hidden from the PROJECTS list. It is not your named project file; press SAVE to write that.
+With **AUTOSAVE** on (SYSTEM page), Moth keeps a live background snapshot (`AUTOSAVE.LIV`). When the transport is stopped, it snapshots about 1.5 seconds after the last edit settles. While the transport is **playing**, autosave is **deferred until you press STOP**, keeping SD card writes out of the main loop so the screen and LED playhead stay smooth; as soon as you press STOP, Moth immediately checkpoints any pending edits in bounded background slices. The snapshot is hidden from the PROJECTS list. It is not your named project file; press SAVE to write that.
 
 If the card is missing or full, Moth keeps the last good snapshot and retries quietly; autosave never blocks the instrument or reports a failure over the screen.
 
@@ -1340,7 +1356,7 @@ When Moth asks a yes/no question (`LOAD?`, `DELETE?`, `NEW PROJECT?`, `OVERWRITE
 
 ### 20.5 Good habits
 
-- **Press SAVE to name a version.** AUTOSAVE is the power-cut safety net: it snapshots shortly after you stop editing and on STOP, so an ordinary power-off comes back with the latest work. Work restored from the live snapshot still shows `UNSAVED`; press SAVE when you are happy with it. A continuous performance with no pause can leave the last moment in RAM only, and a missing or full card keeps the previous good snapshot — autosave never blocks the instrument.
+- **Press SAVE to name a version.** AUTOSAVE is the power-cut safety net: it snapshots shortly after stopped edits settle and immediately when you press STOP (autosave is deferred while playing so card I/O never competes with live playback). Work restored from the live snapshot still shows `UNSAVED`; press SAVE when you are happy with it. Edits made during playback are held in RAM until you press STOP or SAVE, and a missing or full card keeps the previous good snapshot — autosave never blocks the instrument.
 - **Name your versions** (`SONG1`, `SONG2`) with SAVE AS before big changes.
 - Keep the **SD card** FAT32 with 8.3 names.
 - A project is built for the firmware version that saved it. After updating the firmware, open your important projects and check them before you rely on them.
@@ -1547,7 +1563,7 @@ A worked example that touches most of the instrument. It makes a four-track loop
 
 | Page | The grid is |
 |---|---|
-| STEP | 8 lanes x 16 steps; tap = step on/off, hold = select the step; on a generator: tap = lock |
+| STEP | 8 lanes x 16 steps (or PIANO view); tap = step on/off, hold = select one step, Shift + tap = toggle multi-select, Shift + hold A + tap B = marquee select; on a generator: tap = lock |
 | SOUND | a keyboard in the project scale (rows 3 to 8); on drums, the drum pads |
 | FILTER | the same keyboard as SOUND (rows 3 to 8); rows 1 and 2 are not used |
 | MOD | the matrix: sources in columns 1 to 8, destinations in rows (A / B scroll) |
@@ -2088,7 +2104,7 @@ Short messages appear at the bottom of the screen or in the header context. Some
 | `AUTOM FULL`, `AUTOM SLOTS FULL`, `AUTOM BYPASS FULL` | the track has used all its automation destinations |
 | `POOL FULL  CLIP` | the song's clip memory is full |
 | `LOCKED V2 S05` / `FREE V2 S05` | a generator step was locked or unlocked |
-| `LOCK V2 S05` | a step is selected for editing (step lock) |
+| `LOCK V2 S05` / `SEL 3` | one step (`LOCK`) or multiple steps (`SEL N`) selected for editing |
 | `STEP V2 S05` / `REST V2 S05` | a step was placed or removed |
 | `SOURCE SELECT`, `ENGINE SELECT` | Shift + PREV took you to a carousel |
 | `TRACK 5 FM`, `SELECT T05` | a track was selected |

@@ -68,24 +68,36 @@ static int physics_fill(void *vf)
             float inc = 0.5f + (float)energy * 0.03f;
 
             if (model == 1) {
-                height[b] += 0.03f + (float)grav * 0.0005f;
+                float swing = 0.06f + (float)grav * 0.0012f;
+
+                height[b] += (float)dir[b] * swing;
                 if (height[b] >= 1.0f) {
                     height[b] = 1.0f;
                     dir[b] = -1;
                     at_peak = 1;
-                }
-                if (height[b] <= 0.0f) {
+                } else if (height[b] <= 0.0f) {
                     height[b] = 0.0f;
                     dir[b] = 1;
                     at_floor = 1;
                     /* The swing lands at the speed it fell with: GRAVITY. */
                     impact = 0.05f + (float)grav * 0.002f;
                 }
-                if (dir[b] < 0) height[b] -= 0.02f * (float)grav * 0.05f;
             } else if (model == 2) {
-                height[b] += 0.025f;
-                if (height[b] > 1.0f) height[b] = 0.0f;
+                float prev = height[b];
+                float step_o = 0.04f + (float)grav * 0.0008f;
+
+                height[b] += step_o;
+                if (height[b] >= 1.0f) {
+                    height[b] -= 1.0f;
+                    at_peak = 1;
+                }
+                if (prev < 0.5f && height[b] >= 0.5f) {
+                    at_floor = 1;
+                    impact = 0.08f + (float)energy * 0.002f;
+                }
             } else {
+                float prev_vel = vel[b];
+
                 vel[b] -= g;
                 height[b] += vel[b];
                 if (height[b] <= 0.0f) {
@@ -94,10 +106,11 @@ static int physics_fill(void *vf)
                     vel[b] = -vel[b] * (0.45f + (float)bounce * 0.0055f);
                     if (vel[b] < 0.02f) vel[b] = 0.02f + (float)energy * 0.001f;
                     at_floor = 1;
-                }
-                if (height[b] >= 1.0f) {
+                } else if (height[b] >= 1.0f) {
                     height[b] = 1.0f;
                     vel[b] = -vel[b] * (0.6f - (float)fric * 0.003f);
+                    at_peak = 1;
+                } else if (prev_vel > 0.0f && vel[b] <= 0.0f) {
                     at_peak = 1;
                 }
             }
@@ -124,12 +137,12 @@ static int physics_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_physics = {
-    "physics", "PHYSICS", "BOUNCE", "Bouncing balls & pendulums",
+    "PHYSICS",
     {
         physics_ugen_params[0], physics_ugen_params[1], physics_ugen_params[2],
         physics_ugen_params[3], physics_ugen_params[4], physics_ugen_params[5],
         physics_ugen_params[6]
     },
-    physics_fill, NULL
+    physics_fill
 };
 

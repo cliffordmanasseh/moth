@@ -82,6 +82,7 @@ void dsp_filter_reset(dsp_filter_t *f)
 void dsp_filter_set_params(dsp_filter_t *f, const float p[DSP_FILTER_PARAMS])
 {
     if (!f || !p) return;
+    if (f->prepared && memcmp(f->p, p, sizeof f->p) == 0) return;
     memcpy(f->p, p, sizeof f->p);
     dsp_filter_clamp(f->p);
     dsp_filter_prepare(f);
@@ -166,16 +167,18 @@ static void dsp_filter_prepare(dsp_filter_t *f)
     dsp_svf_coeff(cutoff_hz, q, f->sr, &f->sc);
     f->morph = p[DSP_FILTER_MORPH] * 0.01f;
 
-    f->drive = drive;
-    if (drive > 0.0f) {
-        float r;
+    if (!f->prepared || drive != f->drive) {
+        f->drive = drive;
+        if (drive > 0.0f) {
+            float r;
 
-        f->drive_k = 1.0f + 9.0f * drive;
-        r = dsp_tanh_approx(f->drive_k);
-        f->drive_norm = r > 1.0e-6f ? 1.0f / r : 1.0f;
-    } else {
-        f->drive_k = 1.0f;
-        f->drive_norm = 1.0f;
+            f->drive_k = 1.0f + 9.0f * drive;
+            r = dsp_tanh_approx(f->drive_k);
+            f->drive_norm = r > 1.0e-6f ? 1.0f / r : 1.0f;
+        } else {
+            f->drive_k = 1.0f;
+            f->drive_norm = 1.0f;
+        }
     }
 
     /* Stage 2: COMB.  Only compute comb coefficients when mix is non-zero. */
@@ -328,6 +331,16 @@ ENGINE_RAMFUNC void dsp_filter_process(dsp_filter_t *f, float *restrict buf,
                 dsp_svf_taps(&f->svf, buf[i], &f->sc, &lp, &bp, &hp);
                 buf[i] = lp * w_lp + bp * w_bp + hp * w_hp;
             }
+        }
+    } else if (m <= 0.0f) {
+        for (i = 0; i < frames; i++) {
+            float lp, bp, hp;
+            float in = buf[i];
+
+            /* Pre-filter DRIVE: wet/dry blend with the tanh curve (LP fast path). */
+            in = in * d_dry + dsp_tanh_approx(in * d_k) * d_wet;
+            dsp_svf_taps(&f->svf, in, &f->sc, &lp, &bp, &hp);
+            buf[i] = lp;
         }
     } else {
         for (i = 0; i < frames; i++) {

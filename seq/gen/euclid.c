@@ -81,12 +81,12 @@ static int eu_ugen_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_euclid = {
-    "euclid", "EUCLID", "RHYTHM", "Bjorklund even hit distribution",
+    "EUCLID",
     {
         eu_ugen_params[0], eu_ugen_params[1], eu_ugen_params[2],
         eu_ugen_params[3], eu_ugen_params[4], eu_ugen_params[5],
         eu_ugen_params[6]
     },
-    eu_ugen_fill, NULL
+    eu_ugen_fill
 };
 

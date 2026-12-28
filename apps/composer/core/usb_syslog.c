@@ -86,12 +86,9 @@ void usb_syslog_emit(const char *msg)
 static void emit_telemetry(void)
 {
     char line[SYSLOG_LINE];
-    uint32_t cb = g_audio_frames >= 128u
-        ? (uint32_t)(((uint64_t)g_audio_sum * 100u) /
-                     (g_audio_frames / 128u) / AUDIO_PERIOD_CYCLES)
-        : 0u;
-    uint32_t mx = (uint32_t)(((uint64_t)g_audio_max * 100u) /
-                             AUDIO_PERIOD_CYCLES);
+    uint32_t cbs = g_audio_frames >> 7;
+    uint32_t cb = cbs ? ((g_audio_sum / cbs) * 100u) / AUDIO_PERIOD_CYCLES : 0u;
+    uint32_t mx = (g_audio_max * 100u) / AUDIO_PERIOD_CYCLES;
     uint32_t bpm = (g_la.seq.bpm_milli + 500u) / 1000u;
 
     ui_snprintf(line, sizeof line,
@@ -627,10 +624,11 @@ static int soak_cmd(const char *cmd)
                                            SEQ_LANE_NOTE_MIN,
                                            SEQ_LANE_NOTE_MAX);
                 d->velocity = (uint8_t)sync_clamp(c->v[STEP_PARAM_VEL], 1, 127);
-                d->length = (uint8_t)sync_clamp(c->v[STEP_PARAM_LEN], 3, 255);
+                d->action = 0u;
+                seq_lane_set_length_32(d, c->v[STEP_PARAM_LEN]);
                 d->glide = is_sample
                     ? (uint8_t)(sync_clamp(glide, 1, 64) - 1)
-                    : (uint8_t)sync_clamp(glide, 0, 100);
+                    : (uint8_t)sync_clamp(glide, 0, SEQ_GLIDE_MAX);
                 d->ratchet = seq_lane_ratchet_pack(
                     c->v[STEP_PARAM_RATCH], c->v[STEP_PARAM_RRATE]);
                 d->rslope = (int8_t)sync_clamp(c->v[STEP_PARAM_RSLOPE],
@@ -641,8 +639,8 @@ static int soak_cmd(const char *cmd)
                                            -50, 50);
                 d->chance = (uint8_t)sync_clamp(c->v[STEP_PARAM_CHANCE],
                                              0, 100);
-                d->action = (uint8_t)sync_clamp(c->v[STEP_PARAM_ACTION], 0,
-                                             SEQ_LANE_ACT_COUNT - 1);
+                seq_lane_set_action(d, sync_clamp(c->v[STEP_PARAM_ACTION], 0,
+                                                  SEQ_LANE_ACT_COUNT - 1));
             }
         }
         b->live[g_track] = 0;

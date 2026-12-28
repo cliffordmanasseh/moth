@@ -29,10 +29,23 @@ static void u1_page_move(int dir);
 /* STEP: the step each pad's press landed on, plus 1 (0 = no STEP press);
  * its release goes there too. */
 static int16_t s_pad_step[8][16];
+/* STEP pad gesture: tap places/erases, hold (350 ms) selects for Step Lock,
+ * a second pad on the same lane paints.  Main context only. */
+static step_lane_gesture_t g_u2_step_gesture;
+
+/* Forget every STEP pad press: a pad held while the pads went to another
+ * page, overlay or track never sends its release here, and a stale
+ * gesture left the other rows dead and painted from the phantom pad. */
+UI_SIZE static void u1_step_pads_reset(void)
+{
+    memset(&g_u2_step_gesture, 0, sizeof g_u2_step_gesture);
+    memset(s_pad_step, 0, sizeof s_pad_step);
+}
 
 UI_SIZE void u4_clear_overlays(void)
 {
     s_enc_fine_latch = 0;
+    u1_step_pads_reset();
     g_u1.page = 0;
     g_u1.step_first = 0;
     g_u1_master_overlay = 0;
@@ -46,14 +59,29 @@ typedef struct {
     u4_mode_ops_t  ops;
 } u4_mode_entry_t;
 
-/* STEP pad gesture: tap places/erases, hold (350 ms) selects for Step Lock,
- * a second pad on the same lane paints.  Main context only. */
-static step_lane_gesture_t g_u2_step_gesture;
-
 UI_SIZE static int u1_enc_active_cell(void)
 {
     if (g_u1_hl_knob >= 0 && g_u1_hl_knob < 15) return g_u1_hl_knob;
     return g_ui_ctx.hl;
+}
+
+UI_SIZE static int u1_step_enc_cell(void)
+{
+    if (g_u1_hl_knob >= 0 && g_u1_hl_knob < 15) return g_u1_hl_knob;
+    if (g_u1.hl_index >= 0 && g_u1.hl_index < 15) return g_u1.hl_index;
+    return 0;
+}
+
+UI_SIZE static int u1_step_enc_can_fine(void)
+{
+    int cell;
+
+    if (u4_active_overlay() != U4_OV_NONE || g_u1.mode != UI_MODE_STEP ||
+        gen_board_active(g_track) || gen_board_carousel_open())
+        return 0;
+    cell = u1_step_enc_cell();
+    return cell == STEP_PARAM_LEN ||
+           (cell == STEP_PARAM_GLIDE && !composer_is_sample_track(track_type()));
 }
 
 UI_SIZE static int u1_enc_can_fine(void)
@@ -88,6 +116,19 @@ UI_SIZE static void u1_step_undo(void *user, const proj_pattern_t *pat)
 {
     (void)user;
     if (pat) u3_push_undo_pat(g_track, pat, 0u, "STEP LANE");
+}
+
+/* Paired undo for GEN source carousel switch: snapshot BOTH proj_track_t.ugen
+ * and the pattern under one non-zero group_id so one UNDO restores both. */
+UI_SIZE static void u1_gen_carousel_undo(void *user, const proj_pattern_t *pat)
+{
+    static uint32_t s_gen_gid = 0x47454E00u;
+    uint32_t gid = ++s_gen_gid;
+
+    (void)user;
+    if (!gid) gid = ++s_gen_gid;
+    composer_undo_push_track(g_track, gid, "GEN");
+    if (pat) u3_push_undo_pat(g_track, pat, gid, "GEN");
 }
 
 #define U4_OP_ENT(id_, pfx_) { (id_), { pfx_##_enter, pfx_##_pad, \
@@ -235,6 +276,16 @@ UI_SIZE static void u4_after_mops(void)
     u4_sync_rec_settings();
 }
 
+UI_SIZE static void u4_btn_call(const u4_mode_ops_t *mops, int btn, bool down)
+    __attribute__((noinline));
+UI_SIZE static void u4_btn_call(const u4_mode_ops_t *mops, int btn, bool down)
+{
+    u4_sync_ui_ctx(0);
+    mops->button(&g_ui_ctx, btn, down);
+    u4_after_mops();
+    g_ui_sent_sig = 0;
+}
+
 UI_SIZE static void u4_dispatch_mode_button(int mb, bool down)
 {
     u4_overlay_t ov = u4_active_overlay();
@@ -274,12 +325,8 @@ UI_SIZE static void u4_dispatch_mode_button(int mb, bool down)
         g_ui_sent_sig = 0;
         return;
     }
-    if (u4_mode_ops(g_u1.mode, ov, &mops) && mops.button) {
-        u4_sync_ui_ctx(0);
-        mops.button(&g_ui_ctx, mb, down);
-        u4_after_mops();
-        g_ui_sent_sig = 0;
-    }
+    if (u4_mode_ops(g_u1.mode, ov, &mops) && mops.button)
+        u4_btn_call(&mops, mb, down);
 }
 
 UI_SIZE static void u1_push_scale(int root, int stype)
@@ -424,21 +471,11 @@ UI_SIZE static void u1_reset_knob_default(int knob, int shift)
     const ui_knob_slot_t *sl;
 
     if (knob < 0 || knob >= 15) return;
-    if (knob == 0 && u1_core_knobs()) {
+    if (knob == 0 && !u1_core_knobs()) {
         if (sh) g_u1_cue_level = 80;
         else master_set(MASTER_DEFAULT);
-    } else if (knob == 5 && u1_core_knobs()) {
-        if (sh) {
-            cmd_t c;
-            memset(&c, 0, sizeof c);
-            c.type = CMD_TRACK_MUTE;
-            c.scope = (uint8_t)g_track;
-            c.domain = 3;
-            c.value = 0.50f;
-            (void)seq_cmd_push_raw(&c);
-        } else {
-            (void)seq_cmd_push(CMD_SEQ_TEMPO, 0, 0, 0, 120.0f);
-        }
+    } else if (knob == 5 && !u1_core_knobs()) {
+        if (!sh) (void)seq_cmd_push(CMD_SEQ_TEMPO, 0, 0, 0, 120.0f);
     } else {
         float cur;
         int steps;
@@ -487,7 +524,9 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
         }
     }
 
-    if (g_u1_hl_knob >= 0 && g_u1_hl_knob < 15) {
+    if (!is_push && g_u1_hl_knob >= 0 && g_u1_hl_knob < 15 &&
+        !(u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+          !gen_board_active(g_track) && !gen_board_carousel_open())) {
         int k = g_u1_hl_knob;
         int s = g_u1_hl_knob_shift ? 1 : 0;
         if (is_reset) {
@@ -578,18 +617,20 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             }
             if (is_push) {
                 int rc = gen_board_carousel_click(g_track, g_playing, g_shift,
-                                                 pat, is_sample, u1_step_undo,
-                                                 NULL);
+                                                 pat, is_sample,
+                                                 u1_gen_carousel_undo, NULL);
                 /* A generator needs a clip to write into: a track with none
                  * (e.g. the song moved past its clip) gets a new one, and
                  * the generator fills it once it exists (owner, 2026-12-02). */
                 if (gen_board_active(g_track) || gen_board_armed(g_track) > 0)
                     (void)seq_cmd_push(CMD_SES_CLIP_ENSURE, (uint8_t)g_track,
                                        0, 0, 0.0f);
-                if (rc == 1)
+                if (rc == 1) {
+                    proj_mark_dirty();
                     ui_snprintf(g_status, sizeof g_status, "ARMED %s",
                                 gen_board_source_name(gen_board_armed(g_track)));
-                else if (rc == 2) {
+                } else if (rc == 2) {
+                    proj_mark_dirty();
                     ui_snprintf(g_status, sizeof g_status, "SOURCE %s",
                                 gen_board_source_name(
                                     gen_board_source(g_track)));
@@ -602,15 +643,22 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             }
         }
         if (detents != 0) {
-            int hl = (g_u1.hl_index >= 0 && g_u1.hl_index < 15)
-                ? g_u1.hl_index : 0;
+            int hl = u1_step_enc_cell();
+            int sh = g_shift ? 1 : 0;
 
-            (void)u1_knob_mode_turn(hl, detents, g_shift ? 1 : 0);
+            if (s_enc_down) s_enc_turned = 1;
+            if (sh) {
+                g_shift_used = 1;
+                g_u1_shift_map_block = 1;
+            }
+            g_ui_ctx.fine = s_enc_down ? 1 : 0;
+            (void)u1_knob_mode_turn(hl, detents, sh);
+            g_ui_ctx.fine = 0;
             u1_encoder_takeover(hl);
             g_ui_sent_sig = 0;
             return;
         }
-        if (is_push) {
+        if (is_push && !gen_board_active(g_track)) {
             if (step_lane_selected(g_track, NULL, NULL)) {
                 step_lane_clear_selection(g_track);
                 ui_snprintf(g_status, sizeof g_status, "BRUSH");
@@ -714,11 +762,14 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
     }
 
     if (g_u1.mode == UI_MODE_MIX) {
-        /* The MIX board exposes VOL, PAN, SEND A, SEND B (hl 0..3). */
-        int hl = g_u1.hl_index < 0 ? 0 : (g_u1.hl_index > 3 ? 3 : g_u1.hl_index);
+        /* The MIX board exposes VOL, PAN, SEND A, SEND B (hl 0..3) and
+         * SEND FADER PRE/POST (hl 4). */
+        int hl = g_u1.hl_index < 0 ? 0 : (g_u1.hl_index > 4 ? 4 : g_u1.hl_index);
+        ui_param_kind_t kind = (hl == 4)
+            ? UI_PARAM_BOOL
+            : (ui_param_kind_t)composer_nav_item_kind(&g_u1, track_type(), hl);
         ui_push_action_t pact = (is_push || is_reset)
-            ? ui_mode_push_action((ui_param_kind_t)composer_nav_item_kind(
-                  &g_u1, track_type(), hl), is_reset)
+            ? ui_mode_push_action(kind, is_reset)
             : UI_PUSH_NONE;
         float delta = fine;
 
@@ -758,7 +809,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             proj_get()->track[g_track].send_a = sa;
             u1_push_fx_domain(g_track, CMD_DOMAIN_SEND_A, sa);
             u3_record_autom(g_track, PROJ_DEST_SEND_A, 0, sa);
-        } else {
+        } else if (hl == 3) {
             float sb = (pact == UI_PUSH_RESET_DEFAULT)
                 ? ((g_track < 2) ? 0.14f : 0.0f)
                 : u1_clamp01(g_fx.trk_sends[g_track].send_b + delta);
@@ -767,6 +818,16 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             proj_get()->track[g_track].send_b = sb;
             u1_push_fx_domain(g_track, CMD_DOMAIN_SEND_B, sb);
             u3_record_autom(g_track, PROJ_DEST_SEND_B, 0, sb);
+        } else {
+            uint8_t cur = proj_get()->track[g_track].send_post ? 1u : 0u;
+            uint8_t post = (pact == UI_PUSH_RESET_DEFAULT) ? 0u
+                : (detents != 0 ? (detents > 0 ? 1u : 0u) : (uint8_t)!cur);
+            if (post != cur) {
+                composer_undo_push_track(g_track, 0u, "SEND FADER");
+                proj_mark_dirty();
+                proj_get()->track[g_track].send_post = post;
+                u1_push_fx_domain(g_track, CMD_DOMAIN_SEND_POST, (float)post);
+            }
         }
         g_u1.hl_index = (int8_t)hl;
         u1_encoder_takeover(hl);
@@ -778,7 +839,7 @@ UI_SIZE void select_track(int track)
 {
     if (track < 0 || track > 15) return;
     u1_release_all_held_pads();
-    memset(&g_u2_step_gesture, 0, sizeof g_u2_step_gesture);
+    u1_step_pads_reset();
     u1_choice_close();
     g_track = track;
     g_u1.track = track;
@@ -794,14 +855,17 @@ UI_SIZE void select_track(int track)
     g_u1.step_drum_mute_mask = g_u2_drum_mute[track];
     g_u1.autom_held_row = -1;
     g_u1.autom_held_col = -1;
-    g_u1.autom_menu_open = 0;
     {
         const proj_pattern_t *tpat = u2_active_pattern(track);
         if (tpat && tpat->length > 0u) g_u1.step_rec_cursor %= tpat->length;
         else g_u1.step_rec_cursor = 0u;
     }
     step_lane_invalidate();
-    if (g_u1.mode == UI_MODE_STEP) step_lane_publish(&g_u1, g_track, -1);
+    g_u1.step_playhead_col = -1;
+    if (g_u1.mode == UI_MODE_STEP) {
+        step_lane_enter(g_track, u2_active_pattern(g_track));
+        step_lane_publish(&g_u1, g_track, -1);
+    }
     composer_autom_sync_view(&g_u1, u2_active_pattern(track), g_la.seq.tick);
     if (u4_active_overlay() == U4_OV_MASTER) {
         u4_sync_ui_ctx(0);
@@ -1029,41 +1093,27 @@ UI_SIZE static void u1_live_rec_action(void);
  * mask is the UI truth; u1_apply_track_audibility() mirrors it to the
  * project (muted/soloed), the sequencer and the audio path (gain ramp +
  * normal-release all-notes-off for the track that just became inaudible). */
-UI_SIZE static void u1_mix_toggle_mute(int track)
+UI_SIZE static void u1_mix_toggle(int track, int is_solo)
 {
-    char val[8], ctx[12];
+    uint16_t *mask = is_solo ? &g_u1.mix_solo_mask : &g_u1.mix_mute_mask;
+    const char *tag = is_solo ? "SOLO" : "MUTE";
+    const char *val;
+    char ctx[12];
 
     if (track < 0 || track >= PROJ_TRACKS) return;
-    composer_undo_push_track(track, 0u, "MUTE");
-    g_u1.mix_mute_mask ^= (uint16_t)(1u << track);
+    composer_undo_push_track(track, 0u, tag);
+    *mask ^= (uint16_t)(1u << track);
     u1_apply_track_audibility();
-    ui_snprintf(val, sizeof val, "%s",
-                (g_u1.mix_mute_mask & (1u << track)) ? "ON" : "OFF");
+    val = (*mask & (1u << track)) ? "ON" : "OFF";
     ui_snprintf(ctx, sizeof ctx, "T%02d", track + 1);
-    bt_takeover_fire("MUTE", val, ctx,
-                     (g_u1.mix_mute_mask & (1u << track)) ? 1.0f : 0.0f);
-    ui_snprintf(g_status, sizeof g_status, "MUTE T%02d %s", track + 1, val);
+    bt_takeover_fire(tag, val, ctx, (*mask & (1u << track)) ? 1.0f : 0.0f);
+    ui_snprintf(g_status, sizeof g_status, "%s T%02d %s", tag, track + 1, val);
     proj_mark_dirty();
     g_ui_sent_sig = 0;
 }
 
-UI_SIZE static void u1_mix_toggle_solo(int track)
-{
-    char val[8], ctx[12];
-
-    if (track < 0 || track >= PROJ_TRACKS) return;
-    composer_undo_push_track(track, 0u, "SOLO");
-    g_u1.mix_solo_mask ^= (uint16_t)(1u << track);
-    u1_apply_track_audibility();
-    ui_snprintf(val, sizeof val, "%s",
-                (g_u1.mix_solo_mask & (1u << track)) ? "ON" : "OFF");
-    ui_snprintf(ctx, sizeof ctx, "T%02d", track + 1);
-    bt_takeover_fire("SOLO", val, ctx,
-                     (g_u1.mix_solo_mask & (1u << track)) ? 1.0f : 0.0f);
-    ui_snprintf(g_status, sizeof g_status, "SOLO T%02d %s", track + 1, val);
-    proj_mark_dirty();
-    g_ui_sent_sig = 0;
-}
+UI_SIZE static void u1_mix_toggle_mute(int track) { u1_mix_toggle(track, 0); }
+UI_SIZE static void u1_mix_toggle_solo(int track) { u1_mix_toggle(track, 1); }
 
 UI_SIZE void pad_event(const hal_event *ev)
 {
@@ -1077,6 +1127,9 @@ UI_SIZE void pad_event(const hal_event *ev)
      * dismisses it; the knob scan re-arms it on the next turn), so a
      * full-page FM overlay can never mask what the pad just changed. */
     if (down && g_bt_takeover.active) {
+        if (u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+            g_u1_hl_knob >= 0 && g_u1_hl_knob < 15)
+            g_u1.hl_index = g_u1_hl_knob;
         g_u1_hl_knob = -1;
         g_bt_takeover.active = false;
         g_ui_sent_sig = 0;
@@ -1128,6 +1181,7 @@ UI_SIZE void pad_event(const hal_event *ev)
     if (composer_side_slot(col, row, &side_slot) == 0) {
         if (!down) return;
         u1_release_all_held_pads();
+        u1_step_pads_reset();
         u1_choice_close();
         g_u1_hl_knob = -1;
         g_bt_takeover.active = false;
@@ -1196,9 +1250,9 @@ UI_SIZE void pad_event(const hal_event *ev)
                 g_u1.step_held_col = -1;
                 g_u1.autom_held_row = -1;
                 g_u1.autom_held_col = -1;
-                g_u1.autom_menu_open = 0;
                 if (mode == UI_MODE_STEP) {
                     step_lane_invalidate();
+                    step_lane_enter(g_track, u2_active_pattern(g_track));
                     step_lane_publish(&g_u1, g_track, -1);
                 } else if (mode == UI_MODE_AUTOM) {
                     composer_autom_sync_view(&g_u1, u2_active_pattern(g_track), g_la.seq.tick);
@@ -1219,16 +1273,10 @@ UI_SIZE void pad_event(const hal_event *ev)
 
     {
         u4_overlay_t ov = u4_active_overlay();
-        if (ov != U4_OV_NONE) {
-            u4_mode_ops_t mops;
-            if (u4_mode_ops(g_u1.mode, ov, &mops) && mops.pad) {
-                u4_sync_ui_ctx(0);
-                mops.pad(&g_ui_ctx, row, col, (int)ev->value, down != 0);
-                u4_after_mops();
-                g_ui_sent_sig = 0;
-            }
-            return;
-        }
+        if (ov != U4_OV_NONE || g_u1.mode != UI_MODE_STEP)
+            u1_step_pads_reset();
+        /* Active overlays with mops.pad already handled col < 16 above. */
+        if (ov != U4_OV_NONE) return;
     }
 
     if (g_u1.mode == UI_MODE_STEP) {
@@ -1251,13 +1299,17 @@ UI_SIZE void pad_event(const hal_event *ev)
             /* Generator modes and the SOURCE carousel are read-only on the
              * step pads: switch to STEP source to manually edit the grid. */
             if (!down) g_u1.held_main_pads[row][col] = 0;
-            s_pad_step[row][col] = 0;
+            u1_step_pads_reset();
             return;
         }
         g_u1.held_main_pads[row][col] = (uint8_t)(down ? 1 : 0);
         /* A release belongs to the step its press landed on, even when
          * NEXT/PREV scrolled the pads in between. */
         if (down) {
+            if (g_shift) {
+                g_shift_used = 1;
+                g_u1_shift_map_block = 1;
+            }
             s_pad_step[row][col] = (int16_t)(abs_step + 1);
         } else {
             if (s_pad_step[row][col] == 0) return;  /* pressed elsewhere */
@@ -1265,20 +1317,39 @@ UI_SIZE void pad_event(const hal_event *ev)
             s_pad_step[row][col] = 0;
         }
         step_lane_enter(g_track, pat);
-        if (step_lane_view(g_track, composer_is_drum_track(track_type()))
-            == STEP_VIEW_PIANO)
-            rc = step_roll_pad(&g_u2_step_gesture, g_track, pat, row,
-                               abs_step, down != 0, hal_millis(), g_shift,
-                               is_sample, u1_step_undo, NULL);
-        else
-            rc = step_lane_pad(&g_u2_step_gesture, g_track, pat, row,
-                               abs_step, down != 0, hal_millis(), g_shift,
-                               is_sample, u1_step_undo, NULL);
-        /* Placing/removing a note or changing a glide link edits the
-         * pattern: mark it so AUTOSAVE and the UNSAVED warning see it. */
-        if (rc == 1 || rc == 2 ||
-            (rc >= STEP_PAD_LINKED && rc <= STEP_PAD_RELINKED))
-            proj_mark_dirty();
+        {
+            int piano = step_lane_view(g_track,
+                                       composer_is_drum_track(track_type()))
+                        == STEP_VIEW_PIANO;
+            int before_on = 0;
+
+            if (piano) {
+                int rn = step_roll_row_note(g_track, row);
+                before_on = step_roll_lane_of(g_track,
+                    abs_step * step_lane_view_k(g_track), rn) >= 0;
+                rc = step_roll_pad(&g_u2_step_gesture, g_track, pat, row,
+                                   abs_step, down != 0, hal_millis(), g_shift,
+                                   is_sample, u1_step_undo, NULL);
+            } else {
+                rc = step_lane_pad(&g_u2_step_gesture, g_track, pat, row,
+                                   abs_step, down != 0, hal_millis(), g_shift,
+                                   is_sample, u1_step_undo, NULL);
+            }
+            /* Placing/removing a note (including PIANO hold / Shift+Tap on an
+             * empty pad, which returns rc==3) or changing a glide link edits
+             * the pattern: mark dirty and sync so audio sees it at once. */
+            if (rc == 1 || rc == 2 ||
+                (rc >= STEP_PAD_LINKED && rc <= STEP_PAD_RELINKED))
+                proj_mark_dirty();
+            if (rc == 3 && piano && !before_on) {
+                int sl, ss;
+                if (step_lane_selected(g_track, &sl, &ss) &&
+                    step_lane_on(g_track, sl, ss)) {
+                    proj_mark_dirty();
+                    u2_request_pat_sync(g_track);
+                }
+            }
+        }
         if (rc >= STEP_PAD_LINKED) {
             static const char *const k_link_msg[][2] = {
                 { "LINKED", "GLIDE ON" },        /* STEP_PAD_LINKED    */
@@ -1325,8 +1396,15 @@ UI_SIZE void pad_event(const hal_event *ev)
                     ui_snprintf(g_status, sizeof g_status, "%s S%02d",
                                 rc == 1 ? "STEP" : "REST", abs_step * step_lane_view_k(g_track) + 1);
             } else if (rc == 3) {
-                ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
-                            (vl >= 0 ? vl : row) + 1, abs_step * step_lane_view_k(g_track) + 1);
+                int sc = step_lane_sel_count(g_track);
+                if (sc > 1) {
+                    ui_snprintf(g_status, sizeof g_status, "SEL %d NOTES", sc);
+                } else if (sc == 1 && step_lane_selected(g_track, &vl, &vs)) {
+                    ui_snprintf(g_status, sizeof g_status, "LOCK V%d S%02d",
+                                vl + 1, vs + 1);
+                } else {
+                    ui_snprintf(g_status, sizeof g_status, "BRUSH");
+                }
             }
         }
         step_lane_publish(&g_u1, g_track, -1);
@@ -1549,9 +1627,11 @@ UI_SIZE static void u1_page_move(int dir)
         s_enc_fine_latch = 0;
         g_u1.step_first = (int16_t)first;
         g_u1.page = first / STEP_PAGE_STEPS;
-        /* A selection that scrolled off the pads would leave the knobs
-         * editing an invisible step: drop it. */
-        if (step_lane_selected_col(g_track, &lane, &step) &&
+        /* A single selection that scrolled off the pads would leave the knobs
+         * editing an invisible step: drop it.  Keep multi-note selections so
+         * Shift+Tap / marquee select can span pages. */
+        if (step_lane_sel_count(g_track) == 1 &&
+            step_lane_selected_col(g_track, &lane, &step) &&
             (step < first || step >= first + STEP_PAGE_STEPS))
             step_lane_clear_selection(g_track);
         step_lane_publish(&g_u1, g_track, -1);
@@ -1567,9 +1647,10 @@ UI_SIZE static void u1_page_move(int dir)
             int lane = -1, step = -1;
 
             u1_step_window_sync();
-            /* A selection that is not on the new pads would leave the knobs
-             * editing an invisible step: drop it. */
-            if (step_lane_selected_col(g_track, &lane, &step) &&
+            /* A single selection that is not on the new pads would leave the
+             * knobs editing an invisible step: drop it; preserve multi-select. */
+            if (step_lane_sel_count(g_track) == 1 &&
+                step_lane_selected_col(g_track, &lane, &step) &&
                 (step < g_u1.step_first ||
                  step >= g_u1.step_first + STEP_PAGE_STEPS))
                 step_lane_clear_selection(g_track);
@@ -1640,7 +1721,12 @@ UI_SIZE static int u1_clear_page(const u4_mode_ops_t *mops, int has_mops)
     case UI_MODE_STEP: {
         proj_pattern_t *pat = u2_active_pattern(g_track);
 
-        if (!pat) return 0;
+        if (!pat || gen_board_carousel_open()) return 0;
+        if (gen_board_active(g_track)) {
+            u3_toast("GEN ACTIVE", "SWITCH TO STEP");
+            g_ui_sent_sig = 0;
+            return 0;
+        }
         u3_push_undo_pat(g_track, pat, 0u, "CLEAR");
         g_u1.rec_looper_active = 0u;
         memset(g_u3_live_notes, 0, sizeof g_u3_live_notes);
@@ -1700,9 +1786,17 @@ UI_SIZE void button_event(const hal_event *ev)
      * on screen it must never mask the navigation the key asks for.  The
      * knob scan re-arms it on the next real knob movement. */
     if (down && g_bt_takeover.active) {
-        g_u1_hl_knob = -1;
-        g_bt_takeover.active = false;
-        g_ui_sent_sig = 0;
+        if (u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+            g_u1_hl_knob >= 0 && g_u1_hl_knob < 15)
+            g_u1.hl_index = g_u1_hl_knob;
+        /* Keep g_u1_hl_knob / takeover alive across BTN_SHIFT and BTN_ENC so
+         * Shift+ENC reset and Hold-ENC+Twist fine-tune target the knob just
+         * turned instead of losing it before BTN_ENC runs. */
+        if (ev->id != BTN_ENC && ev->id != BTN_SHIFT) {
+            g_u1_hl_knob = -1;
+            g_bt_takeover.active = false;
+            g_ui_sent_sig = 0;
+        }
     }
 
     if (down && ev->id == BTN_SAVE) g_loop_op = "SAVE";
@@ -1718,6 +1812,14 @@ UI_SIZE void button_event(const hal_event *ev)
             s_enc_down = 1;
             s_enc_turned = 0;
             u4_sync_ui_ctx(0);
+            if (u1_step_enc_can_fine()) {
+                if (g_shift) {
+                    g_shift_used = 1;
+                    g_u1_shift_map_block = 1;
+                }
+                s_enc_deferred = g_shift ? 2 : 1;
+                return;
+            }
             if (!g_shift && u1_enc_can_fine()) {
                 /* Defer click action until release so hold+scroll fine-tunes
                  * without triggering a reset or menu first. */
@@ -1743,26 +1845,35 @@ UI_SIZE void button_event(const hal_event *ev)
                     g_ui_sent_sig = 0;
                     return;
                 }
+                if (was_deferred == 1) {
+                    g_u1_hl_knob = -1;
+                    if (g_bt_takeover.active) {
+                        g_bt_takeover.active = false;
+                        g_ui_sent_sig = 0;
+                    }
+                }
                 if (has_mops && mops.button) {
                     mops.button(&g_ui_ctx, UI_BTN_ENC, true);
                     mops.button(&g_ui_ctx, UI_BTN_ENC, false);
                     u4_after_mops();
                     g_ui_sent_sig = 0;
+                } else {
+                    u1_nav_adjust(0, was_deferred == 1, was_deferred == 2);
                 }
                 return;
             }
         }
-        if (has_mops && mops.button) {
-            u4_sync_ui_ctx(0);
-            mops.button(&g_ui_ctx, UI_BTN_ENC, down != 0);
-            u4_after_mops();
-            g_ui_sent_sig = 0;
-        } else if (down) {
-            if (g_shift) {
-                u1_nav_adjust(0, 0, 1);
-            } else {
-                u1_nav_adjust(0, 1, 0);
+        if (down && !g_shift) {
+            g_u1_hl_knob = -1;
+            if (g_bt_takeover.active) {
+                g_bt_takeover.active = false;
+                g_ui_sent_sig = 0;
             }
+        }
+        if (has_mops && mops.button) {
+            u4_btn_call(&mops, UI_BTN_ENC, down != 0);
+        } else if (down) {
+            u1_nav_adjust(0, !g_shift, g_shift != 0);
         }
         return;
     }
@@ -1788,27 +1899,16 @@ UI_SIZE void button_event(const hal_event *ev)
                 fx_bypass_toggle();
 #endif
         }
-        if (has_mops && mops.button) {
-            u4_sync_ui_ctx(0);
-            mops.button(&g_ui_ctx, UI_BTN_SHIFT, down != 0);
-            u4_after_mops();
-            g_ui_sent_sig = 0;
-        }
+        if (has_mops && mops.button)
+            u4_btn_call(&mops, UI_BTN_SHIFT, down != 0);
         return;
     }
     if (down && ev->id == BTN_PATTERNS) {
         /* RANDOMIZE (plain) / MUTATE (Shift).  The randomize module owns the page
-         * implementation; session pages ignore it.  No FX init and no
-         * "opens LAUNCH" special case any more. */
-        if (u4_active_overlay() == U4_OV_MASTER && has_mops && mops.button) {
-            u4_sync_ui_ctx(0);
-            mops.button(&g_ui_ctx, UI_BTN_PATTERNS, true);
-            u4_after_mops();
-            g_ui_sent_sig = 0;
-            return;
-        }
-        if (u4_active_overlay() != U4_OV_NONE) return;
-        if (g_u1.mode == UI_MODE_SESSION || g_u1.mode == UI_MODE_SONG)
+         * implementation (including MOD and FX); session/project/textentry ignore it. */
+        if (ov != U4_OV_NONE && ov != U4_OV_MOD && ov != U4_OV_MASTER) return;
+        if (ov == U4_OV_NONE &&
+            (g_u1.mode == UI_MODE_SESSION || g_u1.mode == UI_MODE_SONG))
             return;
         if (g_shift) g_shift_used = 1;
         u4_sync_ui_ctx(0);
@@ -1822,9 +1922,7 @@ UI_SIZE void button_event(const hal_event *ev)
     if (ev->id == BTN_COPY && has_mops && mops.button) {
         int is_paste = g_shift ? 1 : 0;
 
-        u4_sync_ui_ctx(0);
-        mops.button(&g_ui_ctx, is_paste ? UI_BTN_PASTE : UI_BTN_COPY, down != 0);
-        u4_after_mops();
+        u4_btn_call(&mops, is_paste ? UI_BTN_PASTE : UI_BTN_COPY, down != 0);
         if (down) {
             if (g_u1.mode == UI_MODE_SESSION) {
                 const char *what = (g_ui_ctx.page == 1) ? "PATTERN" : "CLIP";
@@ -1908,7 +2006,7 @@ UI_SIZE void button_event(const hal_event *ev)
         g_shift_used = 1;
         v = step_lane_toggle_view(g_track,
                                   composer_is_drum_track(track_type()));
-        memset(&g_u2_step_gesture, 0, sizeof g_u2_step_gesture);
+        u1_step_pads_reset();
         if (g_u1.mode == UI_MODE_STEP) step_lane_publish(&g_u1, g_track, -1);
         led_frame_invalidate();
         u3_toast("STEP VIEW", v == STEP_VIEW_PIANO ? "PIANO" : "LANES");
@@ -1922,6 +2020,11 @@ UI_SIZE void button_event(const hal_event *ev)
         return;
     }
     if (ev->id == BTN_SAVE) {
+        if (ov == U4_OV_TEXTENTRY) {
+            if (has_mops && mops.button && !g_shift)
+                u4_btn_call(&mops, UI_BTN_SAVE, down != 0);
+            return;
+        }
         if (down && g_shift) {
             g_shift_used = 1;
             if (ui_project_draw) {
@@ -1942,26 +2045,35 @@ UI_SIZE void button_event(const hal_event *ev)
             }
             return;
         }
-        if (down && ov != U4_OV_PROJECT) {
+        if (down && ov != U4_OV_PROJECT &&
+            !(ov == U4_OV_NONE && g_u1.mode == UI_MODE_SOUND &&
+              (u4_sync_ui_ctx(0), ui_sound_is_preset_page(&g_ui_ctx)))) {
             if (save_project() == 0)
                 u3_toast("SAVED", g_proj_path);
         }
-        if (has_mops && mops.button && !g_shift) {
-            u4_sync_ui_ctx(0);
-            mops.button(&g_ui_ctx, UI_BTN_SAVE, down != 0);
-            u4_after_mops();
-            g_ui_sent_sig = 0;
-        }
+        if (has_mops && mops.button && !g_shift)
+            u4_btn_call(&mops, UI_BTN_SAVE, down != 0);
         return;
     }
     if (ev->id == BTN_FILL) {
-        /* FILL is UNDO; Shift+FILL is REDO.  A modal overlay keeps its own
-         * FILL meaning (cancel / delete), but the main pages do not get a
-         * held performance fill any more. */
-        if (u4_active_overlay() != U4_OV_NONE) {
+        /* FILL is UNDO; Shift+FILL is REDO.  A modal overlay (or a SOUND
+         * sub-modal / Shift+FILL user-preset delete on PRESETS) keeps its own
+         * FILL meaning (cancel / delete). */
+        if (ov != U4_OV_NONE) {
             if (has_mops && mops.button)
                 u4_dispatch_mode_button(UI_BTN_FILL, down != 0);
             return;
+        }
+        if (g_u1.mode == UI_MODE_SOUND && has_mops && mops.button) {
+            u4_sync_ui_ctx(0);
+            if (ui_sound_choice_open() ||
+                (ui_sample_rack_page(&g_ui_ctx) &&
+                 ui_sample_rack_mode() != UI_RACK_RACK) ||
+                (g_shift && ui_sound_is_preset_page(&g_ui_ctx))) {
+                if (g_shift) g_shift_used = 1;
+                u4_dispatch_mode_button(UI_BTN_FILL, down != 0);
+                return;
+            }
         }
         if (!down) return;
         if (g_shift) g_shift_used = 1;
@@ -1972,10 +2084,7 @@ UI_SIZE void button_event(const hal_event *ev)
     if (ev->id == 8 || ev->id == 11) {
         int ki = (ev->id == 8) ? 0 : 1;
         if (down) s_enc_fine_latch = 0;
-        g_u1_key_held[ki] = (uint8_t)down;
-        /* Keep the key timing fresh for the repeat path. */
-        g_u1_key_ms[ki] = hal_millis();
-        g_u1_key_rep_ms[ki] = hal_millis();
+        if (!down) g_u1_key_held[ki] = 0;
         if (has_mops && mops.button && ov == U4_OV_MASTER) {
             /* FX section: A = BACK, B = NEXT.  SHIFT is the fine knob
              * resolution modifier here, so it must not steal A/B. */
@@ -1987,6 +2096,8 @@ UI_SIZE void button_event(const hal_event *ev)
          * one scale note; holding them keeps scrolling (main.c repeat). */
         if (down && g_shift && u1_piano_scroll(ev->id == 8 ? 1 : -1)) {
             g_shift_used = 1;
+            g_u1_key_held[ki] = 1;
+            g_u1_key_ms[ki] = g_u1_key_rep_ms[ki] = hal_millis();
             return;
         }
         /* A/B always move the highlight.  Where the page is a carousel
@@ -2006,8 +2117,8 @@ UI_SIZE void button_event(const hal_event *ev)
             return;
         }
         if (!down) return;
-        g_u1_key_ms[ki] = hal_millis();
-        g_u1_key_rep_ms[ki] = g_u1_key_ms[ki];
+        g_u1_key_held[ki] = 1;
+        g_u1_key_ms[ki] = g_u1_key_rep_ms[ki] = hal_millis();
         u1_nav_step(ev->id == 8 ? -1 : 1);
         return;
     }
@@ -2039,6 +2150,7 @@ UI_SIZE void button_event(const hal_event *ev)
 
     if (ev->id == 17) {
         static int s_mod_next;
+        if (ov == U4_OV_TEXTENTRY) return;
         /* NEXT is always next page.  MOD has two pages: NEXT opens the KNOBS
          * board.  Latch the release too, so leaving the overlay on a page
          * key never leaks the release into the underlying screen. */
@@ -2078,7 +2190,25 @@ UI_SIZE void button_event(const hal_event *ev)
 
     if (!down) return;
     if (ev->id == 16) {
-        g_u1.rec_count_in_remaining = 0u;
+        /* TEXTENTRY and PROJECT confirm ("PLAY: NO") consume PLAY to cancel
+         * without starting or stopping the sequencer. */
+        if (ov == U4_OV_TEXTENTRY ||
+            (ov == U4_OV_PROJECT &&
+             ui_project_phase() != UI_PROJECT_PHASE_LIST)) {
+            if (has_mops && mops.button)
+                u4_btn_call(&mops, UI_BTN_PLAY, true);
+            else
+                g_ui_sent_sig = 0;
+            return;
+        }
+        /* Pressing PLAY during an active count-in cancels the count-in
+         * instead of immediately starting a fresh one. */
+        if (g_u1.rec_count_in_remaining > 0u) {
+            g_u1.rec_count_in_remaining = 0u;
+            ui_snprintf(g_status, sizeof g_status, "CANCELLED");
+            g_ui_sent_sig = 0;
+            return;
+        }
         if (g_playing) {
             if (g_u1.rec_recording) u3_stop_live_rec_pass();
             (void)seq_cmd_push(CMD_SEQ_STOP, 0, 0, 0, 0.0f);
@@ -2091,15 +2221,14 @@ UI_SIZE void button_event(const hal_event *ev)
             g_u1.step_rec_active = 0;
             u3_start_transport_or_count_in();
         }
-        if (has_mops && mops.button) {
-            u4_sync_ui_ctx(0);
-            mops.button(&g_ui_ctx, UI_BTN_PLAY, true);
-            u4_after_mops();
-        }
-        g_ui_sent_sig = 0;
+        if (has_mops && mops.button)
+            u4_btn_call(&mops, UI_BTN_PLAY, true);
+        else
+            g_ui_sent_sig = 0;
         return;
     }
     if (ev->id == 15) {
+        if (ov == U4_OV_TEXTENTRY) return;
         if (ov == U4_OV_MASTER && g_shift) {
             /* FX section: Shift+PREV steps back out to the carousel. */
             if (down) {
@@ -2144,14 +2273,17 @@ UI_SIZE void button_event(const hal_event *ev)
             return;
         }
         if (g_shift && down) {
-            /* Any other page: home is its first page. */
-            int guard;
-
-            for (guard = 0; guard < 16; guard++) {
-                int before = g_u1.page;
-
-                u1_page_move(-1);
-                if (g_u1.page == before) break;
+            /* Any other page: home is its first page (never wrap-loop). */
+            if (g_u1.page != 0) {
+                s_enc_fine_latch = 0;
+                u4_sync_ui_ctx(0);
+                g_u1.page = 0;
+                g_ui_ctx.page = 0;
+                u4_after_mops();
+                if (ov == U4_OV_NONE && g_u1.mode == UI_MODE_AUTOM)
+                    composer_autom_sync_view(&g_u1, u2_active_pattern(g_track),
+                                             g_la.seq.tick);
+                g_ui_sent_sig = 0;
             }
             return;
         }
@@ -2161,17 +2293,10 @@ UI_SIZE void button_event(const hal_event *ev)
     }
 }
 
-/* Microseconds for MIDI clock timing, from the cycle counter (wraps at 2^32 us). */
+/* Microseconds for MIDI clock timing, matching HAL ISR last_clock_us. */
 static uint32_t mio_now_us(void)
 {
-    static uint32_t last_cyc, rem, us;
-    uint32_t c = DWT_CYCCNT;
-
-    rem += c - last_cyc;
-    last_cyc = c;
-    us += rem / 180u;
-    rem %= 180u;
-    return us;
+    return (uint32_t)hal_micros();
 }
 
 int mio_send(int port, const midi_msg_t *m)
@@ -2186,39 +2311,93 @@ void midi_io_service(void)
     uint32_t tick = seq_la_block_tick(&g_la, g_audio_block);
     uint32_t spp = 0;
     float bpm;
+    int x = midi_io_take_transport(&spp);
 
-    switch (midi_io_take_transport(&spp)) {
-    case MIDI_IO_XPORT_START:
-        if (g_playing) (void)seq_cmd_push(CMD_SEQ_STOP, 0, 0, 0, 0.0f);
+    if (x == MIDI_IO_XPORT_START || (x == MIDI_IO_XPORT_CONTINUE && !g_playing)) {
+        g_u1.rec_count_in_remaining = 0u;
+        g_u1.step_rec_active = 0;
+        if (x == MIDI_IO_XPORT_START && g_playing) {
+            if (g_u1.rec_recording) u3_stop_live_rec_pass();
+            (void)seq_cmd_push(CMD_SEQ_STOP, 0, 0, 0, 0.0f);
+        }
         (void)seq_cmd_push(CMD_SEQ_START, 0, 0, 0, 0.0f);
-        g_playing = 1;
-        g_u1.playing = 1;
-        g_ui_sent_sig = 0;
-        break;
-    case MIDI_IO_XPORT_CONTINUE:
-        if (!g_playing) {
-            (void)seq_cmd_push(CMD_SEQ_START, 0, 0, 0, 0.0f);
+        if (x == MIDI_IO_XPORT_CONTINUE)
             (void)seq_cmd_push(CMD_SEQ_LOCATE, 0, (int)(spp & 0xFFFFu),
                                (int)(spp >> 16), 0.0f);
-            g_playing = 1;
-            g_u1.playing = 1;
-            g_ui_sent_sig = 0;
-        }
-        break;
-    case MIDI_IO_XPORT_STOP:
+        g_playing = 1;
+        g_u1.playing = 1;
+        tick = (x == MIDI_IO_XPORT_CONTINUE) ? spp : 0u;
+        if (g_u1.rec_armed) u3_start_live_rec_pass();
+        g_ui_sent_sig = 0;
+    } else if (x == MIDI_IO_XPORT_STOP) {
+        g_u1.rec_count_in_remaining = 0u;
         if (g_playing) {
+            if (g_u1.rec_recording) u3_stop_live_rec_pass();
             (void)seq_cmd_push(CMD_SEQ_STOP, 0, 0, 0, 0.0f);
             g_playing = 0;
             g_u1.playing = 0;
+            g_u1.rec_recording = 0;
             g_ui_sent_sig = 0;
         }
-        break;
-    default:
-        break;
     }
     if (midi_io_ext_tempo(now, tick, &bpm))
         (void)seq_cmd_push(CMD_SEQ_TEMPO, 0, 0, 0, bpm);
     midi_io_poll(now, tick, g_playing);
+}
+
+/* External MIDI receive state: exact track mask each (ch, note) sounded on
+ * (so changing track / REC / in_ch mid-note still releases the right track),
+ * plus per-channel CC 64 sustain hold. */
+static struct {
+    uint16_t mask[16][128];
+    uint32_t sus_hold[16][4];
+    uint16_t sus_down;
+} s_ext UI_SDRAM;
+
+static uint16_t midi_ext_route_mask(uint8_t ch, int rec_mode) __attribute__((noinline));
+static uint16_t midi_ext_route_mask(uint8_t ch, int rec_mode)
+{
+    uint16_t mask = 0;
+
+    if (rec_mode)
+        return (g_track >= 0 && g_track < PROJ_TRACKS)
+             ? (uint16_t)(1u << g_track) : 0u;
+    const midi_io_settings_t *ms = midi_io_settings();
+    if (ms) {
+        for (int t = 0; t < PROJ_TRACKS && t < MIDI_IO_TRACKS; t++) {
+            if (ms->in_ch[t] == (uint8_t)(ch + 1u))
+                mask |= (uint16_t)(1u << t);
+        }
+    }
+    return mask ? mask : (ch < PROJ_TRACKS ? (uint16_t)(1u << ch) : 0u);
+}
+
+static void midi_ext_send_mask(uint16_t mask, int note, int vel, int on,
+                               int rec_mode) __attribute__((noinline));
+static void midi_ext_send_mask(uint16_t mask, int note, int vel, int on,
+                               int rec_mode)
+{
+    for (int t = 0; t < PROJ_TRACKS; t++) {
+        if (!(mask & (1u << t))) continue;
+        push_note(t, note, vel, on);
+        if (rec_mode) u3_record_note_input(t, note, vel, on);
+    }
+}
+
+static void midi_ext_release_ch(uint8_t ch, int rec_mode, int sus_only) __attribute__((noinline));
+static void midi_ext_release_ch(uint8_t ch, int rec_mode, int sus_only)
+{
+    for (int n = 0; n < 128; n++) {
+        uint16_t mask;
+        if (sus_only && !(s_ext.sus_hold[ch][n >> 5] & (1u << (n & 31))))
+            continue;
+        mask = s_ext.mask[ch][n];
+        if (mask) {
+            s_ext.mask[ch][n] = 0;
+            midi_ext_send_mask(mask, n, 0, 0, rec_mode);
+        }
+    }
+    memset(s_ext.sus_hold[ch], 0, sizeof s_ext.sus_hold[ch]);
 }
 
 void midi_poll_all(void)
@@ -2228,18 +2407,27 @@ void midi_poll_all(void)
     for (p = MIDI_PORT_USB; p <= MIDI_PORT_DIN; p++) {
         midi_msg_t m;
         for (int n = 0; n < 32 && midi_poll(p, &m); n++) {
-            int on, vel;
+            int on, vel, rec_mode;
 
             if (m.type == MIDI_MSG_SYSEX) {
                 if (p == MIDI_PORT_USB)
                     usb_syslog_handle_sysex(m.sysex, m.sysex_len);
                 continue;
             }
-            if (midi_io_feed_in(p == MIDI_PORT_USB ? MIDI_IO_PORT_USB
-                                                   : MIDI_IO_PORT_DIN,
-                                &m, mio_now_us()))
-                continue;               /* clock / transport */
+            {
+                uint32_t isr_ts = (m.type == MIDI_MSG_CLOCK)
+                                ? midi_port_last_clock_us(p) : 0u;
+                uint32_t now = mio_now_us();
+                uint32_t ts = (isr_ts != 0u &&
+                               (uint32_t)(now - isr_ts) < 500000u)
+                            ? isr_ts : now;
+                if (midi_io_feed_in(p == MIDI_PORT_USB ? MIDI_IO_PORT_USB
+                                                       : MIDI_IO_PORT_DIN,
+                                    &m, ts))
+                    continue;               /* clock / transport */
+            }
             if (m.channel > 15) continue;
+            rec_mode = g_u1.rec_recording || (g_u1.step_rec_active && !g_playing);
             if (m.type == MIDI_MSG_CC) {
                 if (m.data1 >= 102 && m.data1 < 118) {
                     hal_event bev;
@@ -2250,18 +2438,30 @@ void midi_poll_all(void)
                     button_event(&bev);
                     continue;
                 }
-                const midi_io_settings_t *ms = midi_io_settings();
-                float norm = (float)m.data2 / 127.0f;
-                int routed = 0;
-                for (int pass = 0; pass < 2; pass++) {
+                if (m.data1 == 64) {
+                    if (m.data2 >= 64) {
+                        s_ext.sus_down |= (uint16_t)(1u << m.channel);
+                    } else {
+                        s_ext.sus_down &= (uint16_t)~(1u << m.channel);
+                        midi_ext_release_ch(m.channel, rec_mode, 1);
+                    }
+                    continue;
+                }
+                if (m.data1 == 120 || m.data1 == 123) {
+                    uint16_t rm = midi_ext_route_mask(m.channel, rec_mode);
+                    s_ext.sus_down &= (uint16_t)~(1u << m.channel);
+                    midi_ext_release_ch(m.channel, rec_mode, 0);
+                    for (int t = 0; t < PROJ_TRACKS; t++) {
+                        if (rm & (1u << t))
+                            u1_push_fx_domain(t, CMD_DOMAIN_ALL_OFF, 0.0f);
+                    }
+                    continue;
+                }
+                {
+                    uint16_t rm = midi_ext_route_mask(m.channel, 0);
+                    float norm = (float)m.data2 / 127.0f;
                     for (int t = 0; t < PROJ_TRACKS && t < MIDI_IO_TRACKS; t++) {
-                        if (pass == 0) {
-                            if (ms->in_ch[t] != (uint8_t)(m.channel + 1u))
-                                continue;
-                            routed = 1;
-                        } else {
-                            if (routed || t != (int)m.channel) continue;
-                        }
+                        if (!(rm & (1u << t))) continue;
                         if (m.data1 >= 16 && m.data1 < 32) {
                             int id = (int)m.data1 - 16;
                             const engine_vtable_t *vt =
@@ -2276,9 +2476,11 @@ void midi_poll_all(void)
                             }
                         } else if (m.data1 == 7) {
                             float vol = norm * MIX_LEVEL_FULL;
+                            proj_project_t *proj = proj_get();
                             g_u1_trk_base_vol[t] = vol;
                             g_u1.track_vol[t] = m.data2;
-                            u1_push_fx_domain(t, 1, vol);
+                            if (proj) proj->track[t].level = vol;
+                            u1_apply_track_audibility_one(t);
                         } else if (m.data1 == 10) {
                             u1_push_fx_domain(t, 2, norm * 2.0f - 1.0f);
                         } else if (m.data1 == 91) {
@@ -2302,20 +2504,27 @@ void midi_poll_all(void)
                 continue;
             }
 
-            if (g_u1.rec_recording || (g_u1.step_rec_active && !g_playing)) {
-                push_note(g_track, m.data1, vel, on);
-                u3_record_note_input(g_track, (int)m.data1, vel, on);
+            if (m.data1 > 127) continue;
+            if (on) {
+                uint16_t mask = midi_ext_route_mask(m.channel, rec_mode);
+                uint16_t stale = s_ext.mask[m.channel][m.data1] &
+                                 (uint16_t)~mask;
+                s_ext.sus_hold[m.channel][m.data1 >> 5] &=
+                    ~(1u << (m.data1 & 31));
+                if (stale) midi_ext_send_mask(stale, (int)m.data1, 0, 0, rec_mode);
+                s_ext.mask[m.channel][m.data1] = mask;
+                midi_ext_send_mask(mask, (int)m.data1, vel, 1, rec_mode);
             } else {
-                const midi_io_settings_t *ms = midi_io_settings();
-                int routed = 0;
-                for (int t = 0; t < PROJ_TRACKS && t < MIDI_IO_TRACKS; t++) {
-                    if (ms->in_ch[t] == (uint8_t)(m.channel + 1u)) {
-                        push_note(t, m.data1, vel, on);
-                        routed = 1;
+                uint16_t mask = s_ext.mask[m.channel][m.data1];
+                if (mask) {
+                    if (s_ext.sus_down & (1u << m.channel)) {
+                        s_ext.sus_hold[m.channel][m.data1 >> 5] |=
+                            (1u << (m.data1 & 31));
+                    } else {
+                        s_ext.mask[m.channel][m.data1] = 0;
+                        midi_ext_send_mask(mask, (int)m.data1, 0, 0, rec_mode);
                     }
                 }
-                if (!routed)
-                    push_note((int)m.channel, m.data1, vel, on);
             }
         }
     }

@@ -534,9 +534,17 @@ static void fm_retune(void *state, int note, int16_t cents)
     v->c_inc_ok = 0;
 }
 
+static inline const fm_track_cache_t *fm_valid_xc(const fm_voice_t *v)
+{
+    const fm_track_cache_t *c = v->xc;
+
+    return (c && c->magic == FM_CACHE_MAGIC) ? c : NULL;
+}
+
 static void fm_note_off(void *state, const float *p, int note)
 {
     fm_voice_t *v = state;
+    const fm_track_cache_t *c = fm_valid_xc(v);
     float step = (float)ENGINE_BLOCK_FRAMES * v->inv_sr;
     int i;
 
@@ -550,8 +558,8 @@ static void fm_note_off(void *state, const float *p, int note)
          * playhead to release: env_eval with rel_t = 0 returns the
          * release level, so reading it afterwards would latch 0 and cut
          * the note (the old bug: an 8 ms release instead of 200 ms). */
-        if (v->xc)
-            st->lvl = (uint16_t)(fm_env_value(&v->xc->tgt[i], st, step) *
+        if (c)
+            st->lvl = (uint16_t)(fm_env_value(&c->tgt[i], st, step) *
                                  1024.0f + 0.5f);
         st->rel = 1;
         st->off_blk = 0;
@@ -580,7 +588,7 @@ ENGINE_INLINE float m4_mac(float acc, float a, float b)
 
 ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const float *p)
 {
-    const fm_track_cache_t *c = v->xc;
+    const fm_track_cache_t *c = fm_valid_xc(v);
     float step = (float)frames * v->inv_sr;
     float inv_n = (frames == ENGINE_BLOCK_FRAMES) ? (1.0f / (float)ENGINE_BLOCK_FRAMES) : (1.0f / (float)frames);
     int i, op;
@@ -588,9 +596,20 @@ ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const 
 
     (void)p;
     if (!c) {
-        for (i = 0; i < 4; i++) {
-            v->env_start[i] = 0.0f;
-            v->env_step[i] = 0.0f;
+        if (v->xc) {
+            /* Fading snapshot voice after engine_set_type() overwrote
+             * track_state: hold last operator levels so engine.c's 1.5 ms
+             * fade ramps smoothly to zero without reading foreign memory. */
+            for (i = 0; i < 4; i++) {
+                v->env_start[i] = m4_mac(v->env_start[i], v->env_step[i],
+                                         (float)frames);
+                v->env_step[i] = 0.0f;
+            }
+        } else {
+            for (i = 0; i < 4; i++) {
+                v->env_start[i] = 0.0f;
+                v->env_step[i] = 0.0f;
+            }
         }
         return;
     }
@@ -683,7 +702,7 @@ ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const 
             float es0 = v->env_step[op];
 
             v->env_start[op] = e0 * g0;
-            v->env_step[op] = m4_mac(es0 * g0, e0 * (g1 - g0), inv_n);
+            v->env_step[op] = m4_mac(es0 * g1, e0 * (g1 - g0), inv_n);
         }
     }
 }
@@ -693,7 +712,7 @@ ENGINE_RAMFUNC_HI static void fm_env_tail(fm_voice_t *v, uint32_t frames, const 
 static __attribute__((noinline))
 void fm_inc_update(fm_voice_t *v, const float *p, float base)
 {
-    const fm_track_cache_t *c = v->xc;
+    const fm_track_cache_t *c = fm_valid_xc(v);
     int op;
 
     if (v->xgpv != 0.0f)
@@ -716,7 +735,7 @@ void fm_inc_update(fm_voice_t *v, const float *p, float base)
 static void fm_prepare(void *state, uint32_t frames, const float *p)
 {
     fm_voice_t *v = state;
-    const fm_track_cache_t *c = v->xc;
+    const fm_track_cache_t *c = fm_valid_xc(v);
     float base;
     int alg, op;
 
@@ -781,7 +800,7 @@ ENGINE_RAMFUNC_HI static void fm_prepare_ep(void *state, uint32_t frames, const 
                                              uint32_t epoch)
 {
     fm_voice_t *v = state;
-    const fm_track_cache_t *c = v->xc;
+    const fm_track_cache_t *c = fm_valid_xc(v);
 
     if (__builtin_expect(v->first || v->epoch != epoch, 0)) {
         v->first = 0;
@@ -813,14 +832,16 @@ ENGINE_RAMFUNC_HI static void fm_prepare_ep(void *state, uint32_t frames, const 
 #if PLAY
 ENGINE_INLINE float fm_op(uint32_t ph, float mod, float el)
 {
-    uint32_t x = ph + (uint32_t)(int32_t)mod;
+    /* mod is pre-scaled by 2^28 so |mod| up to 8 cycles stays strictly inside
+     * int32_t (no UB on host, no vcvt saturation on Cortex-M4F). */
+    uint32_t x = ph + ((uint32_t)(int32_t)mod << 4);
 
     return dsp_sine_u32_fast(x) * el;
 }
 #else
 ENGINE_INLINE float fm_op(uint32_t ph, float mod, float env, float level)
 {
-    uint32_t x = ph + (uint32_t)(int32_t)(mod * 4294967296.0f);
+    uint32_t x = ph + ((uint32_t)(int32_t)(mod * 268435456.0f) << 4);
 
     return dsp_sine_u32_fast(x) * env * level;
 }
@@ -891,9 +912,9 @@ ENGINE_RAMFUNC static void fm4_##IDX##_render(                            \
     float e1 = v->env_start[1] * l1, es1 = v->env_step[1] * l1;            \
     float e2 = v->env_start[2] * l2, es2 = v->env_step[2] * l2;            \
     float e3 = v->env_start[3] * l3, es3 = v->env_step[3] * l3;            \
-    float key = v->key_scale * 4294967296.0f;                              \
+    float key = v->key_scale * 268435456.0f;                               \
     float k0 = l0 * key, k1 = l1 * key, k2 = l2 * key, k3 = l3 * key;      \
-    float fb = v->fb_state, fbc = v->fb_coef * 4294967296.0f;              \
+    float fb = v->fb_state, fbc = v->fb_coef * 268435456.0f;               \
     float out_gain = v->out_gain;                                          \
     float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f;                       \
     uint32_t i;                                                            \
@@ -1019,13 +1040,14 @@ static float fm_level(const void *state)
     const fm_voice_t *v = state;
     float best = 0.0f;
     float step = (float)ENGINE_BLOCK_FRAMES * v->inv_sr;
+    const fm_track_cache_t *c = fm_valid_xc(v);
     int op;
 
-    if (!v->xc) return 0.0f;
+    if (!c) return 0.0f;
     for (op = 0; op < 4; op++) {
-        float e = fm_env_value(&v->xc->tgt[op], &v->st[op], step);
+        float e = fm_env_value(&c->tgt[op], &v->st[op], step);
 
-        e = env_eval_invert(e, v->xc->tgt[op].inv, 0);
+        e = env_eval_invert(e, c->tgt[op].inv, 0);
         if (e > best) best = e;
     }
     return best;
@@ -1042,7 +1064,7 @@ ENGINE_INLINE int fm_env_finished(const fm_envraw_t *r, const fm_envst_t *st, fl
                (float)r->r_ms * 0.001f * sr;
     }
     if (r->s != 0u) return 0;
-    return (uint32_t)st->t_blk * 32u >=
+    return (uint32_t)st->t_blk * (uint32_t)ENGINE_BLOCK_FRAMES >=
            (uint32_t)(((float)(r->pre_ms + r->a_ms + r->d_ms)) *
                       (1.0f / 1000.0f) * sr);
 }
@@ -1050,16 +1072,17 @@ ENGINE_INLINE int fm_env_finished(const fm_envraw_t *r, const fm_envst_t *st, fl
 static ENGINE_RAMFUNC_HI int fm_done(const void *state)
 {
     const fm_voice_t *v = state;
+    const fm_track_cache_t *c = fm_valid_xc(v);
     float sr = v->sr > 0.0f ? v->sr : 44100.0f;
     int op;
 
-    if (!v->xc) return 1;
+    if (!c) return v->xc ? 0 : 1;
     for (op = 0; op < 4; op++)
-        if (!fm_env_finished(&v->xc->tgt[op], &v->st[op], sr)) return 0;
+        if (!fm_env_finished(&c->tgt[op], &v->st[op], sr)) return 0;
     /* An engaged GLOBAL AMP envelope still in its release (or held) keeps
      * the voice: it is the voice-level envelope the note ends on. */
-    if (v->xc->tgt[FMENV_GLOBAL_AMP].on &&
-        !fm_env_finished(&v->xc->tgt[FMENV_GLOBAL_AMP],
+    if (c->tgt[FMENV_GLOBAL_AMP].on &&
+        !fm_env_finished(&c->tgt[FMENV_GLOBAL_AMP],
                          &v->st[FMENV_GLOBAL_AMP], sr))
         return 0;
     return 1;
@@ -1161,7 +1184,8 @@ static void fm_track_prepare(void *state, const float *p,
             sus = p[fm_env_ids[i][2]];
             rel = p[fm_env_ids[i][3]];
         } else {
-            on = (x->a_ms[adr] > 0u || x->sus[adr] > 0u) ? 1 : 0;
+            on = (x->a_ms[adr] > 0u || x->d_ms[adr] > 0u ||
+                  x->sus[adr] > 0u) ? 1 : 0;
             a = (float)x->a_ms[adr] * 0.001f;
             d = (float)x->d_ms[adr] * 0.001f;
             sus = (float)x->sus[adr] * (1.0f / 255.0f);

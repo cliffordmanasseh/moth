@@ -8,23 +8,10 @@
 #include "step_lane_page.h"
 #include "gen_board.h"
 #include "gen_board_page.h"
+#include "ui_mod.h"
 #include "ui_popup.h"
 
 /* ------------------------------------------------ Big Type formatting --- */
-
-/* The UI runs with the FPU in single precision and the board must not pull
- * in newlib's float printf.  These helpers format into caller buffers with
- * integer arithmetic. */
-UI_SIZE static void bt_fmt_f1(char *out, size_t n, float v)
-{
-    int32_t x = (int32_t)(v * 10.0f + (v >= 0.0f ? 0.5f : -0.5f));
-    int32_t whole = x / 10;
-    int32_t frac = x % 10;
-
-    if (frac < 0) frac = -frac;
-    ui_snprintf(out, n, "%s%d.%d", v < 0.0f && whole == 0 ? "-" : "",
-             (int)whole, (int)frac);
-}
 
 /* Uppercase ASCII and turn '_' into a space: the Big Type fonts are caps
  * and the preset names are lower_case. */
@@ -55,17 +42,11 @@ UI_SIZE void bt_takeover_fire_ghost(const char *param, const char *value,
 }
 
 void bt_takeover_fire(const char *param,
-                                                     const char *value,
-                                                     const char *neigh,
-                                                     float norm)
+                      const char *value,
+                      const char *neigh,
+                      float norm)
 {
     bt_takeover_fire_ghost(param, value, neigh, norm, 0, 0.0f);
-}
-
-/* Screen key navigation replaces the old page cycling. */
-__attribute__((unused)) static void bt_page_nav(int key)
-{
-    (void)key;
 }
 
 /* The live SRAM vector table has DefaultHandler at exception 14.  Install
@@ -78,6 +59,9 @@ __attribute__((unused)) static void bt_page_nav(int key)
 #if !P2_TEXT_UI
 
 void ui_fonts_load(void);
+#ifndef SIM_BUILD
+static uint32_t s_ui_seen_recoveries;
+#endif
 #endif
 
 UI_SIZE int display_ready(void)
@@ -125,6 +109,7 @@ UI_SIZE static int display_seen_after_draw(void)
     return g_display_ok;
 }
 
+#if P2_TEXT_UI
 static char g_screen_cache[8][96] __attribute__((section(".sdram_bss"), aligned(8)));  /* UI only */
 static int g_screen_cache_valid;
 
@@ -132,12 +117,7 @@ static int g_screen_cache_valid;
  * and the screen is rebuilt while audio is running. */
 UI_SIZE static void fmt_one(char *out, size_t n, const char *name, float v)
 {
-    int32_t x = (int32_t)(v * 10.0f + (v >= 0.0f ? 0.5f : -0.5f));
-    int32_t whole = x / 10;
-    int32_t frac = x % 10;
-
-    if (frac < 0) frac = -frac;
-    ui_snprintf(out, n, "%s%d.%d ", name, (int)whole, (int)frac);
+    ui_snprintf(out, n, "%s%.1D ", name, ui_fix(v, 1));
 }
 
 UI_SIZE void screen_draw(void)
@@ -150,14 +130,14 @@ UI_SIZE void screen_draw(void)
     uint32_t bpm_milli = g_la.seq.bpm_milli;
     uint32_t bar = g_la.seq.tick / 384u;
     uint32_t beat = (g_la.seq.tick % 384u) / 96u;
+    float period = (float)AUDIO_PERIOD_CYCLES;
     uint32_t a_mean = g_audio_frames >= 128u ?
-        (uint32_t)(((uint64_t)g_audio_sum * 100u) /
-                   (g_audio_frames / 128u) / AUDIO_PERIOD_CYCLES) : 0;
-    uint32_t a_max = (uint32_t)(((uint64_t)g_audio_max * 100u) /
-                                AUDIO_PERIOD_CYCLES);
+        (uint32_t)(((float)g_audio_sum * 100.0f) /
+                   ((float)(g_audio_frames / 128u) * period)) : 0u;
+    uint32_t a_max = (uint32_t)(((float)g_audio_max * 100.0f) / period);
     uint32_t pc = g_control_count ? g_control_count : 1u;
-    uint32_t p_mean = (uint32_t)(((uint64_t)g_control_sum * 100u) / pc /
-                                 AUDIO_PERIOD_CYCLES);
+    uint32_t p_mean = (uint32_t)(((float)g_control_sum * 100.0f) /
+                                 ((float)pc * period));
     uint32_t m_mean = g_sec_n ? (g_loop_sum / g_sec_n) / 180u : 0u;
     int i;
 
@@ -226,6 +206,11 @@ UI_SIZE void screen_draw(void)
     hal_display_lines(lines, 8);
     (void)display_seen_after_draw();
 }
+#else
+/* In Big Type builds (P2_TEXT_UI=0) ui_fonts_load() sets g_ui_ok = 1 and
+ * nothing clears it, so the legacy 8-line text screen is never entered. */
+UI_SIZE void screen_draw(void) {}
+#endif
 
 #if !P2_TEXT_UI
 
@@ -252,8 +237,6 @@ int g_ui_ok;
 uint32_t g_ui_sig;
 uint32_t g_dl_words;
 uint32_t g_dl_page;
-static int g_dl_last_page = -1;
-/* Main-loop only (0x4D dump): SDRAM keeps SRAM for the reverb's short lines. */
 uint32_t g_dl_dump[1024] __attribute__((section(".sdram_bss"), aligned(16)));
 
 int32_t g_font_rc[UI_FONT_COUNT];
@@ -323,6 +306,7 @@ UI_SIZE static uint32_t ui_font_stage(const ui_font_t *f, int packed)
     return padded;
 }
 
+#if UI_FONT_DIAG && P2_DIAG
 UI_SIZE static void ui_font_status_build(void)
 {
     static const struct {
@@ -367,11 +351,15 @@ UI_SIZE static void ui_font_status_build(void)
     ui_snprintf(g_font_line4, sizeof g_font_line4, "retry %u fail %u",
              (unsigned)g_font_retries, (unsigned)g_font_failures);
 }
+#endif
 
 void ui_fonts_load(void)
 {
     int i;
 
+#ifndef SIM_BUILD
+    s_ui_seen_recoveries = hal_display_recoveries;
+#endif
     g_ui_ok = 1;
     g_font_ok_mask = 0;
     g_font_bad_mask = 0;
@@ -417,7 +405,9 @@ void ui_fonts_load(void)
     /* These are the same counters 0x42 reports at bytes 122..125. */
     g_font_retries = hal_display_upload_retries;
     g_font_failures = hal_display_upload_failures;
+#if UI_FONT_DIAG && P2_DIAG
     ui_font_status_build();
+#endif
 }
 
 
@@ -458,11 +448,6 @@ UI_SIZE static const char *bt_up(const char *in)
     return o;
 }
 
-UI_SIZE static const char *bt_track_num(void)
-{
-    return bt_str("%02d", g_track + 1);
-}
-
 UI_SIZE static const char *bt_name(void)
 {
     return ui_sound_engine_chosen(g_track)
@@ -471,26 +456,7 @@ UI_SIZE static const char *bt_name(void)
 
 UI_SIZE static const char *bt_dbstr(float v)
 {
-    char tmp[20];
-
-    bt_fmt_f1(tmp, sizeof tmp, v);
-    return bt_str("%s", tmp);
-}
-
-UI_SIZE static void bt_build_takeover(void)
-{
-    const ui_theme_t *t = ui_theme_bigtype();
-    int sh = g_u1_hl_knob_shift != 0;
-    int hl = (int)g_u1_hl_knob;
-
-    if (hl < 0 || hl >= 15) hl = 0;
-    u1_knob_mode_slots(sh, g_u1_knob_slots);
-    ui_frame_begin(&g_ui_dl, t);
-    bt_header(&g_ui_dl, t, bt_track_num(), bt_name(),
-              g_playing != 0, g_u1.rec_recording != 0u);
-    ui_mode_knob_overlay(&g_ui_dl, t, g_u1_knob_slots, hl, 1, sh, NULL,
-                         bt_str("T%02d %s", g_track + 1,
-                                composer_mode_name(g_u1.mode)));
+    return bt_str("%.1D", ui_fix(v, 1));
 }
 
 UI_SIZE static uint32_t bt_sig_mix(uint32_t h, uint32_t v)
@@ -500,18 +466,22 @@ UI_SIZE static uint32_t bt_sig_mix(uint32_t h, uint32_t v)
     return h;
 }
 
-UI_SIZE static uint32_t bt_ui_sig(void)
+/* Signed float->int32 conversion so negative engine/filter/pan params never
+ * saturate to 0u under ARM vcvt.u32.f32. */
+UI_SIZE static uint32_t bt_sig_f(uint32_t h, float v)
+{
+    return bt_sig_mix(h, (uint32_t)(int32_t)(v * 1000.0f));
+}
+
+UI_SIZE static uint32_t bt_ui_sig(uint32_t now)
 {
     uint32_t h = 2166136261u;
     u4_overlay_t ov = u4_active_overlay();
-    int on_main = (ov == U4_OV_NONE);
-    int on_session = on_main &&
-                     (g_u1.mode == UI_MODE_SESSION ||
-                      g_u1.mode == UI_MODE_SONG);
-    const engine_track_t *et = &g_engine.tracks[g_track];
+    proj_project_t *proj = proj_get();
+    proj_track_t *pt = proj_track(proj, g_track);
     int i;
 
-    h = bt_sig_mix(h, (uint32_t)g_ui_page);
+    h = bt_sig_mix(h, (uint32_t)ov);
     h = bt_sig_mix(h, (uint32_t)g_track);
     h = bt_sig_mix(h, (uint32_t)g_playing);
     h = bt_sig_mix(h, (uint32_t)g_bt_takeover.active);
@@ -520,69 +490,37 @@ UI_SIZE static uint32_t bt_ui_sig(void)
     h = bt_sig_mix(h, (uint32_t)g_u1.hl_index);
     h = bt_sig_mix(h, (uint32_t)g_u1.page);
     h = bt_sig_mix(h, (uint32_t)g_u1.page_count);
-    h = bt_sig_mix(h, (uint32_t)g_u1.step_first);
-    h = bt_sig_mix(h, (uint32_t)g_u1.step_zoom);
-    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_pitch_scroll);
-    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_held_row);
-    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_held_col);
-    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_drum_vel_lane);
-    h = bt_sig_mix(h, (uint32_t)g_u1.step_drum_mute_mask);
-    h = bt_sig_mix(h, (uint32_t)g_u1.step_mono_edit);
-    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_playhead_col);
-    for (i = 0; i < 8; i++) {
-        h = bt_sig_mix(h, (uint32_t)g_u1.step_grid_mask[i]);
-        h = bt_sig_mix(h, (uint32_t)g_u1.step_lock_mask[i]);
-    }
-    h = bt_sig_mix(h, (uint32_t)g_u1.mix_mute_mask);
-    h = bt_sig_mix(h, (uint32_t)g_u1.mix_solo_mask);
-    h = bt_sig_mix(h, (uint32_t)g_u1.mix_mom_mute_mask);
-    h = bt_sig_mix(h, (uint32_t)g_u1.mix_staged_mute_mask);
-    h = bt_sig_mix(h, (uint32_t)((et->pan + 1.0f) * 1000.0f));
-    h = bt_sig_mix(h, (uint32_t)(g_fx.trk_sends[g_track].send_a * 1000.0f));
-    h = bt_sig_mix(h, (uint32_t)(g_fx.trk_sends[g_track].send_b * 1000.0f));
-    h = bt_sig_mix(h, (uint32_t)(g_fx.trk_sends[g_track].send_c * 1000.0f));
-    h = bt_sig_mix(h, (uint32_t)g_u1_trk_comp_amt[g_track]);
-    {
-        int fid = ui_knob_find_filter_param(track_type());
-        if (fid >= 0) {
-            h = bt_sig_mix(h, (uint32_t)(engine_param_value(&g_engine, g_track, fid) * 1000.0f));
-        }
-    }
+    h = bt_sig_mix(h, (uint32_t)g_ui_ctx.hl);
+    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1_hl_knob);
+    h = bt_sig_mix(h, (uint32_t)g_u1_hl_knob_shift);
+    h = bt_sig_mix(h, (uint32_t)u1_shift_map_visible(now));
+    h = bt_sig_mix(h, g_la.seq.bpm_milli);
+    h = bt_sig_f(h, g_master);
+    h = bt_sig_mix(h, (uint32_t)g_u1_cue_level);
     h = bt_sig_mix(h, (uint32_t)g_u1.rec_armed);
     h = bt_sig_mix(h, (uint32_t)g_u1.rec_recording);
     h = bt_sig_mix(h, (uint32_t)g_u1.rec_replace);
     h = bt_sig_mix(h, (uint32_t)g_u1.rec_quantise);
     h = bt_sig_mix(h, (uint32_t)g_u1.rec_count_in);
     h = bt_sig_mix(h, (uint32_t)g_u1.rec_count_in_remaining);
-    h = bt_sig_mix(h, (uint32_t)g_u1_choice.active * 31u + (uint32_t)g_u1_choice.cursor);
     h = bt_sig_mix(h, (uint32_t)g_u1.rec_looper_active);
     h = bt_sig_mix(h, (uint32_t)g_u1.step_rec_active);
     h = bt_sig_mix(h, (uint32_t)g_u1.step_rec_cursor);
+    h = bt_sig_mix(h, (uint32_t)g_u1_choice.active * 31u + (uint32_t)g_u1_choice.cursor);
     h = bt_sig_mix(h, (uint32_t)g_bt_toast.active);
     h = bt_sig_mix(h, g_u3_toast_gen);
-    h = bt_sig_mix(h, (uint32_t)g_u1.autom_lane);
-    h = bt_sig_mix(h, (uint32_t)g_u1.autom_dest_idx);
-    h = bt_sig_mix(h, (uint32_t)g_u1.autom_menu_open);
-    h = bt_sig_mix(h, (uint32_t)g_u1.autom_menu_idx);
-    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.autom_held_col);
-    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.autom_held_row);
-    h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.autom_playhead_col);
-    h = bt_sig_mix(h, (uint32_t)g_u1.autom_event_mask);
-    h = bt_sig_mix(h, proj_autom_rev);
-    h = bt_sig_mix(h, (uint32_t)g_ui_ctx.hl);
-    if (on_session) {
-        h = bt_sig_mix(h, (uint32_t)session_view_ui_revision());
-        /* The graphic views' playheads: a new drawn position redraws. */
-        h = bt_sig_mix(h, ui_session_anim_sig(&g_ui_ctx));
+    if (g_bt_toast.active) {
+        int ty = 0;
+        float tbr = 0.0f;
+
+        /* Hash quantized animation outputs instead of raw wall clock so the
+         * 900 ms static hold phase emits 0 redundant full-screen redraws. */
+        (void)bt_toast_anim_eval(&g_bt_toast, now, &ty, &tbr);
+        h = bt_sig_mix(h, ((uint32_t)(uint8_t)ty << 8) |
+                          (uint32_t)(int32_t)(tbr * 64.0f));
     }
-    h = bt_sig_mix(h, (uint32_t)g_u4_lane_clip.used);
-    if (g_bt_toast.active)
-        h = bt_sig_mix(h, hal_millis() / 16u);
-    h = bt_sig_mix(h, (uint32_t)g_u1_master_overlay);
-    h = bt_sig_mix(h, (uint32_t)g_u1_project_overlay);
+
     if (ov == U4_OV_PROJECT) {
-        /* The PROJECT page redraws on its own changes too: a question
-         * opening or closing, a result line, the file list. */
         const char *st = ui_project_status();
 
         h = bt_sig_mix(h, (uint32_t)ui_project_phase());
@@ -590,59 +528,166 @@ UI_SIZE static uint32_t bt_ui_sig(void)
         h = bt_sig_mix(h, (uint32_t)ui_project_selected());
         h = bt_sig_mix(h, (uint32_t)ui_project_count());
         h = bt_sig_mix(h, (uint32_t)ui_project_unsaved());
+        h = bt_sig_mix(h, (uint32_t)cue_state());
         for (i = 0; st && st[i]; i++) h = bt_sig_mix(h, (uint8_t)st[i]);
-    }
-    h = bt_sig_mix(h, (uint32_t)g_u1_hl_knob);
-    h = bt_sig_mix(h, (uint32_t)u1_shift_map_visible(hal_millis()));
-    /* redraw the strip when the turned parameter's applied value lands */
-    if (g_bt_takeover.active && g_u1_hl_knob >= 0)
-        h = bt_sig_mix(h, (uint32_t)(u1_knob_current_norm(
-                g_u1_hl_knob, g_u1_hl_knob_shift) * 4096.0f));
-    h = bt_sig_mix(h, (uint32_t)g_last_note);
-    if (on_main && g_u1.mode == UI_MODE_STEP && g_playing) {
-        int ps = step_lane_play_step(g_track, u2_track_play_tick(g_track));
+    } else if (ov == U4_OV_MOD) {
+        h = bt_sig_mix(h, (uint32_t)ui_mod_page());
+        h = bt_sig_mix(h, (uint32_t)ui_mod_scroll());
+        h = bt_sig_mix(h, (uint32_t)ui_mod_focus_src());
+        h = bt_sig_mix(h, (uint32_t)ui_mod_focus_dest());
+        h = bt_sig_mix(h, (uint32_t)ui_mod_active_track());
+    } else if (ov == U4_OV_MASTER) {
+        int lvl = ui_fxpage_level();
+        int bd = ui_fxpage_active_board();
 
-        /* Redraw when the playhead column on the pads moves, not on every
-         * step of a long pattern. */
-        if (ps >= g_u1.step_first && ps < g_u1.step_first + STEP_PAGE_STEPS)
-            h = bt_sig_mix(h, (uint32_t)(ps - g_u1.step_first + 1));
-    }
-    h = bt_sig_mix(h, g_la.seq.bpm_milli);
-    h = bt_sig_mix(h, (uint32_t)(g_master * 1000.0f));
-    h = bt_sig_mix(h, (uint32_t)g_fx_bypass);
-    h = bt_sig_mix(h, g_fx_weight);
-    for (i = 0; i < 16; i++) {
-        h = bt_sig_mix(h, (uint32_t)(g_engine.tracks[i].volume * 1000.0f));
-        if (on_main && g_u1.mode == UI_MODE_MIX)
-            h = bt_sig_mix(h, (uint32_t)engine_track_active(&g_engine, i));
-    }
-    {
-        const int8_t *pg = engine_page(track_type(), 0);
+        h = bt_sig_mix(h, (uint32_t)lvl);
+        h = bt_sig_mix(h, (uint32_t)ui_fxpage_root());
+        h = bt_sig_mix(h, (uint32_t)ui_fxpage_c2_index());
+        h = bt_sig_mix(h, (uint32_t)bd);
+        h = bt_sig_mix(h, (uint32_t)ui_fxpage_bypassed());
+        h = bt_sig_mix(h, (uint32_t)ui_fxpage_pool_full());
+        if (lvl == 2 && bd > UI_FX_BOARD_NONE) {
+            for (i = 0; i < 15; i++)
+                if (ui_fxpage_slot_populated(bd, i))
+                    h = bt_sig_f(h, ui_fxpage_param(bd, i));
+        }
+    } else if (ov == U4_OV_TEXTENTRY) {
+        const char *tx = ui_textentry_text();
 
-        for (i = 0; i < ENGINE_PAGE_KNOBS; i++) {
-            int id = pg ? pg[i] : -1;
-            if (id >= 0)
-                h = bt_sig_mix(h, (uint32_t)(engine_param_value(
-                    &g_engine, g_track, id) * 1000.0f));
+        h = bt_sig_mix(h, (uint32_t)ui_textentry_active());
+        h = bt_sig_mix(h, (uint32_t)ui_textentry_cursor());
+        for (i = 0; tx && tx[i]; i++) h = bt_sig_mix(h, (uint8_t)tx[i]);
+    } else {
+        switch (g_u1.mode) {
+        case UI_MODE_STEP:
+            h = bt_sig_mix(h, (uint32_t)g_u1.step_first);
+            h = bt_sig_mix(h, (uint32_t)g_u1.step_zoom);
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_pitch_scroll);
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_held_row);
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_held_col);
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_drum_vel_lane);
+            h = bt_sig_mix(h, (uint32_t)g_u1.step_drum_mute_mask);
+            h = bt_sig_mix(h, (uint32_t)g_u1.step_mono_edit);
+            h = bt_sig_mix(h, (uint32_t)g_u1.step_sel_count);
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.step_playhead_col);
+            h = bt_sig_mix(h, (uint32_t)gen_board_active(g_track));
+            h = bt_sig_mix(h, (uint32_t)gen_board_source(g_track));
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)gen_board_armed(g_track));
+            h = bt_sig_mix(h, (uint32_t)gen_board_carousel_open());
+            h = bt_sig_mix(h, (uint32_t)step_lane_view(g_track, 0));
+            for (i = 0; i < 8; i++) {
+                uint32_t sm = 0u;
+                for (int c = 0; c < 16; c++)
+                    if (g_u1.step_pad[i][c] & STEP_PAD_SELECTED) sm |= 1u << c;
+                h = bt_sig_mix(h, (uint32_t)g_u1.step_grid_mask[i]);
+                h = bt_sig_mix(h, (uint32_t)g_u1.step_lock_mask[i]);
+                h = bt_sig_mix(h, sm);
+            }
+            if (g_playing) {
+                int ps = step_lane_play_step(g_track, u2_track_play_tick(g_track));
+
+                /* Redraw when the playhead column on the pads moves, not on
+                 * every step of a long pattern. */
+                if (ps >= g_u1.step_first && ps < g_u1.step_first + STEP_PAGE_STEPS)
+                    h = bt_sig_mix(h, (uint32_t)(ps - g_u1.step_first + 1));
+            }
+            break;
+
+        case UI_MODE_MIX:
+            h = bt_sig_mix(h, (uint32_t)g_u1.mix_mute_mask);
+            h = bt_sig_mix(h, (uint32_t)g_u1.mix_solo_mask);
+            h = bt_sig_mix(h, (uint32_t)g_u1.mix_mom_mute_mask);
+            h = bt_sig_mix(h, (uint32_t)g_u1.mix_staged_mute_mask);
+            h = bt_sig_f(h, g_engine.tracks[g_track].pan);
+            h = bt_sig_f(h, g_fx.trk_sends[g_track].send_a);
+            h = bt_sig_f(h, g_fx.trk_sends[g_track].send_b);
+            h = bt_sig_mix(h, pt ? (uint32_t)pt->send_post : 0u);
+            for (i = 0; i < 16; i++) {
+                h = bt_sig_f(h, g_u1_trk_base_vol[i]);
+                h = bt_sig_mix(h, (uint32_t)engine_track_active(&g_engine, i));
+            }
+            break;
+
+        case UI_MODE_AUTOM: {
+            const proj_pattern_t *pat = u2_active_pattern(g_track);
+            const proj_lane_t *lane = pat ? proj_lane_get(
+                (proj_pattern_t *)pat, (int)g_u1.autom_lane) : NULL;
+
+            h = bt_sig_mix(h, (uint32_t)g_u1.autom_lane);
+            h = bt_sig_mix(h, (uint32_t)g_u1.autom_dest_idx);
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.autom_held_col);
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.autom_held_row);
+            h = bt_sig_mix(h, (uint32_t)(uint8_t)g_u1.autom_playhead_col);
+            h = bt_sig_mix(h, (uint32_t)g_u1.autom_event_mask);
+            h = bt_sig_mix(h, proj_autom_rev);
+            if (pat) h = bt_sig_mix(h, pat->length);
+            if (lane && lane->used)
+                h = bt_sig_mix(h, (uint32_t)autom_bypassed(g_track, lane->kind, lane->addr));
+            break;
+        }
+
+        case UI_MODE_SESSION:
+        case UI_MODE_SONG:
+            h = bt_sig_mix(h, (uint32_t)session_view_ui_revision());
+            /* The graphic views' playheads: a new drawn position redraws. */
+            h = bt_sig_mix(h, ui_session_anim_sig(&g_ui_ctx));
+            break;
+
+        case UI_MODE_FILTER:
+            for (i = 0; i < DSP_FILTER_PARAMS; i++)
+                h = bt_sig_f(h, u10_filter_get(NULL, g_track, i));
+            break;
+
+        case UI_MODE_MIDI:
+        case UI_MODE_SYNC:
+        case UI_MODE_RECSETUP:
+        case UI_MODE_DISPLAY:
+        case UI_MODE_SYSTEM: {
+            const midi_io_settings_t *ms = midi_io_settings();
+
+            h = bt_sig_mix(h, (uint32_t)ui_settings_modal_open());
+            h = bt_sig_mix(h, (uint32_t)ui_settings_screen_brt());
+            h = bt_sig_mix(h, (uint32_t)ui_settings_led_brt());
+            h = bt_sig_mix(h, (uint32_t)ui_settings_autosave());
+            h = bt_sig_mix(h, (uint32_t)ui_settings_step_view());
+            if (ms) {
+                h = bt_sig_mix(h, (uint32_t)ms->clock_src);
+                h = bt_sig_mix(h, (uint32_t)ms->out_ch[g_track]);
+                h = bt_sig_mix(h, (uint32_t)ms->in_ch[g_track]);
+                h = bt_sig_mix(h, (uint32_t)ms->send_transport);
+            }
+            if (proj) {
+                h = bt_sig_mix(h, (uint32_t)proj->scale_root);
+                h = bt_sig_mix(h, (uint32_t)proj->scale_type);
+                h = bt_sig_mix(h, (uint32_t)proj->metronome_flags);
+                h = bt_sig_mix(h, (uint32_t)proj->metronome_level);
+            }
+            break;
+        }
+
+        case UI_MODE_SOUND:
+        default: {
+            const engine_vtable_t *vt = engine_type(track_type());
+            int n = vt ? (int)vt->param_count : 0;
+
+            h = bt_sig_mix(h, (uint32_t)track_type());
+            h = bt_sig_mix(h, (uint32_t)ui_sound_choice_open());
+            if (n > ENGINE_MAX_PARAMS) n = ENGINE_MAX_PARAMS;
+            /* Hash target params (unsmoothed) across all banks so negative
+             * params and page 2+ edits redraw cleanly without smoothing jitter. */
+            for (i = 0; i < n; i++)
+                h = bt_sig_f(h, g_engine.tracks[g_track].params_target[i]);
+            break;
+        }
         }
     }
-    return h;
+
+    /* Reserve 0u (invalidated) and 1u (build/send in flight). */
+    return h < 2u ? 2u : h;
 }
 
-
-UI_SIZE static void ui_capture_liquid_dl(void)
-{
-    uint32_t n = hal_eve_read_reg(0x302100u);  /* REG_CMD_DL */
-
-    if (n > sizeof g_dl_dump) n = sizeof g_dl_dump;
-    n &= ~3u;
-    if (n == 0) return;
-    hal_display_read_ramg(0x00300000u, g_dl_dump, n);
-    g_dl_words = n / 4u;
-    g_dl_page = (uint32_t)g_ui_page;
-}
-
-__attribute__((unused)) static void ui_font_status_draw(ui_dl_t *dl, const ui_theme_t *t)
+#if UI_FONT_DIAG && P2_DIAG
+static void ui_font_status_draw(ui_dl_t *dl, const ui_theme_t *t)
 {
     gfx_rect(dl, 0, 158, UI_SCREEN_W, UI_SCREEN_H, t->paper, UI_ROLE_PAPER);
     gfx_text_handle(dl, 4, 160, 26, -1, t->ink, g_font_line1, UI_ROLE_INK);
@@ -650,6 +695,7 @@ __attribute__((unused)) static void ui_font_status_draw(ui_dl_t *dl, const ui_th
     gfx_text_handle(dl, 4, 188, 27, -1, t->ink, g_font_line3, UI_ROLE_INK);
     gfx_text_handle(dl, 4, 204, 26, -1, t->ink, g_font_line4, UI_ROLE_INK);
 }
+#endif
 
 UI_SIZE static const char *u1_choice_title(uint8_t kind)
 {
@@ -714,11 +760,6 @@ UI_SIZE static void u1_choice_draw(void)
     ui_mode_choice_list(&g_ui_dl, ui_theme_bigtype(),
                         u1_choice_title(g_u1_choice.kind),
                         pos, items, cur - start);
-    gfx_rect(&g_ui_dl, 0, 214, UI_SCREEN_W, UI_SCREEN_H,
-             ui_theme_bigtype()->paper, UI_ROLE_PAPER);
-    bt_keys(&g_ui_dl, ui_theme_bigtype(), true, false,
-            "A/B CANCEL", "TURN PICK", "PUSH CONFIRM",
-            false, false, false, false);
 }
 
 UI_SIZE static void u1_build_page(void)
@@ -754,11 +795,6 @@ UI_SIZE static void u1_build_page(void)
                           g_u1.rec_recording != 0u);
                 u4_sync_ui_ctx(0);
                 mops.draw(&g_ui_ctx);
-                if (ov == U4_OV_MASTER) {
-                    bt_keys(&g_ui_dl, t, true, false,
-                            "ENC EDIT", "SH+ENC DEF", "MFX BYP",
-                            false, false, false, false);
-                }
                 return;
             }
         }
@@ -816,6 +852,12 @@ UI_SIZE static void u1_build_page(void)
                 val = bt_str("%d%%", sb_pct);
                 lbl = "SEND B";
                 break;
+            case 4: {
+                const proj_track_t *pt = proj_track(proj_get(), g_track);
+                val = (pt && pt->send_post) ? "POST" : "PRE";
+                lbl = "SEND FADER";
+                break;
+            }
             case 0:
             default:
                 val = bt_str("%d%%", vol_pct);
@@ -898,7 +940,10 @@ UI_SIZE static void u1_build_page(void)
 
             step_lane_page_view(&v, g_track, g_u1.step_first,
                                 (uint32_t)play_tick, playing, hl);
-            if (g_u1.step_held_row >= 0 && g_u1.step_held_col >= 0) {
+            if (v.sel_count > 1u) {
+                v.context = bt_str("T%02d  SEL %u", g_track + 1,
+                                   (unsigned)v.sel_count);
+            } else if (g_u1.step_held_row >= 0 && g_u1.step_held_col >= 0) {
                 v.context = bt_str("T%02d  V%d S%02d", g_track + 1,
                                    (int)g_u1.step_held_row + 1,
                                    v.first + (int)g_u1.step_held_col + 1);
@@ -993,11 +1038,6 @@ UI_SIZE static void u1_build_page(void)
                       playing, g_u1.rec_recording != 0u);
             u4_sync_ui_ctx(0);
             mops.draw(&g_ui_ctx);
-            if (g_u1.mode == UI_MODE_SOUND) {
-                bt_keys(&g_ui_dl, t, true, false,
-                        "PREV", "PLAY", "NEXT",
-                        false, false, false, false);
-            }
             break;
         }
         break;
@@ -1011,40 +1051,47 @@ UI_SIZE static void u1_build_page(void)
  * combo is acting on. */
 UI_SIZE int u1_shift_map_visible(uint32_t now)
 {
-    if (!g_shift || g_u1_shift_map_block) return 0;
-    if ((uint32_t)(now - g_shift_ms) < U1_SHIFT_MAP_DELAY_MS) return 0;
-    /* A board with no live dials has no map to show: never open fifteen
-     * empty spaces.  This also covers Shift+knob on the MOD MATRIX page. */
+    if (!g_shift || g_u1_shift_map_block || g_u1_choice.active) return 0;
+    if ((int32_t)(now - g_shift_ms) < (int32_t)U1_SHIFT_MAP_DELAY_MS)
+        return 0;
+    /* A board with no live dials (carousels, modals, MOD MATRIX, PROJECT,
+     * TEXTENTRY, SOUND presets/rack, SONG ARRANGE) has no map to show. */
     return u1_knob_board_live();
 }
 
-/* Shift held, no knob moving: the 15-knob map of the Shift layer, no hero. */
+/* Shift held, no knob moving: the 15-knob map of the active screen, no hero. */
 UI_SIZE static void u1_build_shift_map(void)
 {
     const ui_theme_t *t = ui_theme_bigtype();
+    u4_overlay_t ov = u4_active_overlay();
+    const char *title = (ov == U4_OV_MASTER) ? "MASTER FX"
+                      : (ov == U4_OV_MOD)    ? "MOD"
+                      : composer_mode_name(g_u1.mode);
 
     /* No layer: Shift is a bigger step, never a remap,
      * so the map is the same picture as the page -- and on SOUND
      * it *is* the page.  The header keeps the screen name the user is on. */
     u1_knob_mode_slots(0, g_u1_knob_slots);
     ui_frame_begin(&g_ui_dl, t);
-    bt_header(&g_ui_dl, t, composer_mode_name(g_u1.mode),
+    bt_header(&g_ui_dl, t, title,
               bt_str("T%02d %s", g_track + 1, bt_name()),
               g_playing != 0, g_u1.rec_recording != 0u);
     ui_mode_knob_overlay(&g_ui_dl, t, g_u1_knob_slots, -1, 0, 0, NULL, NULL);
 }
 
+static ui_knob_slot_t s_popup_slot UI_SDRAM;
+
 UI_SIZE void ui_build(void)
 {
     uint32_t now = hal_millis();
+    int captured = 0;
 
-    if (g_ui_page == BT_PAGE_LIQUID_FX && g_dl_last_page == BT_PAGE_LIQUID_FX)
-        ui_capture_liquid_dl();
-    g_dl_last_page = g_ui_page;
-
+    /* Mark build/send in flight with sentinel 1u (bt_ui_sig() >= 2u).  Any
+     * PendSV or input write of g_ui_sent_sig = 0 during ui_build() or chunked
+     * ui_send_step() flips 1u -> 0u and is preserved instead of clobbered. */
+    *(volatile uint32_t *)&g_ui_sent_sig = 1u;
 
     bt_takeover_tick(&g_bt_takeover, now);
-    (void)bt_takeover_should_draw(&g_bt_takeover, now, true);
     if (!g_bt_takeover.active && g_u1_hl_knob >= 0) {
         g_u1_hl_knob = -1;
     }
@@ -1056,18 +1103,31 @@ UI_SIZE void ui_build(void)
     ui_dl_init(&g_ui_dl);
     if (!g_ui_ok) return;
     if (u1_shift_map_visible(now)) {
-        /* Shift held: the map, with the hero of a knob turned under Shift. */
-        if (g_bt_takeover.active) bt_build_takeover();
-        else u1_build_shift_map();
+        /* Shift held alone: show the 15-knob map without jumping layout. */
+        u1_build_shift_map();
     } else {
         /* Everything else is in place: the page, with the small knob popup
-         * over its top rows while a knob is being turned.  The popup reads
-         * the same slot map the dial tile draws, so its name and unit can
-         * never disagree with the board. */
+         * over its top rows while a knob is being turned.  Capture the turned
+         * tile straight from the board draw so ui_popup_build() does not have
+         * to rebuild all 15 slots a second time. */
+        if (g_bt_takeover.active && g_u1_hl_knob >= 0 &&
+            (!g_u1_hl_knob_shift ||
+             (u1_core_knobs() && g_u1.mode != UI_MODE_SONG)))
+            ui_mode_knob_capture_begin((int)g_u1_hl_knob, &s_popup_slot);
         u1_build_page();
+        captured = ui_mode_knob_capture_take();
         u1_choice_draw();
     }
-    ui_popup_build(&g_ui_dl, now);
+    ui_popup_build_captured(&g_ui_dl, now, captured ? &s_popup_slot : NULL);
+#if UI_FONT_DIAG && P2_DIAG
+    if (g_ui_page == BT_PAGE_REST)
+        ui_font_status_draw(&g_ui_dl, ui_theme_bigtype());
+#endif
+    /* Every screen ends with the same three hardware keys.  Page-specific
+     * hints and key words are covered here, so nothing can invent a footer.
+     * Draw toasts after the footer so their detail line at y=220 is never
+     * sliced off by the footer background rect. */
+    bt_footer(&g_ui_dl, ui_theme_bigtype());
     if (g_bt_toast.active) {
         if (!bt_toast_anim_eval(&g_bt_toast, now, NULL, NULL))
             g_bt_toast.active = false;
@@ -1075,14 +1135,7 @@ UI_SIZE void ui_build(void)
             bt_toast_draw_animated(&g_ui_dl, ui_theme_bigtype(),
                                    &g_bt_toast, now);
     }
-#if UI_FONT_DIAG && P2_DIAG
-    if (g_ui_page == BT_PAGE_REST)
-        ui_font_status_draw(&g_ui_dl, ui_theme_bigtype());
-#endif
-    /* Every screen ends with the same three hardware keys.  Page-specific
-     * hints and key words are covered here, so nothing can invent a footer. */
-    bt_footer(&g_ui_dl, ui_theme_bigtype());
-    g_ui_sig = bt_ui_sig();
+    g_ui_sig = bt_ui_sig(now);
 }
 
 UI_SIZE uint32_t ui_frame_sig(uint32_t now)
@@ -1096,7 +1149,7 @@ UI_SIZE uint32_t ui_frame_sig(uint32_t now)
         g_bt_toast.active = false;
         g_ui_sent_sig = 0;
     }
-    return bt_ui_sig();
+    return bt_ui_sig(now);
 }
 
 /* Chunked display-list transmitter: ui_send_start() opens the EVE frame and
@@ -1111,11 +1164,24 @@ UI_SIZE int ui_send_active(void)
     return s_ui_sending_active != 0u;
 }
 
-UI_SIZE void ui_send_start(uint32_t sig)
+UI_SIZE int ui_send_busy(void)
+{
+    return s_ui_busy_since_ms != 0u;
+}
+
+UI_SIZE int ui_send_ready(void)
 {
     int busy;
 
-    if (!g_display_ok || !g_ui_ok) return;
+    if (!g_display_ok || !g_ui_ok) return 0;
+#ifndef SIM_BUILD
+    /* If the SDK escalated an EVE fault to a full PD_N recovery (which
+     * clears RAM_G), re-upload the Big Type fonts before drawing. */
+    if (hal_display_recoveries != s_ui_seen_recoveries) {
+        ui_fonts_load();
+        g_ui_sent_sig = 0u;
+    }
+#endif
 #ifdef SIM_BUILD
     busy = eve_cmd_wait_idle(500u) != 0;
 #else
@@ -1135,10 +1201,23 @@ UI_SIZE void ui_send_start(uint32_t sig)
             hal_eve_cmd_clear_status();
             ui_backend_hal_abort();
             g_ui_sent_sig = 0u;
+#ifndef SIM_BUILD
+            if (hal_display_recoveries != s_ui_seen_recoveries)
+                ui_fonts_load();
+#endif
         }
-        return;
+        return 0;
     }
     s_ui_busy_since_ms = 0u;
+    return 1;
+}
+
+UI_SIZE void ui_send_start(uint32_t sig)
+{
+    if (!ui_send_ready()) {
+        *(volatile uint32_t *)&g_ui_sent_sig = 0u;
+        return;
+    }
 #ifdef SIM_BUILD
     fprintf(stderr, "ui: frame dl_words=%u dl_bytes=%u cmds=%d page=%d\n",
             (unsigned)ui_dl_eve_entries(&g_ui_dl),
@@ -1146,7 +1225,10 @@ UI_SIZE void ui_send_start(uint32_t sig)
             g_ui_dl.count, g_ui_ctx.page);
 #endif
     ui_backend_hal_begin(&g_ui_dl);
-    if (!ui_backend_hal_active()) return;
+    if (!ui_backend_hal_active()) {
+        *(volatile uint32_t *)&g_ui_sent_sig = 0u;
+        return;
+    }
     s_ui_sending_sig = sig;
     s_ui_sending_active = 1u;
 }
@@ -1159,6 +1241,7 @@ UI_SIZE int ui_send_step(int max_cmds)
     if (!g_display_ok || !g_ui_ok) {
         ui_backend_hal_abort();
         s_ui_sending_active = 0u;
+        *(volatile uint32_t *)&g_ui_sent_sig = 0u;
         return -1;
     }
     if (!ui_backend_hal_step(&g_ui_dl, max_cmds)) {
@@ -1166,8 +1249,14 @@ UI_SIZE int ui_send_step(int max_cmds)
     }
     s_ui_sending_active = 0u;
     hal_eve_cmd_get_status(&st);
-    if (st.error) return -1;
-    g_ui_sent_sig = s_ui_sending_sig;
+    if (st.error) {
+        *(volatile uint32_t *)&g_ui_sent_sig = 0u;
+        return -1;
+    }
+    /* Only commit the sent signature if nothing invalidated g_ui_sent_sig to 0
+     * during ui_build() or chunked streaming (ui-2). */
+    if (*(volatile uint32_t *)&g_ui_sent_sig != 0u)
+        *(volatile uint32_t *)&g_ui_sent_sig = s_ui_sending_sig;
     return 1;
 }
 

@@ -18,6 +18,7 @@
 #include "apps/composer/frame/ui_knobs.h"
 #include "apps/composer/pages/step_lane_page.h"
 #include "model/project.h"
+#include "model/session.h"
 #include "engine/engine.h"
 #include "engine/engines/sample_names.h"
 #include "ui/gfx.h"
@@ -104,7 +105,8 @@ static void test_model_and_pad(void)
     /* Brush: the defaults are the spec's, and a tap stamps them. */
     CHECK(step_lane_value(0, 0, 0, STEP_PARAM_NOTE) == 60, "brush note C4");
     CHECK(step_lane_value(0, 0, 0, STEP_PARAM_VEL) == 100, "brush velocity");
-    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_LEN) == 75, "brush length");
+    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_LEN) == SEQ_LANE_LEN32_DEF,
+          "brush length");
     CHECK(step_lane_set(0, s_pat, STEP_PARAM_NOTE, 67, 0) == 1,
           "brush note edit");
     CHECK(step_lane_value(0, 0, 0, STEP_PARAM_NOTE) == 67,
@@ -458,8 +460,8 @@ static void test_view_and_draw(void)
                 int x1 = c->data.rect.x0 < c->data.rect.x1
                              ? c->data.rect.x1 : c->data.rect.x0;
 
-                if (x1 - x0 == 12 && c->data.rect.y0 == 216 &&
-                    c->data.rect.y1 == 223)
+                if (x1 - x0 == 12 && c->data.rect.y0 == 213 &&
+                    c->data.rect.y1 == 217)
                     bars++;
             } else if (c->type == GFX_CMD_TEXT) {
                 for (int k = 0; k < STEP_PARAM_COUNT; k++) {
@@ -992,6 +994,831 @@ static void test_step_window(void)
     }
 }
 
+static int s_fake_play_step = -1;
+static int fake_play_step_cb(int track)
+{
+    (void)track;
+    return s_fake_play_step;
+}
+
+/* Issues #1, #2, #6, #4C: arbitrary length, beat-synced glide, sticky brush,
+ * multi-note select, and non-FWD playhead hook. */
+static void test_v056_features(void)
+{
+    step_lane_gesture_t g;
+    composer_ui_state_t st;
+    step_page_view_t v;
+    ui_dl_t dl;
+    const ui_theme_t *t = ui_theme_bigtype();
+    char buf[24];
+    int mixed = 0;
+
+    /* ---- Issue #1: Arbitrary note length stepping & formatting ---- */
+    reset();
+    memset(&g, 0, sizeof g);
+    /* Plain K3 walks presets: 24 (3/4 ST) -> 32 (1 ST) -> ... -> 384 (12 ST) -> 512 (1 BAR). */
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 24, 1, 0, 0, 0) == 32,
+          "len plain +1 from 3/4 ST -> 1 ST");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 384, 1, 0, 0, 0) == 512,
+          "len plain +1 from 12 ST -> 1 BAR");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 512, 1, 0, 0, 0) == 1024,
+          "len plain +1 from 1 BAR -> 2 BARS");
+    /* Hold-Encoder + Twist (fine=1, shift=0): ±1/32 ST across full range. */
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 512, 1, 0, 1, 0) == 513,
+          "len Hold-Enc +1 from 1 BAR -> 1B+1/32 ST");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 544, 4, 0, 1, 0) == 548,
+          "len Hold-Enc +4 from 1B+1 ST -> 1B+1.125 ST");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 1, -1, 0, 1, 0) == 1 &&
+          step_lane_step_value_ex(STEP_PARAM_LEN, 8192, 1, 0, 1, 0) == 8192,
+          "len Hold-Enc clamps at 1..8192");
+    /* Shift + Hold-Enc (fine=1, shift=1) AND Shift + K3 (fine=0, shift=1): ±1 ST,
+     * preserving sub-step offset! */
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 384, 1, 1, 0, 0) == 416,
+          "len Shift+K3 +1 from 12 ST -> 13 ST");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 512, 2, 1, 1, 0) == 576,
+          "len Shift+Hold-Enc +2 from 1 BAR -> 1B+2 ST");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_LEN, 548, 1, 1, 1, 0) == 580,
+          "len Shift+Hold-Enc preserves .125 sub-step offset");
+    /* Formatting checks for tile (BT_9 <= 53 px). */
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 1, 0);
+    CHECK(strcmp(buf, "1/32 ST") == 0, "fmt 1/32 ST");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 416, 0);
+    CHECK(strcmp(buf, "13 ST") == 0, "fmt 13 ST");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 432, 0);
+    CHECK(strcmp(buf, "13.5 ST") == 0, "fmt 13.5 ST");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 576, 0);
+    CHECK(strcmp(buf, "1B+2 ST") == 0, "fmt 1B+2 ST");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 548, 0);
+    CHECK(strcmp(buf, "1B+1.125S") == 0, "fmt 1B+1.125S");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 8192, 0);
+    CHECK(strcmp(buf, "16 BARS") == 0, "fmt 16 BARS");
+    /* Every single len32 in 1..8192 must fit inside the 53 px BT_9 dial tile. */
+    {
+        int max_w = 0, worst = 0;
+        for (int lv = SEQ_LANE_LEN32_MIN; lv <= SEQ_LANE_LEN32_MAX; lv++) {
+            int w;
+            step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, lv, 0);
+            w = gfx_text_w(UI_FONT_BT_9, buf);
+            if (w > max_w) { max_w = w; worst = lv; }
+        }
+        CHECK(max_w <= 53, "all 8192 len32 formats fit <= 53 px in BT_9");
+        if (max_w > 53) {
+            step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, worst, 0);
+            printf("  len32=%d '%s' w=%d > 53\n", worst, buf, max_w);
+        }
+    }
+
+    /* ---- Issue #2: Beat-synced glide presets, popup, norm, link ---- */
+    CHECK(step_lane_step_value_ex(STEP_PARAM_GLIDE, 0, 1, 0, 0, 0) == 1,
+          "glide plain +1 from OFF -> 10MS");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_GLIDE, 100, 1, 0, 0, 0) == 101,
+          "glide plain +1 from 1000MS -> 1/4 ST");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_GLIDE, 101, 4, 0, 0, 0) == 105,
+          "glide plain +4 from 1/4 ST -> 2 ST");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_GLIDE, 20, 1, 1, 0, 0) == 21,
+          "glide Shift+K4 fine +10 ms (200 -> 210 ms)");
+    CHECK(step_lane_norm(STEP_PARAM_GLIDE, 100, 0) > 0.49f &&
+          step_lane_norm(STEP_PARAM_GLIDE, 100, 0) < 0.51f &&
+          step_lane_norm(STEP_PARAM_GLIDE, 113, 0) > 0.99f,
+          "glide norm balanced 0..0.5 ms and 0.5..1.0 sync");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_GLIDE, 105, 0);
+    CHECK(strcmp(buf, "2 ST") == 0, "glide tile format 2 ST");
+    step_lane_format_popup(buf, sizeof buf, 0, STEP_PARAM_GLIDE, 105, 0, 120000u);
+    CHECK(strcmp(buf, "2 ST \xc2\xb7 250MS") == 0,
+          "glide popup format @ 120 BPM");
+    step_lane_format_popup(buf, sizeof buf, 0, STEP_PARAM_GLIDE, 105, 0, 60000u);
+    CHECK(strcmp(buf, "2 ST \xc2\xb7 500MS") == 0,
+          "glide popup format @ 60 BPM");
+    /* Link preserves synced brush glide instead of overwriting with 80 ms. */
+    place(0, 0, 60);
+    place(1, 2, 64);
+    step_lane_set(0, s_pat, STEP_PARAM_GLIDE, 105, 0); /* brush glide = 2 ST */
+    CHECK(step_lane_link(0, s_pat, 0, 0, 1, 2, 0) ==
+          STEP_PAD_LINKED, "link succeeds with synced brush glide");
+    CHECK(step_lane_at(0, 0, 2, STEP_PARAM_GLIDE) == 105,
+          "link preserves synced 2 ST glide");
+
+    /* ---- Issue #6A: Sticky brush on EDIT ONLY (never pure long-press select) ---- */
+    reset();
+    memset(&g, 0, sizeof g);
+    /* Place step 0 with note 60, vel 100, len 24. */
+    place(0, 0, 60);
+    /* Change brush to vel 55, note 64, place step 2. */
+    step_lane_set(0, s_pat, STEP_PARAM_NOTE, 64, 0);
+    step_lane_set(0, s_pat, STEP_PARAM_VEL, 55, 0);
+    place(0, 2, 64);
+    /* Pure long-press select on step 0 (vel 100) without editing: brush stays vel 55! */
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 1000u, 0, 0, test_undo, NULL);
+    CHECK(step_lane_pad(&g, 0, s_pat, 0, 0, 0, 1450u, 0, 0, test_undo, NULL) == 3,
+          "pure long-press selects step 0");
+    step_lane_clear_selection(0);
+    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_VEL) == 55,
+          "pure select without edit does NOT overwrite brush");
+    /* Now long-press step 0 AND edit its length to 1B+1.125S (548) and vel to 118. */
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 2000u, 0, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 2450u, 0, 0, test_undo, NULL);
+    step_lane_set(0, s_pat, STEP_PARAM_LEN, 548, 0);
+    step_lane_set(0, s_pat, STEP_PARAM_VEL, 118, 0);
+    /* Place step 4 directly (empty pad): inherits exact edited note! */
+    (void)step_lane_pad(&g, 0, s_pat, 0, 4, 1, 3000u, 0, 0, test_undo, NULL);
+    CHECK(step_lane_pad(&g, 0, s_pat, 0, 4, 0, 3050u, 0, 0, test_undo, NULL) == 1,
+          "placing new note after edit succeeds");
+    CHECK(step_lane_at(0, 0, 4, STEP_PARAM_NOTE) == 60 &&
+          step_lane_at(0, 0, 4, STEP_PARAM_VEL) == 118 &&
+          step_lane_at(0, 0, 4, STEP_PARAM_LEN) == 548,
+          "sticky brush copies edited note template onto newly placed note");
+
+    /* ---- Issue #6B: Multi-note select (Shift+Tap, Marquee, MIXED, batch delta) ---- */
+    reset();
+    memset(&g, 0, sizeof g);
+    if (step_lane_view(0, 0) != STEP_VIEW_LANES)
+        (void)step_lane_toggle_view(0, 0);
+    step_lane_set(0, s_pat, STEP_PARAM_VEL, 80, 0);
+    step_lane_set(0, s_pat, STEP_PARAM_LEN, 32, 0);
+    place(0, 0, 60);
+    step_lane_set(0, s_pat, STEP_PARAM_VEL, 100, 0);
+    step_lane_set(0, s_pat, STEP_PARAM_LEN, 64, 0);
+    place(1, 2, 64);
+    step_lane_set(0, s_pat, STEP_PARAM_VEL, 110, 0);
+    step_lane_set(0, s_pat, STEP_PARAM_LEN, 548, 0);
+    place(2, 4, 67);
+    place(5, 10, 72); /* outside marquee box */
+
+    /* Shift+Tap toggles ON notes (returns 3 on down); empty pad does not pollute multi-select. */
+    CHECK(step_lane_pad(&g, 0, s_pat, 0, 0, 1, 200u, 1, 0, test_undo, NULL) == 3,
+          "Shift+Tap adds first note");
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 250u, 1, 0, test_undo, NULL);
+    CHECK(step_lane_sel_count(0) == 1 && step_lane_is_selected(0, 0, 0),
+          "first note selected");
+    /* Shift+Tap on an empty pad when a note is selected does NOT add empty cell. */
+    (void)step_lane_pad(&g, 0, s_pat, 0, 1, 1, 260u, 1, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 1, 0, 280u, 1, 0, test_undo, NULL);
+    CHECK(step_lane_sel_count(0) == 1 && !step_lane_is_selected(0, 0, 1),
+          "Shift+Tap empty pad does not add empty cell to multi-select");
+    CHECK(step_lane_pad(&g, 0, s_pat, 1, 2, 1, 300u, 1, 0, test_undo, NULL) == 3,
+          "Shift+Tap adds second note");
+    (void)step_lane_pad(&g, 0, s_pat, 1, 2, 0, 350u, 1, 0, test_undo, NULL);
+    CHECK(step_lane_sel_count(0) == 2 && step_lane_is_selected(0, 1, 2),
+          "second note added to multi-select");
+    /* Toggle first note back off (happens on release so hold can start marquee). */
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 400u, 1, 0, test_undo, NULL);
+    CHECK(step_lane_pad(&g, 0, s_pat, 0, 0, 0, 450u, 1, 0, test_undo, NULL) == 3 &&
+          step_lane_sel_count(0) == 1 && !step_lane_is_selected(0, 0, 0),
+          "Shift+Tap toggles selected note off");
+
+    /* Shift+Hold (0,0) + Tap (2,4) marquee-selects all 3 ON notes in [0..2]x[0..4]. */
+    step_lane_clear_selection(0);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 500u, 1, 0, test_undo, NULL);
+    CHECK(step_lane_pad(&g, 0, s_pat, 2, 4, 1, 550u, 1, 0, test_undo, NULL) == 3,
+          "Shift+Hold A + Tap B marquee triggers");
+    (void)step_lane_pad(&g, 0, s_pat, 2, 4, 0, 580u, 1, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 620u, 1, 0, test_undo, NULL);
+    CHECK(step_lane_sel_count(0) == 3 &&
+          step_lane_is_selected(0, 0, 0) &&
+          step_lane_is_selected(0, 1, 2) &&
+          step_lane_is_selected(0, 2, 4) &&
+          !step_lane_is_selected(0, 5, 10),
+          "marquee selects exactly the 3 ON notes inside rectangle");
+
+    /* MIXED detection + view + STEP_PAD_SELECTED LED rendering. */
+    (void)step_lane_sel_value(0, STEP_PARAM_VEL, &mixed);
+    CHECK(mixed == 1, "differing velocities read as MIXED");
+    (void)step_lane_sel_value(0, STEP_PARAM_CHANCE, &mixed);
+    CHECK(mixed == 0, "identical chance reads non-MIXED");
+    memset(&st, 0, sizeof st);
+    st.mode = UI_MODE_STEP;
+    step_lane_publish(&st, 0, -1);
+    CHECK(st.step_sel_count == 3 &&
+          (st.step_pad[0][0] & STEP_PAD_SELECTED) &&
+          (st.step_pad[1][2] & STEP_PAD_SELECTED) &&
+          (st.step_pad[2][4] & STEP_PAD_SELECTED) &&
+          !(st.step_pad[5][10] & STEP_PAD_SELECTED),
+          "publish sets STEP_PAD_SELECTED on all 3 multi-selected pads");
+    {
+        uint8_t rgb[8][20][3];
+        st.step_playhead_col = 2;
+        composer_render_leds(&st, rgb);
+        CHECK(rgb[0][0][0] == 64 && rgb[0][0][1] == 64 && rgb[0][0][2] == 64,
+              "selected pad renders bright white");
+        CHECK(rgb[1][2][0] == 64 && rgb[1][2][1] == 24 && rgb[1][2][2] == 24,
+              "playhead crossing selected pad renders pink-white");
+    }
+    step_lane_page_view(&v, 0, 0, 0u, 0, STEP_PARAM_LEN);
+    CHECK(v.sel_count == 3 && v.sel_col_mask == ((1u << 0) | (1u << 2) | (1u << 4)) &&
+          strcmp(v.cell[STEP_PARAM_VEL].value, "MIXED") == 0 &&
+          strcmp(v.cell[STEP_PARAM_LEN].value, "MIXED") == 0,
+          "page view exposes sel_count, sel_col_mask, and MIXED tiles (even focused)");
+    /* Draw multi-select page and verify zero text clipping / overlap + mini-bar above bt_footer (y<220). */
+    {
+        const char *err = NULL;
+        int ul = 0;
+        v.context = "T01  SEL 3";
+        memset(&dl, 0, sizeof dl);
+        ui_dl_init(&dl);
+        step_lane_page_draw(&dl, t, &v);
+        CHECK(ui_backend_soft_validate_text_fit(&dl, &err),
+              "multi-select page passes text-fit gate");
+        if (err) printf("  multi fit: %s\n", err);
+        for (int i = 0; i < dl.count; i++) {
+            const gfx_cmd_t *c = &dl.commands[i];
+            if (c->type == GFX_CMD_RECT &&
+                c->data.rect.y0 == 218 && c->data.rect.y1 == 219 &&
+                c->data.rect.x1 - c->data.rect.x0 == 12)
+                ul++;
+        }
+        CHECK(ul == 3, "all 3 sel_col_mask underlines sit at y=218..219 above bt_footer");
+    }
+
+    /* Relative batch edit (VEL +5) vs absolute batch edit (CHANCE -> 70),
+     * plus verifying undo fires once on mutation and zero times when clamped. */
+    s_undos = 0;
+    CHECK(step_lane_apply_delta(0, s_pat, STEP_PARAM_VEL, 5, 0, 0, 0,
+                                test_undo, NULL) == 1 && s_undos == 1,
+          "batch relative VEL +5 mutates and pushes 1 undo");
+    CHECK(step_lane_at(0, 0, 0, STEP_PARAM_VEL) == 85 &&
+          step_lane_at(0, 1, 2, STEP_PARAM_VEL) == 105 &&
+          step_lane_at(0, 2, 4, STEP_PARAM_VEL) == 115 &&
+          step_lane_at(0, 5, 10, STEP_PARAM_VEL) == 110,
+          "batch VEL shifts all 3 selected relatively, leaves unselected untouched");
+    /* Clamped no-op turn: all 3 selected notes already have CHANCE == 100 -> +10 is a no-op! */
+    s_undos = 0;
+    CHECK(step_lane_apply_delta(0, s_pat, STEP_PARAM_CHANCE, 10, 0, 0, 0,
+                                test_undo, NULL) == 0 && s_undos == 0,
+          "clamped batch turn pushes 0 spurious undo snapshots");
+    CHECK(step_lane_apply_delta(0, s_pat, STEP_PARAM_CHANCE, -10, 0, 0, 0,
+                                test_undo, NULL) == 1 && s_undos == 1,
+          "batch absolute CHANCE -10 pushes 1 undo");
+    CHECK(step_lane_at(0, 0, 0, STEP_PARAM_CHANCE) == 90 &&
+          step_lane_at(0, 1, 2, STEP_PARAM_CHANCE) == 90 &&
+          step_lane_at(0, 2, 4, STEP_PARAM_CHANCE) == 90 &&
+          step_lane_at(0, 5, 10, STEP_PARAM_CHANCE) == 100,
+          "batch CHANCE sets all 3 selected uniformly");
+
+    /* Shrinking STEPS prunes off-end steps from sel_mask/sel_count. */
+    step_lane_set_steps(0, s_pat, 3); /* steps 0..2 remain; (2,4) is off-end */
+    CHECK(step_lane_sel_count(0) == 2 && !step_lane_is_selected(0, 2, 4) &&
+          step_lane_is_selected(0, 0, 0) && step_lane_is_selected(0, 1, 2),
+          "shrinking STEPS prunes off-end selected notes");
+
+    /* Page PASTE overwriting selected notes with rests prunes sel_mask/sel_count. */
+    step_lane_set_steps(0, s_pat, 32);
+    step_lane_clear_selection(0);
+    CHECK(step_lane_copy(0, 16) == 2, "copy empty page 1");
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 700u, 1, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 720u, 1, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 1, 2, 1, 740u, 1, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 1, 2, 0, 760u, 1, 0, test_undo, NULL);
+    CHECK(step_lane_sel_count(0) == 2, "2 notes selected before page paste");
+    CHECK(step_lane_paste(0, s_pat, 0, 0, test_undo, NULL) == 2,
+          "paste empty page over selected notes");
+    CHECK(step_lane_sel_count(0) == 0 && !step_lane_is_selected(0, 0, 0) &&
+          !step_lane_is_selected(0, 1, 2),
+          "page paste overwriting notes with rests prunes sel_mask");
+
+    /* Extreme arbitrary length text-fit check on tile. */
+    step_lane_clear_selection(0);
+    step_lane_set(0, s_pat, STEP_PARAM_LEN, 8191, 0); /* 15B+15.969 */
+    step_lane_page_view(&v, 0, 0, 0u, 0, STEP_PARAM_LEN);
+    {
+        const char *err = NULL;
+        memset(&dl, 0, sizeof dl);
+        ui_dl_init(&dl);
+        step_lane_page_draw(&dl, t, &v);
+        CHECK(ui_backend_soft_validate_text_fit(&dl, &err),
+              "extreme len32=8191 tile passes text-fit gate");
+        if (err) printf("  extlen fit: %s\n", err);
+    }
+
+    /* ---- Issue #4C: Playhead hook + no -1 blanking during playback ---- */
+    s_fake_play_step = 11;
+    step_lane_set_play_step_source(fake_play_step_cb);
+    CHECK(step_lane_play_step(0, 0u) == 11,
+          "playhead hook overrides linear tick (non-FWD PLAYHEAD)");
+    memset(&st, 0, sizeof st);
+    st.playing = 1;
+    st.step_playhead_col = 11;
+    step_lane_publish(&st, 0, -1);
+    CHECK(st.step_playhead_col == 11,
+          "publish with play_tick=-1 while playing keeps live playhead");
+    s_fake_play_step = 7;
+    step_lane_publish(&st, 0, -1);
+    CHECK(st.step_playhead_col == 7,
+          "publish with play_tick=-1 while playing refreshes from hook");
+    st.playing = 0;
+    step_lane_publish(&st, 0, -1);
+    CHECK(st.step_playhead_col == -1,
+          "publish while stopped clears playhead");
+    step_lane_set_play_step_source(NULL);
+}
+
+/* ---- 2026-12-27 audit fixes -------------------------------------------- */
+
+/* step-1: a page COPY zoomed out to 2BAR/4BAR holds 16 * k > 256 stored
+ * steps; the clipboard is 256 wide, so the copy must stop there (run under
+ * -fsanitize=address to see the old overflow). */
+static void test_copy_zoomed_out(void)
+{
+    step_lane_cell_t *c;
+    const seq_lane_step_t *lc;
+    step_lane_track_t *t1;
+
+    reset();
+    t1 = step_lane_track(1);
+    t1->cell[0][0].on = 1;
+    t1->cell[0][0].v[STEP_PARAM_NOTE] = 71;
+    step_lane_set_steps(0, s_pat, 64);
+    c = step_lane_cell(0, 3, 40);
+    c->on = 1;
+    c->v[STEP_PARAM_NOTE] = 65;
+    step_lane_commit_cell(0, s_pat, 3, 40, 0);
+    step_lane_clear_selection(0);
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 0, 0) == 1 &&
+              step_lane_zoom(0) == 0, "ZOOM 4BAR is a view at 1/16");
+    CHECK(step_lane_copy(0, 0) == 2, "4BAR copy is a page copy");
+    CHECK(t1->cell[0][0].on && t1->cell[0][0].v[STEP_PARAM_NOTE] == 71,
+          "4BAR copy leaves the next track's cells alone");
+    step_lane_cell(0, 3, 40)->on = 0;
+    step_lane_commit_cell(0, s_pat, 3, 40, 0);
+    CHECK(step_lane_paste(0, s_pat, 0, 0, test_undo, NULL) == 2,
+          "4BAR page pastes back");
+    lc = lane_at(3, 40);
+    CHECK(lc && lc->note == 65, "4BAR copy/paste round-trips step 41");
+}
+
+/* step-3: idle STEP page_view on a Sample track labels K4 SAMPLE and formats
+ * the 1-based rack slot instead of GLIDE/ms. */
+static void test_sample_page_view_k4(void)
+{
+    proj_project_t *gp = proj_get();
+    uint8_t saved_eng = gp->track[0].engine;
+    step_page_view_t v;
+    ui_ctx_t uc;
+    ui_knob_slot_t slots[15];
+
+    reset();
+    gp->track[0].engine = (uint8_t)ENGINE_ID_SAMPLE;
+    step_lane_set_sample_brush(0, 5);
+    step_lane_page_view(&v, 0, 0, 0u, 0, -1);
+    memset(&uc, 0, sizeof uc);
+    uc.p = gp;
+    uc.track = 0;
+    ui_step_knob_map(&uc, 0, slots);
+    CHECK(strcmp(v.cell[STEP_PARAM_GLIDE].label, "SAMPLE") == 0,
+          "idle STEP page K4 label is SAMPLE on Sample track");
+    CHECK(strcmp(v.cell[STEP_PARAM_GLIDE].value, "#05") == 0,
+          "idle STEP page K4 value is #05 on Sample track");
+    CHECK(strcmp(v.cell[STEP_PARAM_GLIDE].value, slots[STEP_PARAM_GLIDE].value) == 0 &&
+          v.cell[STEP_PARAM_GLIDE].norm == slots[STEP_PARAM_GLIDE].norm,
+          "idle STEP page K4 matches knob_map K4");
+    gp->track[0].engine = saved_eng;
+}
+
+/* step-4: shrinking STEPS across a 16-step page boundary releases the tail
+ * pages in seq_lane_pattern_resize/ses_clip_resize, so s_lane must drop them
+ * too and never leave ghost notes lit on pads/mini-bar after regrowing. */
+static void test_steps_shrink_no_ghosts(void)
+{
+    step_page_view_t v;
+
+    reset();
+    step_lane_set_steps(0, s_pat, 32);
+    place(0, 16, 60);
+    place(1, 20, 64);
+    place(2, 31, 67);
+    CHECK(step_lane_on(0, 0, 16) && step_lane_on(0, 1, 20) &&
+          step_lane_on(0, 2, 31) && lane_count() == 3,
+          "3 notes placed on page 2");
+
+    /* Shrink across the 16-step boundary, then regrow to 32. */
+    step_lane_set_steps(0, s_pat, 16);
+    step_lane_set_steps(0, s_pat, 32);
+    CHECK(!step_lane_on(0, 0, 16) && !step_lane_on(0, 1, 20) &&
+          !step_lane_on(0, 2, 31) && lane_count() == 0,
+          "shrink 32->16 then regrow 16->32 leaves 0 ghost notes");
+    step_lane_page_view(&v, 0, 16, 0u, 0, -1);
+    CHECK(v.lane_count[0] == 0 && v.lane_count[4] == 0 && v.lane_count[15] == 0,
+          "page 2 mini-bar has no ghost bars after shrink+regrow");
+
+    /* Also verify shrinking 48->32 drops page 3 cleanly on both s_lane and pat. */
+    step_lane_set_steps(0, s_pat, 48);
+    place(0, 35, 62);
+    step_lane_set_steps(0, s_pat, 32);
+    step_lane_set_steps(0, s_pat, 48);
+    CHECK(!step_lane_on(0, 0, 35) && lane_at(0, 35) == NULL,
+          "shrink 48->32 then regrow 32->48 drops page 3 on both s_lane and pat");
+
+    /* Within-page trim (20->18->20) preserves steps on the kept page. */
+    step_lane_set_steps(0, s_pat, 20);
+    place(0, 19, 69);
+    step_lane_set_steps(0, s_pat, 18);
+    step_lane_set_steps(0, s_pat, 20);
+    CHECK(step_lane_on(0, 0, 19) && lane_at(0, 19) != NULL,
+          "within-page shrink 20->18->20 keeps page-2 notes intact");
+}
+
+/* step-16: after step_lane_invalidate(), NOTE edits on a CHROMATIC track
+ * must use that track's scale rather than falling back to Track 0's LOCK scale. */
+static void test_stale_ctx_track_scale(void)
+{
+    proj_project_t *gp = proj_get();
+    uint8_t saved_root = gp->scale_root;
+    uint8_t saved_type = gp->scale_type;
+    uint8_t saved_s0 = gp->track[0].ugen.scale;
+    uint8_t saved_s1 = gp->track[1].ugen.scale;
+    ui_ctx_t uc;
+
+    reset();
+    gp->scale_root = 0;
+    gp->scale_type = 0; /* C major */
+    gp->track[0].ugen.scale = SEQ_UGEN_SCALE_LOCK;
+    gp->track[1].ugen.scale = SEQ_UGEN_SCALE_CHROMATIC;
+
+    memset(&uc, 0, sizeof uc);
+    uc.p = gp;
+    uc.track = 1;
+    step_lane_invalidate();
+    CHECK(ui_step_knob(&uc, STEP_PARAM_NOTE, 1, 0) == 1,
+          "NOTE +1 on Track 1 succeeds after invalidate");
+    CHECK(step_lane_sel_value(1, STEP_PARAM_NOTE, NULL) == 61,
+          "CHROMATIC Track 1 steps C4(60)+1 -> C#4(61), not Track 0's D4(62)");
+
+    gp->scale_root = saved_root;
+    gp->scale_type = saved_type;
+    gp->track[0].ugen.scale = saved_s0;
+    gp->track[1].ugen.scale = saved_s1;
+}
+
+/* step-5: STEPS knob supports up to 256 steps (e.g. refined 1/32 patterns)
+ * without truncating to 128 on +1/-1, and respects view_k when zoomed out. */
+static void test_steps_max_256_and_zoom_cap(void)
+{
+    ui_ctx_t uc;
+
+    reset();
+    step_lane_set_steps(0, s_pat, 128);
+    place(0, 100, 64);
+    /* Refine 1/16 -> 1/32 (zoom index 11): 128 -> 256 steps, note 100 -> 200. */
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 11, 0) == 1 &&
+          step_lane_steps(0) == 256 && step_lane_on(0, 0, 200),
+          "refine 1/16->1/32 grows 128->256 steps with note at 200");
+
+    memset(&uc, 0, sizeof uc);
+    uc.p = &s_proj;
+    uc.track = 0;
+    CHECK(ui_step_knob(&uc, STEP_PARAM_STEPS, 1, 0) == 0 &&
+          step_lane_steps(0) == 256 && step_lane_on(0, 0, 200) &&
+          lane_at(0, 200) != NULL,
+          "STEPS +1 at 256 stays 256 (no 128-step truncation)");
+    CHECK(ui_step_knob(&uc, STEP_PARAM_STEPS, -1, 0) == 1 &&
+          step_lane_steps(0) == 255 && step_lane_on(0, 0, 200),
+          "STEPS -1 from 256 steps cleanly to 255");
+
+    /* Zoomed out at 1/16 rate -> 1/4 view (zoom index 5, view_k=4): max 64 cols. */
+    reset();
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 5, 0) == 1 &&
+          step_lane_view_k(0) == 4, "1/4 view at 1/16 rate has view_k=4");
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_STEPS, 64, 0) == 1 &&
+          step_lane_cols(0) == 64 && step_lane_steps(0) == 256,
+          "zoomed-out STEPS reaches 64 cols (256 stored steps)");
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_STEPS, 65, 0) == 0,
+          "STEPS set past zoomed-out max returns 0 (no spurious redraw)");
+    CHECK(step_lane_step_value_ex(STEP_PARAM_STEPS, 64, 1, 0, 0, 0) == 64,
+          "STEPS step_value caps at zoomed-out max 64");
+    CHECK(step_lane_norm(STEP_PARAM_STEPS, 64, 0) > 0.999f,
+          "STEPS norm at zoomed-out max 64 reaches 100%");
+}
+
+/* step-7: deleting a cross-lane glide source clears downstream orphan links
+ * (without disturbing links after a later note in the same source lane), and
+ * turning GLIDE OFF clears c->link so raising GLIDE later does not resurrect it. */
+static void test_orphan_glide_cleanup(void)
+{
+    const seq_lane_step_t *lc;
+
+    reset();
+    place(0, 0, 48);
+    place(0, 2, 52);
+    place(1, 2, 67);
+    place(0, 8, 72);
+    place(0, 10, 74);
+    place(1, 10, 76);
+
+    CHECK(step_lane_link(0, s_pat, 0, 0, 1, 2, 0) == STEP_PAD_LINKED &&
+          seq_lane_link_src(lane_at(1, 2)) == 0,
+          "cross-lane link A@s0 -> B@s2 created");
+    CHECK(step_lane_link(0, s_pat, 0, 8, 1, 10, 0) == STEP_PAD_LINKED &&
+          seq_lane_link_src(lane_at(1, 10)) == 0,
+          "second cross-lane link D@s8 -> E@s10 created");
+
+    /* Delete A@s0: B@s2 loses its orphan link & glide, E@s10 stays linked to D@s8. */
+    CHECK(step_lane_tap(0, s_pat, 0, 0, 0) == 2, "erased source note A@s0");
+    lc = lane_at(1, 2);
+    CHECK(lc && lc->glide == 0 && seq_lane_link_src(lc) < 0 &&
+          step_lane_glide_src(0, 1, 2) < 0,
+          "deleting source clears orphaned cross-lane glide on B@s2");
+    CHECK(step_lane_glide_src(0, 1, 10) == 0 &&
+          seq_lane_link_src(lane_at(1, 10)) == 0,
+          "later link D@s8 -> E@s10 is untouched");
+
+    /* Turning GLIDE OFF on E@s10 clears c->link; raising GLIDE stays same-lane. */
+    (void)step_lane_select(0, 1, 10);
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_GLIDE, 0, 0) == 1,
+          "set GLIDE=0 on cross-lane linked note");
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_GLIDE, 10, 0) == 1,
+          "raise GLIDE back to 10 on E@s10");
+    CHECK(step_lane_glide_src(0, 1, 10) == 1 &&
+          seq_lane_link_src(lane_at(1, 10)) < 0,
+          "raising GLIDE after OFF glides from own lane, not resurrected link");
+}
+
+/* step-21: step_lane_paste() sanitizes Sample<->Synth glide/slot values,
+ * clears dangling cross-lane links, and prunes sel_mask on empty cell paste. */
+static void test_paste_sanitize(void)
+{
+    proj_project_t *gp = proj_get();
+    uint8_t saved_e0 = gp->track[0].engine;
+    uint8_t saved_e1 = gp->track[1].engine;
+    proj_pattern_t *pat1;
+
+    reset();
+    pat1 = proj_pattern(&s_proj, 1, s_proj.track[1].active);
+    gp->track[0].engine = (uint8_t)ENGINE_ID_SAMPLE;
+    gp->track[1].engine = 0; /* synth */
+    step_lane_set_sample_brush(0, 25);
+    (void)step_lane_tap(0, s_pat, 0, 0, 1);
+    (void)step_lane_select(0, 0, 0);
+    CHECK(step_lane_copy(0, 0) == 1, "copied sample step #25");
+
+    /* Paste Sample #25 onto Synth Track 1: GLIDE must reset to 0 (OFF). */
+    step_lane_enter(1, pat1);
+    (void)step_lane_select(1, 0, 2);
+    CHECK(step_lane_paste(1, pat1, 0, 0, test_undo, NULL) == 1,
+          "pasted sample cell onto synth track");
+    CHECK(step_lane_at(1, 0, 2, STEP_PARAM_GLIDE) == 0,
+          "Sample slot #25 does not leak into Synth GLIDE");
+
+    /* Paste Synth GLIDE=0 onto Sample Track 0: uses target sample brush.
+     * (1, 0, 2) is still selected after paste. */
+    step_lane_set_sample_brush(0, 7);
+    CHECK(step_lane_copy(1, 0) == 1, "copied synth step");
+    step_lane_enter(0, s_pat);
+    (void)step_lane_select(0, 0, 4);
+    CHECK(step_lane_paste(0, s_pat, 0, 1, test_undo, NULL) == 1,
+          "pasted synth cell onto sample track");
+    CHECK(step_lane_at(0, 0, 4, STEP_PARAM_GLIDE) == 7,
+          "Synth->Sample paste uses target track's sample brush #07");
+
+    /* Single-cell paste drops cross-lane link; empty cell paste prunes sel_mask. */
+    gp->track[0].engine = 0;
+    reset();
+    place(0, 0, 48);
+    place(0, 2, 52);
+    place(1, 2, 67);
+    CHECK(step_lane_link(0, s_pat, 0, 0, 1, 2, 0) == STEP_PAD_LINKED,
+          "created cross-lane link for paste test");
+    (void)step_lane_select(0, 1, 2);
+    CHECK(step_lane_copy(0, 0) == 1, "copied linked cell");
+    (void)step_lane_select(0, 2, 6);
+    CHECK(step_lane_paste(0, s_pat, 0, 0, test_undo, NULL) == 1,
+          "pasted linked cell onto (2,6)");
+    CHECK(step_lane_glide_src(0, 2, 6) == 2 &&
+          seq_lane_link_src(lane_at(2, 6)) < 0,
+          "pasted single cell drops dangling cross-lane link");
+
+    /* Copy empty cell (0, 5) and paste onto selected ON step (0, 0). */
+    (void)step_lane_select(0, 0, 5);
+    CHECK(step_lane_copy(0, 0) == 1, "copied empty cell");
+    (void)step_lane_select(0, 0, 0);
+    CHECK(step_lane_sel_count(0) == 1, "selected (0,0) before empty paste");
+    CHECK(step_lane_paste(0, s_pat, 0, 0, test_undo, NULL) == 1,
+          "pasted empty cell over selected step (0,0)");
+    CHECK(!step_lane_on(0, 0, 0) && step_lane_sel_count(0) == 0 &&
+          step_lane_glide_src(0, 1, 2) < 0,
+          "empty cell paste prunes sel_mask and clears downstream orphan link");
+
+    gp->track[0].engine = saved_e0;
+    gp->track[1].engine = saved_e1;
+}
+
+/* step-24: changing PLAYHEAD/STEPS while playing flips the session mirror slot
+ * (pattern[0] <-> pattern[1]) for the same clip; step_lane_enter() must keep
+ * the selection and lock dots instead of wiping them. */
+static void test_mirror_flip_preserves_selection(void)
+{
+    static ses_t ses;
+    proj_project_t *gp = proj_get();
+    proj_pattern_t *p0, *p1;
+    uint8_t act0;
+
+    int c0 = ses_clip_index(0, 0);
+    int c1 = ses_clip_index(0, 1);
+
+    proj_init(gp);
+    ses_init(&ses);
+    proj_set_session(&ses);
+    (void)ses_clip_resize(&ses.bank[0], c0, 16, SEQ_LANE_ZOOM_16);
+    ses.bank[0].live[0] = (int16_t)c0;
+    ses.tr.running = 1u;
+    ses.tr.playing[0] = (int16_t)c0;
+    ses_live_sync(&ses);
+
+    act0 = gp->track[0].active;
+    p0 = proj_pattern(gp, 0, act0);
+    step_lane_init();
+    step_lane_enter(0, p0);
+    (void)step_lane_tap(0, p0, 0, 0, 0);
+    (void)step_lane_select(0, 0, 0);
+    CHECK(step_lane_set(0, p0, STEP_PARAM_VEL, 64, 0) == 1,
+          "locked VEL=64 on selected step 0");
+    CHECK(step_lane_sel_count(0) == 1 && step_lane_locked(0, 0, 0),
+          "selection and lock dot set before PLAYHEAD edit");
+
+    /* Change PLAYHEAD while playing: ses_live_sync() flips active 0 <-> 1. */
+    CHECK(step_lane_set(0, p0, STEP_PARAM_PLAYHEAD, 1, 0) == 1,
+          "set PLAYHEAD=REV while playing");
+    ses_live_sync(&ses);
+    CHECK(gp->track[0].active != act0,
+          "ses_live_sync flipped mirror slot on PLAYHEAD change");
+    p1 = proj_pattern(gp, 0, gp->track[0].active);
+    step_lane_enter(0, p1);
+    CHECK(step_lane_sel_count(0) == 1 && step_lane_is_selected(0, 0, 0) &&
+          step_lane_locked(0, 0, 0),
+          "same-clip mirror flip preserves selection and lock dots");
+
+    /* Launching a different clip must still reload and clear selection. */
+    CHECK(ses_clip_resize(&ses.bank[0], c1, 16, SEQ_LANE_ZOOM_16) == SES_OK,
+          "created second clip");
+    ses.tr.playing[0] = (int16_t)c1;
+    ses_live_sync(&ses);
+    step_lane_enter(0, proj_pattern(gp, 0, gp->track[0].active));
+    CHECK(step_lane_sel_count(0) == 0,
+          "switching to a different clip reloads and clears selection");
+
+    proj_set_session(NULL);
+    proj_init(gp);
+}
+
+/* step-25: STEP_PARAM_LEN bar formatting adapts to the track's step rate so a
+ * 1-bar (384-tick) note still displays "1 BAR" after refining 1/16 -> 1/32. */
+static void test_len_bar_rate_format(void)
+{
+    char buf[16];
+
+    reset();
+    place(0, 0, 60);
+    (void)step_lane_select(0, 0, 0);
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_LEN, 512, 0) == 1,
+          "set 1 BAR note at 1/16 rate (len32=512)");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN,
+                     step_lane_at(0, 0, 0, STEP_PARAM_LEN), 0);
+    CHECK(strcmp(buf, "1 BAR") == 0, "512 at 1/16 formats as 1 BAR");
+
+    /* Refine 1/16 -> 1/32: len32 doubles 512 -> 1024 (still 384 ticks = 1 BAR). */
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 11, 0) == 1 &&
+          step_lane_at(0, 0, 0, STEP_PARAM_LEN) == 1024,
+          "refine 1/16->1/32 doubles len32 to 1024");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 1024, 0);
+    CHECK(strcmp(buf, "1 BAR") == 0, "1024 at 1/32 still formats as 1 BAR");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 512, 0);
+    CHECK(strcmp(buf, "16 ST") == 0, "512 at 1/32 formats as 16 ST");
+    /* Worst-case 1/32 string width fits 53px tile. */
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 8191, 0);
+    CHECK(gfx_text_w(UI_FONT_BT_9, buf) <= 53,
+          "worst-case 1/32 LEN string fits 53px tile");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 1023, 0);
+    CHECK(gfx_text_w(UI_FONT_BT_9, buf) <= 53,
+          "worst-case 1/32 sub-bar LEN string fits 53px tile");
+
+    /* 1/8 pattern rate (rt=48 ticks, 8 steps = 1 BAR = 256 len32). */
+    reset();
+    s_pat->lanes.zoom = SEQ_LANE_ZOOM_8;
+    step_lane_invalidate();
+    step_lane_enter(0, s_pat);
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 256, 0);
+    CHECK(strcmp(buf, "1 BAR") == 0, "256 at 1/8 rate formats as 1 BAR");
+    /* Empty pattern rerated to 1/16T (zoom index 10, rt=16, 24 steps = 768). */
+    reset();
+    CHECK(step_lane_set(0, s_pat, STEP_PARAM_ZOOM, 10, 0) == 1 &&
+          step_lane_rate_ticks(0) == 16,
+          "empty pattern rerated to 1/16T (16 ticks)");
+    step_lane_format(buf, sizeof buf, STEP_PARAM_LEN, 768, 0);
+    CHECK(strcmp(buf, "1 BAR") == 0, "768 at 1/16T rate formats as 1 BAR");
+}
+
+/* step-26: PIANO step_lane_publish() and step_lane_page_view() precompute the
+ * 8 row pitches once per frame; verify exact parity with step_roll_row_note(),
+ * step_roll_row_is_root(), and step_roll_range() across LOCK and CHROMATIC. */
+static void test_piano_publish_parity(void)
+{
+    proj_project_t *gp = proj_get();
+    uint8_t saved_root = gp->scale_root;
+    uint8_t saved_type = gp->scale_type;
+    uint8_t saved_s0 = gp->track[0].ugen.scale;
+    composer_ui_state_t st;
+    step_page_view_t v;
+    char want_range[16];
+
+    gp->scale_root = 0;
+    gp->scale_type = 0; /* C major */
+    for (int mode = 0; mode < 2; mode++) {
+        reset();
+        gp->track[0].ugen.scale = (uint8_t)(mode ? SEQ_UGEN_SCALE_CHROMATIC
+                                                 : SEQ_UGEN_SCALE_LOCK);
+        if (step_lane_view(0, 0) != STEP_VIEW_PIANO)
+            (void)step_lane_toggle_view(0, 0);
+        place(0, 0, 60);
+        place(1, 2, 64);
+        (void)step_lane_select(0, 0, 0);
+
+        memset(&st, 0, sizeof st);
+        st.mode = UI_MODE_STEP;
+        step_lane_publish(&st, 0, -1);
+        for (int r = 0; r < STEP_LANES; r++) {
+            int n = step_roll_row_note(0, r);
+            int want_root = step_roll_row_is_root(0, r);
+            CHECK(((st.step_row_flags[r] & STEP_ROW_DEAD) != 0) == (n < 0),
+                  "PIANO publish STEP_ROW_DEAD matches row_note");
+            CHECK(((st.step_row_flags[r] & STEP_ROW_ROOT) != 0) == (want_root != 0),
+                  "PIANO publish STEP_ROW_ROOT matches row_is_root");
+            if (n == 60) {
+                CHECK((st.step_pad[r][0] & 0x0Fu) == 1u &&
+                      (st.step_pad[r][0] & STEP_PAD_SELECTED) != 0 &&
+                      st.step_held_row == r,
+                      "PIANO publish marks C4 pad, selection, and held_row");
+            }
+        }
+        step_lane_page_view(&v, 0, 0, 0u, 0, -1);
+        step_roll_range(0, want_range, sizeof want_range);
+        CHECK(strcmp(v.range, want_range) == 0,
+              "PIANO page_view range matches step_roll_range");
+    }
+    if (step_lane_view(0, 0) != STEP_VIEW_LANES)
+        (void)step_lane_toggle_view(0, 0);
+    gp->scale_root = saved_root;
+    gp->scale_type = saved_type;
+    gp->track[0].ugen.scale = saved_s0;
+}
+
+/* Owner rule: sweep all 15 knobs (+Shift) on STEP (synth and sample tracks). */
+static void test_step_all_15_knobs_sweep(void)
+{
+    proj_project_t *gp = proj_get();
+    uint8_t saved_eng = gp->track[0].engine;
+    ui_ctx_t uc;
+    ui_knob_slot_t slots[15];
+    step_page_view_t v;
+
+    for (int is_smp = 0; is_smp < 2; is_smp++) {
+        reset();
+        gp->track[0].engine = (uint8_t)(is_smp ? ENGINE_ID_SAMPLE : 0);
+        memset(&uc, 0, sizeof uc);
+        uc.p = gp;
+        uc.track = 0;
+        place(0, 0, 60);
+        (void)step_lane_select(0, 0, 0);
+        for (int shift = 0; shift < 2; shift++) {
+            for (int k = 0; k < 15; k++) {
+                (void)ui_step_knob(&uc, k, 1, shift);
+                (void)ui_step_knob(&uc, k, -1, shift);
+            }
+            CHECK(ui_step_knob_map(&uc, shift, slots) == 0,
+                  "STEP 15-knob map succeeds across sweep");
+            step_lane_page_view(&v, 0, 0, 0u, 0, -1);
+            for (int k = 0; k < 15; k++) {
+                CHECK(slots[k].mapped && slots[k].label[0] != '\0' &&
+                      slots[k].value[0] != '\0' &&
+                      slots[k].norm >= 0.0f && slots[k].norm <= 1.0f,
+                      "STEP knob slot valid after +/- sweep");
+                CHECK(strcmp(v.cell[k].label, slots[k].label) == 0 &&
+                      strcmp(v.cell[k].value, slots[k].value) == 0,
+                      "STEP page_view matches knob_map for all 15 knobs");
+            }
+        }
+    }
+    gp->track[0].engine = saved_eng;
+}
+
+/* step-10: drag-paint across a row pushes exactly 1 undo snapshot for the
+ * entire swipe instead of burning 1 slot per pad. */
+static void test_drag_paint_single_undo(void)
+{
+    step_lane_gesture_t g;
+
+    reset();
+    memset(&g, 0, sizeof g);
+    s_undos = 0;
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 100u, 0, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 1, 1, 120u, 0, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 2, 1, 140u, 0, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 3, 1, 160u, 0, 0, test_undo, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 180u, 0, 0, test_undo, NULL);
+    CHECK(step_lane_on(0, 0, 0) && step_lane_on(0, 0, 1) &&
+          step_lane_on(0, 0, 2) && step_lane_on(0, 0, 3),
+          "drag-paint placed all 4 pads");
+    CHECK(s_undos == 1,
+          "4-pad drag-paint swipe pushes exactly 1 undo snapshot");
+}
+
 int main(void)
 {
     test_steps_from_length_with_lanes();
@@ -1007,6 +1834,19 @@ int main(void)
     test_links();
     test_piano();
     test_step_window();
+    test_v056_features();
+    test_copy_zoomed_out();
+    test_sample_page_view_k4();
+    test_steps_shrink_no_ghosts();
+    test_stale_ctx_track_scale();
+    test_steps_max_256_and_zoom_cap();
+    test_orphan_glide_cleanup();
+    test_paste_sanitize();
+    test_mirror_flip_preserves_selection();
+    test_len_bar_rate_format();
+    test_piano_publish_parity();
+    test_step_all_15_knobs_sweep();
+    test_drag_paint_single_undo();
     printf("test_ui_step_lane: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

@@ -113,7 +113,7 @@ static int wt_roundf(float v)
     return (int)(v + (v < 0.0f ? -0.5f : 0.5f));
 }
 
-void wt_env_set(int track, int target, int field, float value)
+ENGINE_COLD void wt_env_set(int track, int target, int field, float value)
 {
     wt_env_pack_t *x;
 
@@ -167,7 +167,7 @@ void wt_env_set(int track, int target, int field, float value)
     }
 }
 
-float wt_env_get(int track, int target, int field)
+ENGINE_COLD float wt_env_get(int track, int target, int field)
 {
     const wt_env_pack_t *x;
 
@@ -194,7 +194,7 @@ float wt_env_get(int track, int target, int field)
     }
 }
 
-void wt_env_set_vel(int track, int source, float value)
+ENGINE_COLD void wt_env_set_vel(int track, int source, float value)
 {
     if (track < 0 || track >= ENGINE_MAX_TRACKS) return;
     if (source < 0 || source >= WTENV_VEL_COUNT) return;
@@ -203,21 +203,21 @@ void wt_env_set_vel(int track, int source, float value)
     wt_envx_rev[track]++;
 }
 
-float wt_env_get_vel(int track, int source)
+ENGINE_COLD float wt_env_get_vel(int track, int source)
 {
     if (track < 0 || track >= ENGINE_MAX_TRACKS) return 0.0f;
     if (source < 0 || source >= WTENV_VEL_COUNT) return 0.0f;
     return (float)wt_envx[track].vel[source] * 0.01f;
 }
 
-void wt_env_reset(int track)
+ENGINE_COLD void wt_env_reset(int track)
 {
     if (track < 0 || track >= ENGINE_MAX_TRACKS) return;
     memset(&wt_envx[track], 0, sizeof wt_envx[track]);
     wt_envx_rev[track]++;
 }
 
-void wt_env_reset_all(void)
+ENGINE_COLD void wt_env_reset_all(void)
 {
     int i;
     memset(wt_envx, 0, sizeof wt_envx);
@@ -226,15 +226,14 @@ void wt_env_reset_all(void)
 
 /* Every stored field back into its range (the packed types cannot carry
  * NaN, so clamping integers is enough). */
-static void wt_env_sanitise(wt_env_pack_t *x)
+static ENGINE_COLD void wt_env_sanitise(wt_env_pack_t *x)
 {
     int i;
 
     for (i = 0; i < WTENV_TARGETS; i++) {
         if (x->a_ms[i] > 4000u) x->a_ms[i] = 4000u;
-        if (x->d_ms[i] < 1u) x->d_ms[i] = 1u;
+        /* Preserve 0 (never set) so imported tables match cleared ones. */
         if (x->d_ms[i] > 8000u) x->d_ms[i] = 8000u;
-        if (x->r_ms[i] < 1u) x->r_ms[i] = 1u;
         if (x->r_ms[i] > 8000u) x->r_ms[i] = 8000u;
         x->snap[i][0] = (int8_t)wt_clampi(x->snap[i][0], -50, 50);
         x->snap[i][1] = (int8_t)wt_clampi(x->snap[i][1], -50, 50);
@@ -245,7 +244,7 @@ static void wt_env_sanitise(wt_env_pack_t *x)
         if (x->vel[i] > 100u) x->vel[i] = 100u;
 }
 
-int wt_env_export(int track, uint8_t *buf, int len)
+ENGINE_COLD int wt_env_export(int track, uint8_t *buf, int len)
 {
     if (!buf || len < WT_ENV_BLOB_BYTES || track < 0 ||
         track >= ENGINE_MAX_TRACKS)
@@ -256,7 +255,7 @@ int wt_env_export(int track, uint8_t *buf, int len)
     return 0;
 }
 
-int wt_env_import(int track, const uint8_t *buf, int len)
+ENGINE_COLD int wt_env_import(int track, const uint8_t *buf, int len)
 {
     if (track < 0 || track >= ENGINE_MAX_TRACKS) return -1;
     wt_envx_rev[track]++;
@@ -276,17 +275,14 @@ int wt_env_import(int track, const uint8_t *buf, int len)
  * resolve.  No libm on the board. */
 ENGINE_INLINE float wt_tanh(float x)
 {
+#if PLAY
+    /* Reuse division-free Pade [3/2] (max error 1.88e-4, monotonic, exact
+     * +-1.0f for |x| >= 3, zero vdiv.f32, zero LUT loads). */
+    return dsp_tanh_approx(x);
+#else
     float x2 = x * x;
 
     if (x2 > 9.0f) return x > 0.0f ? 1.0f : -1.0f;
-#if PLAY
-    /* 3-term minimax polynomial for 1/(27 + 9*x^2) on x^2 in [0, 9]:
-     * zero Flash table lookups and zero vdiv.f32 instructions in .ramfunc! */
-    {
-        float r = 0.03651806f + x2 * (-0.00865757f + x2 * 0.00063783f);
-        return x * (27.0f + x2) * r;
-    }
-#else
     return x * (27.0f + x2) * dsp_lut_recip(27.0f + 9.0f * x2);
 #endif
 }
@@ -360,6 +356,8 @@ typedef struct {
     float pitch_mul;
     dsp_rng_t rng;
     float c_detune, c_t1, c_t2, c_unison, c_ncol;
+    float c_xmod, c_pos1, c_pos2;
+    uint8_t c_routing, c_tbl1, c_tbl2;
     uint8_t c_init;
 } wt_voice_t;
 
@@ -460,15 +458,28 @@ static ENGINE_RAMCODE_HI void wt_set_frames(wt_voice_t *v, int which, int table,
  *   X-MOD DEPTH                bipolar, added to the X-Mod knob (and, in
  *                              SYNC, an extra sweep on osc 2's increment)
  */
+static inline const wt_track_cache_t *wt_valid_xc(const wt_voice_t *v)
+{
+    const wt_track_cache_t *c = v->xc;
+
+    return (c && c->magic == WT_CACHE_MAGIC) ? c : NULL;
+}
+
 static ENGINE_RAMCODE_HI void wt_env_tail(wt_voice_t *v, uint32_t frames,
                                           const float *p)
 {
-    const wt_track_cache_t *c = v->xc;
+    const wt_track_cache_t *c = wt_valid_xc(v);
     float e[WTENV_TARGETS];
     float th, tr, a0, a1;
     int t, j, n;
 
-    if (!c) return;
+    if (!c) {
+        /* Fading snapshot voice after engine_set_type() overwrote track_state:
+         * hold last amp level so engine.c's 1.5 ms fade ramps cleanly to 0. */
+        v->amp_start = v->amp_level;
+        v->amp_step = 0.0f;
+        return;
+    }
 
     /* The block's two amplitude endpoints (the ramp runs inside the block);
      * the extension targets take the block-end value. */
@@ -731,7 +742,7 @@ static void wt_retune(void *state, int note, int16_t cents)
 static void wt_note_off(void *state, const float *p, int note)
 {
     wt_voice_t *v = state;
-    const wt_track_cache_t *c = v->xc;
+    const wt_track_cache_t *c = wt_valid_xc(v);
     int t;
 
     (void)p;
@@ -812,8 +823,9 @@ void wt_prepare_full(void *state, uint32_t frames, const float *p, uint32_t epoc
         f2 = v->f2b;
     }
 
-    /* Routing depth. */
-    {
+    /* Routing depth (skip wt_tanh/dsp_lut_recip when FREE xmod is unchanged). */
+    if (!v->c_init || v->routing == 1 ||
+        v->routing != v->c_routing || p[WT_XMOD] != v->c_xmod) {
         float d = p[WT_XMOD];
 
         if (v->routing == 0) {                    /* FREE: tanh drive */
@@ -829,6 +841,8 @@ void wt_prepare_full(void *state, uint32_t frames, const float *p, uint32_t epoc
         } else {                                  /* X-FM: phase index */
             v->route_a = WT_XFM_BETA * d;
         }
+        v->c_routing = v->routing;
+        v->c_xmod = d;
     }
     if (pitch_dirty) {
         f1 = dsp_clampf(f1, 0.1f, max_hz);
@@ -870,10 +884,20 @@ void wt_prepare_full(void *state, uint32_t frames, const float *p, uint32_t epoc
         v->c_unison = p[WT_UNISON];
     }
 
-    v->pos_q[0] = 0xFFFFu;          /* force the envelope's frame refresh */
-    v->pos_q[1] = 0xFFFFu;
-    wt_set_frames(v, 0, t1, p[WT_O1_POS], f1);
-    wt_set_frames(v, 1, t2, p[WT_O2_POS], f2);
+    if (!v->c_init || pitch_dirty || (uint8_t)t1 != v->c_tbl1 ||
+        p[WT_O1_POS] != v->c_pos1) {
+        v->pos_q[0] = 0xFFFFu;          /* force the envelope's frame refresh */
+        wt_set_frames(v, 0, t1, p[WT_O1_POS], f1);
+        v->c_tbl1 = (uint8_t)t1;
+        v->c_pos1 = p[WT_O1_POS];
+    }
+    if (!v->c_init || pitch_dirty || (uint8_t)t2 != v->c_tbl2 ||
+        p[WT_O2_POS] != v->c_pos2) {
+        v->pos_q[1] = 0xFFFFu;          /* force the envelope's frame refresh */
+        wt_set_frames(v, 1, t2, p[WT_O2_POS], f2);
+        v->c_tbl2 = (uint8_t)t2;
+        v->c_pos2 = p[WT_O2_POS];
+    }
 
     /* Per-source gains: the knob, the velocity curve and (through the tail)
      * the level envelope.  At the neutral extension these are exactly the
@@ -910,6 +934,37 @@ ENGINE_RAMFUNC_HI static void wt_prepare_ep(void *state, uint32_t frames,
 
     if (__builtin_expect(
             (v->first | (uint8_t)(v->epoch != epoch)) != 0u, 0)) {
+        /* Fast path in SRAM_L for MOD/automation updates that only move
+         * oscillator positions or mixer levels (e.g. L1 -> WT_O1_POS):
+         * avoids jumping to Flash wt_prepare_full() every block. */
+        if (!v->first && v->c_init && v->routing == 0u &&
+            p[WT_ROUTING] < 0.5f &&
+            p[WT_DETUNE] == v->c_detune &&
+            p[WT_O1_TUNE] == v->c_t1 &&
+            p[WT_O2_TUNE] == v->c_t2 &&
+            p[WT_UNISON] == v->c_unison &&
+            p[WT_XMOD] == v->c_xmod &&
+            p[WT_NOISE_COLOR] == v->c_ncol &&
+            p[WT_O1_TABLE] == (float)v->c_tbl1 &&
+            p[WT_O2_TABLE] == (float)v->c_tbl2) {
+            v->epoch = epoch;
+            if (p[WT_O1_POS] != v->c_pos1) {
+                v->pos_q[0] = 0xFFFFu;
+                wt_set_frames(v, 0, (int)v->c_tbl1, p[WT_O1_POS], v->f1b);
+                v->c_pos1 = p[WT_O1_POS];
+            }
+            if (p[WT_O2_POS] != v->c_pos2) {
+                v->pos_q[1] = 0xFFFFu;
+                wt_set_frames(v, 1, (int)v->c_tbl2, p[WT_O2_POS], v->f2b);
+                v->c_pos2 = p[WT_O2_POS];
+            }
+            v->l1_g = p[WT_O1_LEVEL];
+            v->l2_g = p[WT_O2_LEVEL];
+            v->sub_g = p[WT_SUB_LEVEL];
+            v->noise_g = p[WT_NOISE_LEVEL];
+            wt_env_tail(v, frames, p);
+            return;
+        }
         wt_prepare_full(state, frames, p, epoch);
         return;
     }
@@ -1532,12 +1587,18 @@ static ENGINE_RAMFUNC void wt_free_mono_sub(void *state, float *restrict out,
 
     (void)p;
 #if PLAY
-    if (s1 == 0 && s2 == 0 && incs_step == 0 && frames <= 32u) {
+    if (s1 == 0 && s2 == 0 && incs_step == 0) {
         float tmp[32];
+        uint32_t off;
 
-        q1 = wt_osc_write(a1, b1, sh1, al1, l1, q1, i1, tmp, frames);
-        q2 = wt_osc2_tanh(a2, b2, sh2, al2, l2, ra, rb, q2, i2, tmp, frames);
-        phs = wt_sub_mix(tmp, out, phs, incs, sg, amp, astep, frames);
+        for (off = 0; off < frames; off += 32u) {
+            uint32_t m = frames - off;
+            if (m > 32u) m = 32u;
+            q1 = wt_osc_write(a1, b1, sh1, al1, l1, q1, i1, tmp, m);
+            q2 = wt_osc2_tanh(a2, b2, sh2, al2, l2, ra, rb, q2, i2, tmp, m);
+            phs = wt_sub_mix(tmp, out + off, phs, incs, sg, amp, astep, m);
+            amp += astep * (float)m;
+        }
         v->ph1[0] = q1; v->ph2[0] = q2;
         v->ph_s = phs;
         return;
@@ -1546,6 +1607,7 @@ static ENGINE_RAMFUNC void wt_free_mono_sub(void *state, float *restrict out,
     {
         uint32_t sh1_16 = sh1 - 16u, sh2_16 = sh2 - 16u;
 
+#if !PLAY
         if (s1 == 0 && s2 == 0 && incs_step == 0) {
             for (i = 0; i < frames; i++) {
                 uint32_t idx2 = q2 >> sh2;
@@ -1562,13 +1624,9 @@ static ENGINE_RAMFUNC void wt_free_mono_sub(void *state, float *restrict out,
 
                 q1 += i1;
                 q2 += i2;
-#if PLAY
-                float s = wt_tanh(ra * (l1 * x1 + l2 * x2)) * rb;
-#else
                 x2 *= (1.0f / 16384.0f);
                 x1 *= (1.0f / 16384.0f);
                 float s = wt_tanh(ra * (l1 * x1 + l2 * x2)) * rb;
-#endif
                 if (sg > 0.0f) {
                     s += dsp_sine_u32_fast(phs) * sg;
                     phs += incs;
@@ -1576,7 +1634,9 @@ static ENGINE_RAMFUNC void wt_free_mono_sub(void *state, float *restrict out,
                 out[i] += s * amp;
                 amp += astep;
             }
-        } else {
+        } else
+#endif
+        {
             for (i = 0; i < frames; i++) {
                 i1 = (uint32_t)((int32_t)i1 + s1);
                 i2 = (uint32_t)((int32_t)i2 + s2);
@@ -1618,6 +1678,69 @@ static ENGINE_RAMFUNC void wt_free_mono_sub(void *state, float *restrict out,
     v->inc_s = incs;
 }
 
+#if PLAY
+#define WT_FREE_PLAY_FAST(ROUTING)                                            \
+    if ((ROUTING) == 0 && incs_step == 0) {                                   \
+        int steady = 1;                                                       \
+        for (j = 0; j < n; j++) {                                             \
+            if (st1[j] != 0 || st2[j] != 0) { steady = 0; break; }            \
+        }                                                                     \
+        if (steady) {                                                         \
+            const float l1_s = l1 * (1.0f / 16384.0f);                        \
+            const float l2_s = l2 * (1.0f / 16384.0f);                        \
+            const float ugrb = ug * rb;                                       \
+            float sum[32];                                                    \
+            float tmp[32];                                                    \
+            uint32_t off;                                                     \
+            for (off = 0; off < frames; off += 32u) {                         \
+                uint32_t m = frames - off;                                    \
+                if (m > 32u) m = 32u;                                         \
+                ph1[0] = wt_osc_write(a1, b1, sh1, al1, l1_s,                 \
+                                      ph1[0], inc1[0], sum, m);               \
+                ph2[0] = wt_osc2_tanh(a2, b2, sh2, al2, l2_s, ra, ugrb,       \
+                                      ph2[0], inc2[0], sum, m);               \
+                for (j = 1; j < n; j++) {                                     \
+                    ph1[j] = wt_osc_write(a1, b1, sh1, al1, l1_s,             \
+                                          ph1[j], inc1[j], tmp, m);           \
+                    ph2[j] = wt_osc2_tanh(a2, b2, sh2, al2, l2_s, ra, ugrb,   \
+                                          ph2[j], inc2[j], tmp, m);           \
+                    for (uint32_t k = 0; k < m; k++) sum[k] += tmp[k];        \
+                }                                                             \
+                if (sg <= 0.0f && ng <= 0.0f) {                               \
+                    phs = wt_sub_mix(sum, out + off, phs, incs,               \
+                                     0.0f, amp, astep, m);                    \
+                    amp += astep * (float)m;                                  \
+                } else {                                                      \
+                    for (uint32_t k = 0; k < m; k++) {                        \
+                        float s = sum[k];                                     \
+                        if (sg > 0.0f) {                                      \
+                            s += dsp_sine_u32(phs) * sg;                      \
+                            phs += incs;                                      \
+                        }                                                     \
+                        if (ng > 0.0f) {                                      \
+                            float r = dsp_rng_bipolar(&rng);                  \
+                            if (nmode == 0) {                                 \
+                                s += r * ng;                                  \
+                            } else {                                          \
+                                nlp += (r - nlp) * na;                        \
+                                s += (nmode == 2 ? (r - nlp) : nlp) * ng;     \
+                            }                                                 \
+                        }                                                     \
+                        out[off + k] += s * amp;                              \
+                        amp += astep;                                         \
+                    }                                                         \
+                }                                                             \
+            }                                                                 \
+            v->ph_s = phs;                                                    \
+            v->noise_lp = nlp;                                                \
+            v->rng = rng;                                                     \
+            return;                                                           \
+        }                                                                     \
+    }
+#else
+#define WT_FREE_PLAY_FAST(ROUTING)
+#endif
+
 /* One leaf per routing: the routing is a compile-time constant, so the
  * per-sample path has no routing branch.  The unison pointers are a small
  * loop over loop-invariant n. */
@@ -1649,7 +1772,8 @@ ATTR static void NAME(void *state, float *restrict out,                       \
                                                                               \
     (void)p;                                                                   \
     (void)xfm_scale;                                                          \
-    if (__builtin_expect(n == 1 && (ROUTING) == 0, 1)) {                       \
+    WT_FREE_PLAY_FAST(ROUTING)                                                \
+    if (!PLAY && __builtin_expect(n == 1 && (ROUTING) == 0, 1)) {                       \
         uint32_t q1 = ph1[0], q2 = ph2[0];                                    \
         uint32_t i1 = inc1[0], i2 = inc2[0];                                  \
         int32_t s1 = st1[0], s2 = st2[0];                                     \
@@ -1750,6 +1874,7 @@ ATTR static void NAME(void *state, float *restrict out,                       \
         }                                                                     \
     }                                                                         \
     v->ph_s = phs;                                                            \
+    v->inc_s = incs;                                                          \
     v->noise_lp = nlp;                                                        \
     v->rng = rng;                                                             \
 }
@@ -1904,9 +2029,9 @@ static void wt_env_cache_build(wt_track_cache_t *c, const float *p)
                        (float)x->r_ms[t] * 0.001f,
                        x->snap[t][0], x->snap[t][1], x->str[t]);
         if (x->inv & (int16_t)(1u << t)) c->env_inv |= (uint16_t)(1u << t);
-        /* Attack 0 with sustain 0 is off (the neutral default); anything
-         * else engages the target. */
-        if (x->a_ms[t] > 0u || x->sus[t] > 0u) {
+        /* Attack 0, sustain 0, and unset/1ms decay is off; any configured
+         * attack, sustain, or decay-only (> 1 ms) envelope engages the target. */
+        if (x->a_ms[t] > 0u || x->d_ms[t] > 1u || x->sus[t] > 0u) {
             c->env_mask |= (uint16_t)(1u << t);
             c->env_any = 1u;
         }

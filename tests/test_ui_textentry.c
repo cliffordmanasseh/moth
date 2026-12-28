@@ -59,18 +59,36 @@ int main(void)
     check(ui_textentry_active(), "textentry active after open");
 
     ui_textentry_leds(&ctx, led);
-    check(led[1][0] > 0, "8.3 Q key is lit");
-    check(led[0][0] > 0, "8.3 digit 1 is lit");
-    check(led[0][10] > 0 && led[0][11] > 0, "8.3 - and _ are lit");
+    check(ui_led_is_lit(led[1][0]), "8.3 Q key is lit (UI_LED_LIT set)");
+    check(ui_led_is_lit(led[0][0]), "8.3 digit 1 is lit (UI_LED_LIT set)");
+    check(ui_led_is_lit(led[0][10]) && ui_led_is_lit(led[0][11]),
+          "8.3 - and _ are lit (UI_LED_LIT set)");
     check(led[0][12] == 0 && led[0][13] == 0 && led[0][14] == 0,
           "8.3 illegal punct (.,+,!) stay dark");
     check(led[3][0] == 0, "8.3 SHIFT key stays dark (always upper)");
     check(led[7][6] == 0, "8.3 SPACE bar stays dark");
-    check(led[7][14] > 0 && led[7][12] > 0, "8.3 OK and ESC lit");
+    check(ui_led_is_lit(led[7][14]) && ui_led_is_lit(led[7][12]),
+          "8.3 OK and ESC lit (UI_LED_LIT set)");
 
-    /* Empty submit is blocked */
+    /* Empty submit is blocked and validation error draws above bt_footer (y<220) */
     ui_textentry_pad(&ctx, 7, 14, 100, true); /* OK */
     check(m.calls == 0 && ui_textentry_active(), "empty name rejected");
+    {
+        int err_above_footer = 0;
+
+        ui_dl_init(&dl);
+        ui_frame_begin(&dl, ctx.theme);
+        ui_textentry_draw(&ctx);
+        for (int i = 0; i < dl.count; i++) {
+            const gfx_cmd_t *g = &dl.commands[i];
+            if (g->type == GFX_CMD_TEXT && g->role == UI_ROLE_NOW &&
+                g->data.text.y < 214 &&
+                strstr(g->data.text.text, "EMPTY") != NULL)
+                err_above_footer = 1;
+        }
+        check(err_above_footer,
+              "ui-5: TEXTENTRY error message renders above bt_footer (y<220)");
+    }
 
     /* Scripted pad presses: B E A T _ 0 9 + BKSP + 1 */
     ui_textentry_pad(&ctx, 3, 5, 100, true);  /* B (Z=1,X=2,C=3,V=4,B=5) */

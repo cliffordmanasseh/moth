@@ -7,10 +7,16 @@
 
 FX_INLINE float fx_flush_denormal(float x)
 {
+#if defined(__arm__) && PLAY
+    /* Hardware audio_fpu_init() enables FPSCR.FZ|DN so subnormals never exist
+     * on the board; skip the 2 compares + branch in hot sample loops. */
+    return x;
+#else
     if (x > -1e-15f && x < 1e-15f) {
         return 0.0f;
     }
     return x;
+#endif
 }
 
 FX_INLINE int fx_is_denormal(float x)

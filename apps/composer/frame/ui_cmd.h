@@ -17,7 +17,6 @@ typedef enum {
     UI_CMD_PLAY_LAUNCH = 0,     /* a = track, b = pattern, c = 1 launch now  */
     /* Session & arranger: a = UI_SES_* op, b/c/d are the payload. */
     UI_CMD_SESSION,
-    UI_CMD_SAMPLE_EDIT,         /* a = track, b = op, c = arg                */
     UI_CMD_TEMPO_NUDGE,         /* value = signed BPM delta                 */
     UI_CMD_MUTE_GROUP,          /* a = 16-bit mask, b = CMD_MUTE_* mode     */
     UI_CMD_COUNT

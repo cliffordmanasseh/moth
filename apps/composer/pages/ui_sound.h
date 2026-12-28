@@ -108,6 +108,13 @@ int ui_sound_engine_chosen(int track);
 void ui_sound_set_engine_chosen(int track, int chosen);
 int ui_sound_preset_chosen(int track);
 void ui_sound_set_preset_chosen(int track, int chosen);
+/* The flag alone, without the gate sink: for callers that arm many tracks
+ * and then push the audibility once (LOAD / CUE switch). */
+void ui_sound_mark_preset_chosen(int track, int chosen);
+/* Turn a finished deferred preset bank write into the page message
+ * (SAVED / CLEARED / SD WRITE ERR).  Called by preset_bank_service() on
+ * completion and on ui_sound_enter(). */
+void ui_sound_preset_save_poll(void);
 int ui_sound_is_preset_page(const ui_ctx_t *c);
 
 /* Project save/load access to the 16-slot bank.  A record is the
@@ -116,6 +123,8 @@ int ui_sound_bank_get(int track, int slot, proj_preset_t *out);
 int ui_sound_bank_set(int track, int slot, const proj_preset_t *in);
 
 void ui_sound_enter(ui_ctx_t *c);
+/* Release every held audition keyboard note on its original track (midi-1). */
+void ui_sound_release_all(void);
 /* A frame page change cancels an open Rule E list (NEXT with the engine list
  * open used to leave the list on screen). */
 void ui_sound_leave_choice(ui_ctx_t *c);

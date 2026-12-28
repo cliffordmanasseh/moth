@@ -51,35 +51,44 @@ enum {
 
 typedef struct {
     const char *label;
+    float def;
+    union {
+        struct {
+            float min;
+            float max;
+        } r;
+        const char *const *names;
+    } u;
     uint8_t type;
     uint8_t unit;
-    float min;
-    float max;
-    float def;
-    const char *const *names;
     uint8_t n_names;
-    uint8_t frac;
 } param_t;
 
-#define ENT_END { NULL, P_FLOAT, U_NONE, 0.0f, 0.0f, 0.0f, NULL, 0, 0 }
+static float param_min(const param_t *p)
+{
+    return p->type == P_ENUM ? 0.0f : p->u.r.min;
+}
+
+static float param_max(const param_t *p)
+{
+    return p->type == P_ENUM ? (float)((int)p->n_names - 1) : p->u.r.max;
+}
+
 #define ENT_PCT(lbl, df) \
-    { lbl, P_FLOAT, U_PCT, 0.0f, 100.0f, df, NULL, 0, 0 }
+    { lbl, df, { .r = { 0.0f, 100.0f } }, P_FLOAT, U_PCT, 0 }
 #define ENT_HZ(lbl, mn, mx, df) \
-    { lbl, P_FLOAT, U_HZ, mn, mx, df, NULL, 0, 0 }
+    { lbl, df, { .r = { mn, mx } }, P_FLOAT, U_HZ, 0 }
 #define ENT_MS(lbl, mn, mx, df) \
-    { lbl, P_FLOAT, U_MS, mn, mx, df, NULL, 0, 0 }
+    { lbl, df, { .r = { mn, mx } }, P_FLOAT, U_MS, 0 }
 #define ENT_DB(lbl, mn, mx, df) \
-    { lbl, P_FLOAT, U_DB, mn, mx, df, NULL, 0, 0 }
+    { lbl, df, { .r = { mn, mx } }, P_FLOAT, U_DB, 0 }
 #define ENT_RATIO(lbl, mn, mx, df) \
-    { lbl, P_FLOAT, U_RATIO, mn, mx, df, NULL, 0, 0 }
-#define ENT_INT(lbl, mn, mx, df) \
-    { lbl, P_INT, U_NONE, mn, mx, df, NULL, 0, 0 }
+    { lbl, df, { .r = { mn, mx } }, P_FLOAT, U_RATIO, 0 }
 #define ENT_ENUM(lbl, nms, df) \
-    { lbl, P_ENUM, U_NONE, 0.0f, \
-      (float)((int)(sizeof(nms) / sizeof((nms)[0])) - 1), df, nms, \
-      (uint8_t)(sizeof(nms) / sizeof((nms)[0])), 0 }
+    { lbl, df, { .names = nms }, P_ENUM, U_NONE, \
+      (uint8_t)(sizeof(nms) / sizeof((nms)[0])) }
 #define ENT_UNIT(lbl, unit, mn, mx, df) \
-    { lbl, P_FLOAT, unit, mn, mx, df, NULL, 0, 0 }
+    { lbl, df, { .r = { mn, mx } }, P_FLOAT, unit, 0 }
 
 static const char *const det_names[] = { "PEAK", "RMS" };
 static const char *const duck_mode_names[] = { "COMP", "DUCK" };
@@ -115,204 +124,198 @@ static const char *const time_div_names[] = {
     "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/4", "1/2"
 };
 
-static const param_t s_boards[UI_FX_BOARD_COUNT][SLOT_COUNT] = {
-    [UI_FX_BOARD_DUCKER] = {
-        ENT_DB("THRESH", -48.0f, 0.0f, -18.0f),
-        ENT_RATIO("RATIO", 1.0f, 20.0f, 4.0f),
-        ENT_MS("ATTACK", 1.0f, 100.0f, 10.0f),
-        ENT_MS("RELEASE", 10.0f, 500.0f, 120.0f),
-        ENT_PCT("DRY/WET", 100.0f),
-        ENT_DB("KNEE", 0.0f, 18.0f, 6.0f),
-        ENT_ENUM("DETECT", det_names, 0.0f),
-        ENT_MS("HOLD", 0.0f, 200.0f, 15.0f),
-        ENT_ENUM("MODE", duck_mode_names, 1.0f),
-        ENT_DB("MAKEUP", 0.0f, 24.0f, 0.0f),
-        ENT_ENUM("SC SRC", sc_src_names, 1.0f),
-        ENT_UNIT("SC TRK", U_TRK, 1.0f, 8.0f, 1.0f),
-        ENT_HZ("SC HPF", 20.0f, 2000.0f, 120.0f),
-        ENT_HZ("SC LPF", 500.0f, 18000.0f, 8000.0f),
-        ENT_ENUM("ON", on_off_names, 0.0f)
-    },
-    [UI_FX_BOARD_REVERB] = {
-        ENT_MS("PRE-DLY", 0.0f, 150.0f, 24.0f),
-        ENT_PCT("SIZE", 68.0f),
-        ENT_PCT("DECAY", 72.0f),
-        ENT_PCT("DAMP", 42.0f),
-        ENT_PCT("DRY/WET", 100.0f),
-        ENT_HZ("MOD RATE", 0.05f, 5.0f, 1.4f),
-        ENT_PCT("MOD DEPTH", 35.0f),
-        ENT_HZ("LOW CUT", 20.0f, 800.0f, 110.0f),
-        ENT_PCT("WIDTH", 85.0f),
-        ENT_ENUM("DUCK", on_off_names, 0.0f),
-        ENT_UNIT("DUCK TRK", U_TRK, 1.0f, 16.0f, 1.0f),
-        ENT_PCT("DUCK AMT", 80.0f),
-        ENT_MS("DUCK REL", 20.0f, 1000.0f, 220.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_DELAY] = {
-        ENT_UNIT("TIME", U_DELAY_TIME, 0.0f, 100.0f, 40.0f),
-        ENT_ENUM("TIME MODE", time_mode_names, 1.0f),
-        ENT_PCT("FDBK", 52.0f),
-        ENT_ENUM("PING", ping_names, 1.0f),
-        ENT_PCT("DRY/WET", 100.0f),
-        ENT_HZ("IN HPF", 20.0f, 2500.0f, 180.0f),
-        ENT_HZ("IN LPF", 800.0f, 18000.0f, 6200.0f),
-        ENT_PCT("WOW", 28.0f),
-        ENT_PCT("SAT", 25.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_SLAP] = {
-        ENT_MS("TIME", 10.0f, 180.0f, 68.0f),   /* DSP clamps at 180 ms */
-        ENT_PCT("FDBK", 28.0f),
-        ENT_PCT("TONE", 65.0f),
-        ENT_HZ("LOW CUT", 20.0f, 1500.0f, 140.0f),
-        ENT_PCT("DRY/WET", 42.0f),
-        ENT_HZ("HIGH CUT", 1200.0f, 18000.0f, 7200.0f),
-        ENT_PCT("SAT", 20.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_RESONATOR] = {
-        ENT_UNIT("PITCH", U_NOTE, 36.0f, 84.0f, 60.0f),
-        ENT_UNIT("FINE", U_CENTS, -50.0f, 50.0f, 0.0f),
-        ENT_PCT("DECAY", 62.0f),
-        ENT_PCT("DAMP", 35.0f),
-        ENT_PCT("DRY/WET", 48.0f),
-        ENT_ENUM("CHORD", chord_names, 1.0f),
-        ENT_PCT("BRIGHT", 68.0f),
-        ENT_ENUM("FREEZE", on_hold_names, 0.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_CHORUS] = {
-        ENT_HZ("RATE", 0.05f, 5.0f, 1.1f),
-        ENT_PCT("DEPTH", 48.0f),
-        ENT_MS("DELAY", 2.0f, 20.0f, 9.0f),
-        ENT_PCT("FDBK", 18.0f),
-        ENT_PCT("DRY/WET", 45.0f),
-        ENT_PCT("WIDTH", 85.0f),
-        ENT_PCT("TONE", 70.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_LIQUID] = {
-        ENT_UNIT("ROOT", U_NOTE, 36.0f, 72.0f, 48.0f),
-        ENT_ENUM("SCALE", scale_names, 0.0f),
-        ENT_ENUM("CHORD", liquid_chord_names, 1.0f),
-        ENT_ENUM("PITCH LK", lock_names, 1.0f),
-        ENT_PCT("DRY/WET", 50.0f),
-        ENT_PCT("DENSITY", 62.0f),
-        ENT_MS("GRAIN SZ", 15.0f, 350.0f, 95.0f),
-        ENT_PCT("RES CLD", 58.0f),
-        ENT_PCT("SPRAY", 40.0f),
-        ENT_PCT("DAMPING", 40.0f),
-        ENT_ENUM("FREEZE", on_hold_names, 0.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_SHATTER] = {
-        ENT_ENUM("MATERIAL", material_names, 0.0f),
-        ENT_ENUM("PRESET", shatter_preset_names, 0.0f),
-        ENT_ENUM("SCALE", shatter_scale_names, 0.0f),
-        ENT_UNIT("ROOT", U_NOTE, 36.0f, 72.0f, 48.0f),
-        ENT_PCT("DRY/WET", 46.0f),
-        ENT_PCT("IMPACT", 70.0f),
-        ENT_PCT("SHARDS", 65.0f),
-        ENT_PCT("SCATTER", 50.0f),
-        ENT_PCT("DECAY", 60.0f),
-        ENT_PCT("BRIGHT", 72.0f),
-        ENT_ENUM("FREEZE", on_hold_names, 0.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_WAVEFOLDER] = {
-        ENT_PCT("FOLD", 55.0f),
-        ENT_UNIT("SYMM", U_PCT, -50.0f, 50.0f, 0.0f),
-        ENT_PCT("PRE-DRV", 35.0f),
-        ENT_UNIT("STAGES", U_STG, 1.0f, 4.0f, 2.0f),
-        ENT_PCT("DRY/WET", 65.0f),
-        ENT_HZ("POST-LPF", 600.0f, 18000.0f, 8200.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_BITCRUSH] = {
-        ENT_UNIT("BITS", U_BITS, 1.0f, 16.0f, 8.0f),
-        ENT_UNIT("DOWN", U_MULT, 1.0f, 64.0f, 8.0f),
-        ENT_PCT("JITTER", 15.0f),
-        ENT_PCT("NOISE", 10.0f),
-        ENT_PCT("DRY/WET", 60.0f),
-        ENT_HZ("POST-LPF", 600.0f, 18000.0f, 9000.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_OVERDRIVE] = {
-        ENT_PCT("DRIVE", 48.0f),
-        ENT_ENUM("CURVE", curve_names, 2.0f),
-        ENT_UNIT("BIAS", U_PCT, -40.0f, 40.0f, 0.0f),
-        ENT_PCT("TONE", 65.0f),
-        ENT_PCT("DRY/WET", 75.0f),
-        ENT_HZ("LOW CUT", 20.0f, 800.0f, 85.0f),
-        ENT_DB("OUT GAIN", -12.0f, 12.0f, 0.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_PHASER] = {
-        ENT_HZ("RATE", 0.05f, 5.0f, 0.9f),
-        ENT_PCT("DEPTH", 62.0f),
-        ENT_UNIT("FDBK", U_PCT, -85.0f, 85.0f, 45.0f),
-        ENT_HZ("CENTER", 120.0f, 4500.0f, 820.0f),
-        ENT_PCT("DRY/WET", 50.0f),
-        ENT_ENUM("STAGES", phaser_stage_names, 1.0f),
-        ENT_PCT("STEREO", 60.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_RINGMOD] = {
-        ENT_HZ("FREQ", 20.0f, 4000.0f, 320.0f),
-        ENT_ENUM("SHAPE", shape_names, 0.0f),
-        ENT_PCT("ENV", 25.0f),
-        ENT_PCT("SUB", 20.0f),
-        ENT_PCT("DRY/WET", 55.0f),
-        ENT_PCT("TONE", 72.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_FREQSHIFT] = {
-        ENT_UNIT("SHIFT", U_HZ, -500.0f, 500.0f, 42.0f),
-        ENT_UNIT("FINE", U_HZ, -20.0f, 20.0f, 0.0f),
-        ENT_PCT("FDBK", 25.0f),
-        ENT_ENUM("MODE", freq_mode_names, 0.0f),
-        ENT_PCT("DRY/WET", 55.0f),
-        ENT_PCT("SPREAD", 50.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_FORMANT] = {
-        ENT_ENUM("VOWEL", vowel_names, 0.0f),
-        ENT_UNIT("SHIFT", U_X, 0.5f, 2.0f, 1.0f),
-        ENT_PCT("RESON", 68.0f),
-        ENT_PCT("ENV", 35.0f),
-        ENT_PCT("DRY/WET", 70.0f),
-        ENT_PCT("DRIVE", 25.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_MELT] = {
-        ENT_PCT("RISE", 45.0f),
-        ENT_PCT("FALL", 60.0f),
-        ENT_UNIT("BIAS", U_PCT, -50.0f, 50.0f, 0.0f),
-        ENT_PCT("PRE-GN", 40.0f),
-        ENT_PCT("DRY/WET", 70.0f),
-        ENT_HZ("POST-HPF", 20.0f, 1000.0f, 65.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_DROPOUT] = {
-        ENT_PCT("RATE", 35.0f),
-        ENT_MS("LENGTH", 5.0f, 250.0f, 65.0f),
-        ENT_PCT("DEPTH", 75.0f),
-        ENT_PCT("CRACKLE", 30.0f),
-        ENT_PCT("DRY/WET", 85.0f),
-        ENT_PCT("MUFFLE", 55.0f),
-        ENT_END
-    },
-    [UI_FX_BOARD_RECTIFIER] = {
-        ENT_ENUM("MODE", rect_mode_names, 1.0f),
-        ENT_PCT("SUB OCT", 30.0f),
-        ENT_UNIT("BIAS", U_PCT, -50.0f, 50.0f, 0.0f),
-        ENT_PCT("TONE", 62.0f),
-        ENT_PCT("DRY/WET", 65.0f),
-        ENT_PCT("GATE", 12.0f),
-        ENT_END
-    }
+/* Packed 1D board table (only populated slots) indexed by s_board_off[]. */
+static const param_t s_board_params[] = {
+    /* UI_FX_BOARD_DUCKER (15) */
+    ENT_DB("THRESH", -48.0f, 0.0f, -18.0f),
+    ENT_RATIO("RATIO", 1.0f, 20.0f, 4.0f),
+    ENT_MS("ATTACK", 1.0f, 100.0f, 10.0f),
+    ENT_MS("RELEASE", 10.0f, 500.0f, 120.0f),
+    ENT_PCT("DRY/WET", 100.0f),
+    ENT_DB("KNEE", 0.0f, 18.0f, 6.0f),
+    ENT_ENUM("DETECT", det_names, 0.0f),
+    ENT_MS("HOLD", 0.0f, 200.0f, 15.0f),
+    ENT_ENUM("MODE", duck_mode_names, 1.0f),
+    ENT_DB("MAKEUP", 0.0f, 24.0f, 0.0f),
+    ENT_ENUM("SC SRC", sc_src_names, 1.0f),
+    ENT_UNIT("SC TRK", U_TRK, 1.0f, 16.0f, 1.0f),
+    ENT_HZ("SC HPF", 20.0f, 2000.0f, 120.0f),
+    ENT_HZ("SC LPF", 500.0f, 18000.0f, 8000.0f),
+    ENT_ENUM("ON", on_off_names, 0.0f),
+    /* UI_FX_BOARD_REVERB (13) */
+    ENT_MS("PRE-DLY", 0.0f, 150.0f, 24.0f),
+    ENT_PCT("SIZE", 68.0f),
+    ENT_PCT("DECAY", 72.0f),
+    ENT_PCT("DAMP", 42.0f),
+    ENT_PCT("DRY/WET", 100.0f),
+    ENT_HZ("MOD RATE", 0.05f, 5.0f, 1.4f),
+    ENT_PCT("MOD DEPTH", 35.0f),
+    ENT_HZ("LOW CUT", 20.0f, 800.0f, 110.0f),
+    ENT_PCT("WIDTH", 85.0f),
+    ENT_ENUM("DUCK", on_off_names, 0.0f),
+    ENT_UNIT("DUCK TRK", U_TRK, 1.0f, 16.0f, 1.0f),
+    ENT_PCT("DUCK AMT", 80.0f),
+    ENT_MS("DUCK REL", 20.0f, 1000.0f, 220.0f),
+    /* UI_FX_BOARD_DELAY (9) */
+    ENT_UNIT("TIME", U_DELAY_TIME, 0.0f, 100.0f, 40.0f),
+    ENT_ENUM("TIME MODE", time_mode_names, 1.0f),
+    ENT_PCT("FDBK", 52.0f),
+    ENT_ENUM("PING", ping_names, 1.0f),
+    ENT_PCT("DRY/WET", 100.0f),
+    ENT_HZ("IN HPF", 20.0f, 2500.0f, 180.0f),
+    ENT_HZ("IN LPF", 800.0f, 18000.0f, 6200.0f),
+    ENT_PCT("WOW", 28.0f),
+    ENT_PCT("SAT", 25.0f),
+    /* UI_FX_BOARD_SLAP (7) */
+    ENT_MS("TIME", 10.0f, 180.0f, 68.0f),   /* DSP clamps at 180 ms */
+    ENT_PCT("FDBK", 28.0f),
+    ENT_PCT("TONE", 65.0f),
+    ENT_HZ("LOW CUT", 20.0f, 1500.0f, 140.0f),
+    ENT_PCT("DRY/WET", 42.0f),
+    ENT_HZ("HIGH CUT", 1200.0f, 18000.0f, 7200.0f),
+    ENT_PCT("SAT", 20.0f),
+    /* UI_FX_BOARD_RESONATOR (8) */
+    ENT_UNIT("PITCH", U_NOTE, 36.0f, 84.0f, 60.0f),
+    ENT_UNIT("FINE", U_CENTS, -50.0f, 50.0f, 0.0f),
+    ENT_PCT("DECAY", 62.0f),
+    ENT_PCT("DAMP", 35.0f),
+    ENT_PCT("DRY/WET", 48.0f),
+    ENT_ENUM("CHORD", chord_names, 1.0f),
+    ENT_PCT("BRIGHT", 68.0f),
+    ENT_ENUM("FREEZE", on_hold_names, 0.0f),
+    /* UI_FX_BOARD_CHORUS (7) */
+    ENT_HZ("RATE", 0.05f, 5.0f, 1.1f),
+    ENT_PCT("DEPTH", 48.0f),
+    ENT_MS("DELAY", 2.0f, 20.0f, 9.0f),
+    ENT_PCT("FDBK", 18.0f),
+    ENT_PCT("DRY/WET", 45.0f),
+    ENT_PCT("WIDTH", 85.0f),
+    ENT_PCT("TONE", 70.0f),
+    /* UI_FX_BOARD_LIQUID (11) */
+    ENT_UNIT("ROOT", U_NOTE, 36.0f, 72.0f, 48.0f),
+    ENT_ENUM("SCALE", scale_names, 0.0f),
+    ENT_ENUM("CHORD", liquid_chord_names, 1.0f),
+    ENT_ENUM("PITCH LK", lock_names, 1.0f),
+    ENT_PCT("DRY/WET", 50.0f),
+    ENT_PCT("DENSITY", 62.0f),
+    ENT_MS("GRAIN SZ", 15.0f, 350.0f, 95.0f),
+    ENT_PCT("RES CLD", 58.0f),
+    ENT_PCT("SPRAY", 40.0f),
+    ENT_PCT("DAMPING", 40.0f),
+    ENT_ENUM("FREEZE", on_hold_names, 0.0f),
+    /* UI_FX_BOARD_SHATTER (11) */
+    ENT_ENUM("MATERIAL", material_names, 0.0f),
+    ENT_ENUM("PRESET", shatter_preset_names, 0.0f),
+    ENT_ENUM("SCALE", shatter_scale_names, 0.0f),
+    ENT_UNIT("ROOT", U_NOTE, 36.0f, 72.0f, 48.0f),
+    ENT_PCT("DRY/WET", 46.0f),
+    ENT_PCT("IMPACT", 70.0f),
+    ENT_PCT("SHARDS", 65.0f),
+    ENT_PCT("SCATTER", 50.0f),
+    ENT_PCT("DECAY", 60.0f),
+    ENT_PCT("BRIGHT", 72.0f),
+    ENT_ENUM("FREEZE", on_hold_names, 0.0f),
+    /* UI_FX_BOARD_WAVEFOLDER (6) */
+    ENT_PCT("FOLD", 55.0f),
+    ENT_UNIT("SYMM", U_PCT, -50.0f, 50.0f, 0.0f),
+    ENT_PCT("PRE-DRV", 35.0f),
+    ENT_UNIT("STAGES", U_STG, 1.0f, 4.0f, 2.0f),
+    ENT_PCT("DRY/WET", 65.0f),
+    ENT_HZ("POST-LPF", 600.0f, 18000.0f, 8200.0f),
+    /* UI_FX_BOARD_BITCRUSH (6) */
+    ENT_UNIT("BITS", U_BITS, 1.0f, 16.0f, 8.0f),
+    ENT_UNIT("DOWN", U_MULT, 1.0f, 64.0f, 8.0f),
+    ENT_PCT("JITTER", 15.0f),
+    ENT_PCT("NOISE", 10.0f),
+    ENT_PCT("DRY/WET", 60.0f),
+    ENT_HZ("POST-LPF", 600.0f, 18000.0f, 9000.0f),
+    /* UI_FX_BOARD_OVERDRIVE (7) */
+    ENT_PCT("DRIVE", 48.0f),
+    ENT_ENUM("CURVE", curve_names, 2.0f),
+    ENT_UNIT("BIAS", U_PCT, -40.0f, 40.0f, 0.0f),
+    ENT_PCT("TONE", 65.0f),
+    ENT_PCT("DRY/WET", 75.0f),
+    ENT_HZ("LOW CUT", 20.0f, 800.0f, 85.0f),
+    ENT_DB("OUT GAIN", -12.0f, 12.0f, 0.0f),
+    /* UI_FX_BOARD_PHASER (7) */
+    ENT_HZ("RATE", 0.05f, 5.0f, 0.9f),
+    ENT_PCT("DEPTH", 62.0f),
+    ENT_UNIT("FDBK", U_PCT, -85.0f, 85.0f, 45.0f),
+    ENT_HZ("CENTER", 120.0f, 4500.0f, 820.0f),
+    ENT_PCT("DRY/WET", 50.0f),
+    ENT_ENUM("STAGES", phaser_stage_names, 1.0f),
+    ENT_PCT("STEREO", 60.0f),
+    /* UI_FX_BOARD_RINGMOD (6) */
+    ENT_HZ("FREQ", 20.0f, 4000.0f, 320.0f),
+    ENT_ENUM("SHAPE", shape_names, 0.0f),
+    ENT_PCT("ENV", 25.0f),
+    ENT_PCT("SUB", 20.0f),
+    ENT_PCT("DRY/WET", 55.0f),
+    ENT_PCT("TONE", 72.0f),
+    /* UI_FX_BOARD_FREQSHIFT (6) */
+    ENT_UNIT("SHIFT", U_HZ, -500.0f, 500.0f, 42.0f),
+    ENT_UNIT("FINE", U_HZ, -20.0f, 20.0f, 0.0f),
+    ENT_PCT("FDBK", 25.0f),
+    ENT_ENUM("MODE", freq_mode_names, 0.0f),
+    ENT_PCT("DRY/WET", 55.0f),
+    ENT_PCT("SPREAD", 50.0f),
+    /* UI_FX_BOARD_FORMANT (6) */
+    ENT_ENUM("VOWEL", vowel_names, 0.0f),
+    ENT_UNIT("SHIFT", U_X, 0.5f, 2.0f, 1.0f),
+    ENT_PCT("RESON", 68.0f),
+    ENT_PCT("ENV", 35.0f),
+    ENT_PCT("DRY/WET", 70.0f),
+    ENT_PCT("DRIVE", 25.0f),
+    /* UI_FX_BOARD_MELT (6) */
+    ENT_PCT("RISE", 45.0f),
+    ENT_PCT("FALL", 60.0f),
+    ENT_UNIT("BIAS", U_PCT, -50.0f, 50.0f, 0.0f),
+    ENT_PCT("PRE-GN", 40.0f),
+    ENT_PCT("DRY/WET", 70.0f),
+    ENT_HZ("POST-HPF", 20.0f, 1000.0f, 65.0f),
+    /* UI_FX_BOARD_DROPOUT (6) */
+    ENT_PCT("RATE", 35.0f),
+    ENT_MS("LENGTH", 5.0f, 250.0f, 65.0f),
+    ENT_PCT("DEPTH", 75.0f),
+    ENT_PCT("CRACKLE", 30.0f),
+    ENT_PCT("DRY/WET", 85.0f),
+    ENT_PCT("MUFFLE", 55.0f),
+    /* UI_FX_BOARD_RECTIFIER (6) */
+    ENT_ENUM("MODE", rect_mode_names, 1.0f),
+    ENT_PCT("SUB OCT", 30.0f),
+    ENT_UNIT("BIAS", U_PCT, -50.0f, 50.0f, 0.0f),
+    ENT_PCT("TONE", 62.0f),
+    ENT_PCT("DRY/WET", 65.0f),
+    ENT_PCT("GATE", 12.0f)
 };
+
+static const uint8_t s_board_off[UI_FX_BOARD_COUNT + 1] = {
+    [UI_FX_BOARD_NONE]       = 0,
+    [UI_FX_BOARD_DUCKER]     = 0,
+    [UI_FX_BOARD_REVERB]     = 15,
+    [UI_FX_BOARD_DELAY]      = 28,
+    [UI_FX_BOARD_SLAP]       = 37,
+    [UI_FX_BOARD_RESONATOR]  = 44,
+    [UI_FX_BOARD_CHORUS]     = 52,
+    [UI_FX_BOARD_LIQUID]     = 59,
+    [UI_FX_BOARD_SHATTER]    = 70,
+    [UI_FX_BOARD_WAVEFOLDER] = 81,
+    [UI_FX_BOARD_BITCRUSH]   = 87,
+    [UI_FX_BOARD_OVERDRIVE]  = 93,
+    [UI_FX_BOARD_PHASER]     = 100,
+    [UI_FX_BOARD_RINGMOD]    = 107,
+    [UI_FX_BOARD_FREQSHIFT]  = 113,
+    [UI_FX_BOARD_FORMANT]    = 119,
+    [UI_FX_BOARD_MELT]       = 125,
+    [UI_FX_BOARD_DROPOUT]    = 131,
+    [UI_FX_BOARD_RECTIFIER]  = 137,
+    [UI_FX_BOARD_COUNT]      = 143
+};
+
+_Static_assert(sizeof(s_board_params) / sizeof(s_board_params[0]) == 143,
+               "s_board_params count must match s_board_off[UI_FX_BOARD_COUNT]");
+_Static_assert(UI_FX_BOARD_RECTIFIER == 18 && UI_FX_BOARD_COUNT == 19,
+               "ui_fx_board_t order changed; update s_board_off");
 
 static const char *const s_board_names[UI_FX_BOARD_COUNT] = {
     [UI_FX_BOARD_NONE] = "EMPTY",
@@ -414,7 +417,7 @@ int ui_fxpage_slot_populated(int board, int slot)
     if (board <= UI_FX_BOARD_NONE || board >= UI_FX_BOARD_COUNT ||
         slot < 0 || slot >= SLOT_COUNT)
         return 0;
-    return s_boards[board][slot].label != NULL;
+    return slot < (int)(s_board_off[board + 1] - s_board_off[board]);
 }
 
 const char *ui_fxpage_board_name(int board)
@@ -423,16 +426,17 @@ const char *ui_fxpage_board_name(int board)
     return s_board_names[board];
 }
 
-const char *ui_fxpage_slot_label(int board, int slot)
-{
-    if (!ui_fxpage_slot_populated(board, slot)) return "";
-    return s_boards[board][slot].label;
-}
-
 static const param_t *slot_param(int board, int slot)
 {
     if (!ui_fxpage_slot_populated(board, slot)) return NULL;
-    return &s_boards[board][slot];
+    return &s_board_params[s_board_off[board] + slot];
+}
+
+const char *ui_fxpage_slot_label(int board, int slot)
+{
+    const param_t *p = slot_param(board, slot);
+
+    return p ? p->label : "";
 }
 
 /* A slot's default: the DSP's when the frame provides it (so RESET lands
@@ -472,10 +476,10 @@ float ui_fxpage_param(int board, int slot)
 static void set_defaults(int board, int track)
 {
     for (int i = 0; i < SLOT_COUNT; i++) {
-        const param_t *p = &s_boards[board][i];
+        const param_t *p = slot_param(board, i);
 
-        s.vals[track][board][i] = p->label ? board_def(board, i, track)
-                                           : 0.0f;
+        s.vals[track][board][i] = p ? board_def(board, i, track)
+                                    : 0.0f;
     }
 }
 
@@ -510,8 +514,8 @@ int ui_fxpage_slot_text(int board, int slot, float value, char *out,
         iv = round_int(value);
         if (iv < 0) iv = 0;
         if (p->n_names && iv >= (int)p->n_names) iv = (int)p->n_names - 1;
-        ui_snprintf(out, cap, "%s", (p->names && p->names[iv]) ? p->names[iv]
-                                                               : "-");
+        ui_snprintf(out, cap, "%s",
+                    (p->u.names && p->u.names[iv]) ? p->u.names[iv] : "-");
         return 0;
     }
     if (board == UI_FX_BOARD_DELAY && slot == 0)
@@ -824,6 +828,11 @@ static void do_next(ui_ctx_t *c)
             /* FX_PARAM_TRK_INS_TYPE is queued asynchronously via PendSV, so do
              * not read back stale parameters from the previous insert. */
             set_defaults(board, (int)s.track);
+            for (int i = 0; i < SLOT_COUNT; i++) {
+                if (slot_param(board, i))
+                    (void)emit(UI_FX_OP_SET, board, i, (int)s.track,
+                               s.vals[s.track][board][i]);
+            }
             s.hl = (int8_t)first_slot(board);
             set_level(c, 2);
         } else {
@@ -1069,14 +1078,18 @@ static void step_param(ui_ctx_t *c, int knob, int delta, int shift)
     v = slot_value(board, knob);
     if (p->type == P_ENUM || p->type == P_INT) {
         int step = delta;
+        float mn = param_min(p);
+        float mx = param_max(p);
 
         if (shift) step = delta > 0 ? 1 : -1;
         nv = *v + (float)step;
-        if (nv < p->min) nv = p->min;
-        if (nv > p->max) nv = p->max;
+        if (nv < mn) nv = mn;
+        if (nv > mx) nv = mx;
         nv = (float)round_int(nv);
     } else {
-        float span = p->max - p->min;
+        float mn = param_min(p);
+        float mx = param_max(p);
+        float span = mx - mn;
         int snapped = 0;
 
         if (!(span > 0.0f)) return;
@@ -1113,8 +1126,8 @@ static void step_param(ui_ctx_t *c, int knob, int delta, int shift)
                 ((*v < def && nv > def) || (*v > def && nv < def)))
                 nv = def;
         }
-        if (nv < p->min) nv = p->min;
-        if (nv > p->max) nv = p->max;
+        if (nv < mn) nv = mn;
+        if (nv > mx) nv = mx;
     }
     if (nv != *v) {
         *v = nv;
@@ -1155,14 +1168,16 @@ int ui_fxpage_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
         if (ui_fxpage_slot_text(board, i, v, val, sizeof val) != 0) continue;
         if (p->type == P_ENUM || p->type == P_INT) {
             ui_knob_slot_set_range(&out[i], p->label, val, v,
-                                   p->min, p->max, i);
+                                   param_min(p), param_max(p), i);
             out[i].kind = UI_CELL_DISCRETE;
         } else {
-            float span = p->max - p->min;
+            float mn = param_min(p);
+            float mx = param_max(p);
+            float span = mx - mn;
 
             /* One hand detent is 1 % of the declared range (step_param). */
             ui_knob_slot_set_range_full(&out[i], p->label, val, v,
-                                        p->min, p->max, span * 0.01f,
+                                        mn, mx, span * 0.01f,
                                         UI_CELL_CONTINUOUS, i);
         }
     }

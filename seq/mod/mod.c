@@ -288,7 +288,7 @@ static int dest_valid(int dest)
     return 0;
 }
 
-static int lfo_cfg_sanitize(mod_lfo_cfg_t *c)
+MOD_COLD static int lfo_cfg_sanitize(mod_lfo_cfg_t *c)
 {
     if (!c) return -1;
     if (c->shape >= MOD_LFO_SHAPE_COUNT) c->shape = MOD_LFO_TRI;
@@ -306,7 +306,7 @@ static int lfo_cfg_sanitize(mod_lfo_cfg_t *c)
     return 0;
 }
 
-static int env_cfg_sanitize(mod_env_cfg_t *c)
+MOD_COLD static int env_cfg_sanitize(mod_env_cfg_t *c)
 {
     if (!c) return -1;
     if (!isfinite(c->a_ms)) c->a_ms = 10.0f;
@@ -324,7 +324,7 @@ static int env_cfg_sanitize(mod_env_cfg_t *c)
     return 0;
 }
 
-static int step_cfg_sanitize(mod_step_cfg_t *c)
+MOD_COLD static int step_cfg_sanitize(mod_step_cfg_t *c)
 {
     if (!c) return -1;
     if (c->dir > MOD_STEP_TRI) c->dir = MOD_STEP_FWD;
@@ -336,7 +336,7 @@ static int step_cfg_sanitize(mod_step_cfg_t *c)
     return 0;
 }
 
-static int rand_cfg_sanitize(mod_rand_cfg_t *c)
+MOD_COLD static int rand_cfg_sanitize(mod_rand_cfg_t *c)
 {
     if (!c) return -1;
     if (c->trig > 2u) c->trig = 0;
@@ -347,7 +347,7 @@ static int rand_cfg_sanitize(mod_rand_cfg_t *c)
     return 0;
 }
 
-static int pin_sanitize(mod_pin_t *p)
+MOD_COLD static int pin_sanitize(mod_pin_t *p)
 {
     if (!p) return -1;
     if (p->src != MOD_SRC_NONE && p->src >= MOD_SRC_COUNT)
@@ -368,7 +368,7 @@ static int pin_sanitize(mod_pin_t *p)
     return 0;
 }
 
-static uint8_t pins_count(const mod_pin_t *pin)
+MOD_COLD static uint8_t pins_count(const mod_pin_t *pin)
 {
     uint8_t n = 0;
     int i;
@@ -380,19 +380,19 @@ static uint8_t pins_count(const mod_pin_t *pin)
 
 /* ------------------------------------------------------------------- LFOs -- */
 
-float mod_lfo_sync_beats(int index)
+MOD_COLD float mod_lfo_sync_beats(int index)
 {
     if (index < 0 || index >= MOD_LFO_SYNC_COUNT) return 1.0f;
     return s_sync_beats[index];
 }
 
-const char *mod_lfo_sync_name(int index)
+MOD_COLD const char *mod_lfo_sync_name(int index)
 {
     if (index < 0 || index >= MOD_LFO_SYNC_COUNT) return "?";
     return s_sync_names[index];
 }
 
-int mod_lfo_sync_index_from_beats(float beats)
+MOD_COLD int mod_lfo_sync_index_from_beats(float beats)
 {
     int best = 0, i;
     float bestd = 1.0e30f;
@@ -419,7 +419,7 @@ static float lfo_delta(const mod_lfo_cfg_t *c)
     return clampf(c->rate_hz / g_fblk, 0.0f, 0.5f);
 }
 
-static void lfo_run_seed(mod_lfo_run_t *r, uint32_t seed)
+MOD_COLD static void lfo_run_seed(mod_lfo_run_t *r, uint32_t seed)
 {
     memset(r, 0, sizeof *r);
     r->rng = seed ? seed : 0x1234567u;
@@ -645,7 +645,7 @@ MOD_COLD void mod_defaults(void)
     }
 }
 
-static void run_reset(void)
+MOD_COLD static void run_reset(void)
 {
     int t, i;
 
@@ -681,7 +681,7 @@ MOD_COLD void mod_init(float sample_rate, uint32_t seed)
     run_reset();
 }
 
-void mod_reset_runtime(void)
+MOD_COLD void mod_reset_runtime(void)
 {
     atomic_store_explicit(&s_pend_bar, 0u, memory_order_relaxed);
     atomic_store_explicit(&s_pend_step_mask, 0u, memory_order_relaxed);
@@ -689,13 +689,13 @@ void mod_reset_runtime(void)
     run_reset();
 }
 
-void mod_set_bpm(float bpm)
+MOD_COLD void mod_set_bpm(float bpm)
 {
     if (!isfinite(bpm)) return;
     g_bpm = moth_tempo_clamp(bpm);
 }
 
-void mod_set_sample_rate(float sample_rate)
+MOD_COLD void mod_set_sample_rate(float sample_rate)
 {
     if (!isfinite(sample_rate) || sample_rate < 8000.0f) sample_rate = 44100.0f;
     if (sample_rate > 192000.0f) sample_rate = 192000.0f;
@@ -794,12 +794,23 @@ static void all_off_apply(int track)
     }
 }
 
-static void mod_bar_apply(void)
+MOD_COLD static const mod_lfo_cfg_t *global_lfo_cfg(int lfo)
+{
+    int t;
+
+    for (t = 0; t < MOD_TRACKS; t++) {
+        if (g_cfg.lfo[t][lfo].scope == MOD_SCOPE_GLOBAL)
+            return &g_cfg.lfo[t][lfo];
+    }
+    return &g_cfg.lfo[0][lfo];
+}
+
+MOD_COLD __attribute__((noinline)) static void mod_bar_apply(void)
 {
     int t, i;
 
     for (i = 0; i < MOD_LFO_MAX; i++) {
-        const mod_lfo_cfg_t *c = &g_cfg.lfo[0][i];
+        const mod_lfo_cfg_t *c = global_lfo_cfg(i);
 
         if (c->scope == MOD_SCOPE_GLOBAL && c->retrig == MOD_RETRIG_BAR)
             g_run.lfo[i].phase = 0.0f;
@@ -884,7 +895,7 @@ void mod_block(void)
 
     mod_drain_pending();
     for (i = 0; i < MOD_LFO_MAX; i++)
-        lfo_advance(&g_run.lfo[i], &g_cfg.lfo[0][i]);
+        lfo_advance(&g_run.lfo[i], global_lfo_cfg(i));
 }
 
 /* -------------------------------------------------------------- evaluation -- */
@@ -979,7 +990,7 @@ void mod_eval_track(int track, float out[MOD_DEST_COUNT])
         out[d] = flushf(clampf(out[d], -1.0f, 1.0f));
 }
 
-float mod_source(int track, int src)
+MOD_COLD float mod_source(int track, int src)
 {
     if (!track_ok(track) || src < 0 || src >= MOD_SRC_COUNT) return 0.0f;
     return g_run.src[track][src];
@@ -987,7 +998,7 @@ float mod_source(int track, int src)
 
 /* ----------------------------------------------------------- destinations -- */
 
-const char *mod_src_name(int src)
+MOD_COLD const char *mod_src_name(int src)
 {
     if (src == (int)MOD_SRC_NONE) return "none";
     if (src < 0 || src >= MOD_SRC_COUNT) return "?";
@@ -1004,7 +1015,7 @@ static const engine_vtable_t *mod_engine(int type)
  * selector cannot take a normalised offset (it would wobble between enum
  * values every block), so it is excluded here once and every caller -
  * labels, counts, index lookup, pin activation and the UI - agrees. */
-static int mod_nparams(int type)
+MOD_COLD static int mod_nparams(int type)
 {
     const engine_vtable_t *vt = mod_engine(type);
     int i, n = 0;
@@ -1016,7 +1027,7 @@ static int mod_nparams(int type)
 }
 
 /* Continuous index -> the engine table index (or -1). */
-static int mod_param_at(int type, int index)
+MOD_COLD static int mod_param_at(int type, int index)
 {
     const engine_vtable_t *vt = mod_engine(type);
     int i;
@@ -1029,12 +1040,12 @@ static int mod_param_at(int type, int index)
     return -1;
 }
 
-int mod_dest_count(int type)
+MOD_COLD int mod_dest_count(int type)
 {
     return mod_nparams(type) + MOD_DEST_MIX_COUNT + MOD_DEST_FX_COUNT;
 }
 
-int mod_dest_id(int type, int index)
+MOD_COLD int mod_dest_id(int type, int index)
 {
     const engine_vtable_t *vt = mod_engine(type);
     int n, pi;
@@ -1054,7 +1065,7 @@ int mod_dest_id(int type, int index)
     return (int)MOD_DEST_NONE;
 }
 
-const char *mod_dest_name(int type, int index)
+MOD_COLD const char *mod_dest_name(int type, int index)
 {
     const engine_vtable_t *vt = mod_engine(type);
     int n, pi;
@@ -1076,7 +1087,7 @@ const char *mod_dest_name(int type, int index)
     return "?";
 }
 
-int mod_dest_kind(int type, int index)
+MOD_COLD int mod_dest_kind(int type, int index)
 {
     int n = mod_nparams(type);
 
@@ -1088,7 +1099,7 @@ int mod_dest_kind(int type, int index)
     return -1;
 }
 
-int mod_dest_kind_first(int type, int kind)
+MOD_COLD int mod_dest_kind_first(int type, int kind)
 {
     int n = mod_nparams(type);
 
@@ -1113,7 +1124,7 @@ int mod_dest_kind_first(int type, int kind)
 static int8_t s_didx[MOD_IDX_TYPES][ENGINE_MAX_PARAMS];
 static volatile uint8_t s_didx_ready[MOD_IDX_TYPES];
 
-static void didx_build(int type, const engine_vtable_t *vt)
+MOD_COLD static void didx_build(int type, const engine_vtable_t *vt)
 {
     int i, k = 0;
 
@@ -1187,7 +1198,7 @@ MOD_RAMFUNC uint16_t mod_active_track_mask(void)
     return mask;
 }
 
-static int pin_take_slot(int track, int slot)
+MOD_COLD static int pin_take_slot(int track, int slot)
 {
     int i;
 
@@ -1229,7 +1240,7 @@ MOD_COLD int mod_pin_set(int track, int slot, int src, int dest, int depth)
     return rc;
 }
 
-int mod_pins_copy(int track, mod_pin_t out[MOD_PINS_PER_TRACK])
+MOD_COLD int mod_pins_copy(int track, mod_pin_t out[MOD_PINS_PER_TRACK])
 {
     if (!track_ok(track) || !out) return MOD_ERR;
     memcpy(out, g_cfg.pin[track], sizeof g_cfg.pin[track]);
@@ -1274,6 +1285,22 @@ MOD_COLD int mod_lfo_cfg_set(int track, int lfo, const mod_lfo_cfg_t *cfg)
     cfg_wr_begin();
     g_cfg.lfo[track][lfo] = *cfg;
     lfo_cfg_sanitize(&g_cfg.lfo[track][lfo]);
+    if (g_cfg.lfo[track][lfo].scope == MOD_SCOPE_GLOBAL) {
+        const mod_lfo_cfg_t *g = &g_cfg.lfo[track][lfo];
+        int t;
+
+        /* Shared global-LFO clock settings apply to all tracks currently
+         * subscribed to GLOBAL scope on this LFO without disturbing TRACK-
+         * scoped LFOs on other tracks. */
+        for (t = 0; t < MOD_TRACKS; t++) {
+            if (t == track || g_cfg.lfo[t][lfo].scope != MOD_SCOPE_GLOBAL)
+                continue;
+            g_cfg.lfo[t][lfo].rate_mode = g->rate_mode;
+            g_cfg.lfo[t][lfo].sync_div = g->sync_div;
+            g_cfg.lfo[t][lfo].rate_hz = g->rate_hz;
+            g_cfg.lfo[t][lfo].retrig = g->retrig;
+        }
+    }
     cfg_wr_end();
     return MOD_OK;
 }

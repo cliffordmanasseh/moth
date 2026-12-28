@@ -337,6 +337,12 @@ void ui_mode_knob_board_band(ui_dl_t *dl, const ui_theme_t *t,
                              const char *hero_context, const char *hint,
                              int first_row, int last_row);
 
+/* Capture one formatted slot directly from the next ui_mode_knob_board_band()
+ * call during ui_build() so ui_popup_build() can reuse the exact tile the page
+ * just drew without rebuilding all 15 slots a second time. */
+void ui_mode_knob_capture_begin(int knob, ui_knob_slot_t *out);
+int  ui_mode_knob_capture_take(void);
+
 /* Draw the K2 contextual knob overlay below the top header (y = 26..216). */
 void ui_mode_knob_overlay(ui_dl_t *dl, const ui_theme_t *t,
                           const ui_knob_slot_t slots[15], int active_knob,

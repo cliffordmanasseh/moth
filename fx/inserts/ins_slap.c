@@ -3,6 +3,8 @@
 #include "fx/fx_insert_internal.h"
 #include "fx/fx_insert_dsp.h"
 
+#include <string.h>
+
 /* Shared SDRAM pool (long buffers, slow memory is fine for a delay tap). */
 float fx_ins_slap_pool[FX_INS_SLAP_POOL_SLOTS][FX_INS_SLAP_BUF_FRAMES] FX_INS_SDRAM;
 
@@ -25,34 +27,82 @@ void fx_ins_slap_prepare(fx_track_insert_t *ins, const float *p, int n)
 void fx_ins_slap_process(fx_track_insert_t *ins, float *restrict bus,
                          uint32_t frames, float mix, float dry_g)
 {
-    if (ins->pool_slot < 0 || ins->pool_slot >= FX_INS_SLAP_POOL_SLOTS)
+    if (ins->pool_slot < 0 || ins->pool_slot >= FX_INS_SLAP_POOL_SLOTS ||
+        frames == 0u)
         return;
     float *buf = fx_ins_slap_pool[ins->pool_slot];
+    const uint32_t mask = FX_INS_SLAP_BUF_FRAMES - 1u;
     const uint32_t ds = ins->period;
     const float fb = ins->p[0];
     const float tone = ins->p[1];
     const float a_hp = ins->p[2], a_lp2 = ins->p[3], sat = ins->p[4];
-    uint32_t w = ins->idx;
+    const float sat_p1 = 1.0f + sat;
+    const float sat_hp = 1.0f + 0.5f * sat;
+    uint32_t w = ins->idx & mask;
     float lp = ins->tiny.pool.lp;
     float hp = ins->tiny.pool.hp, lp2 = ins->tiny.pool.lp2;
-    for (uint32_t i = 0; i < frames; i++) {
-        float x = bus[i];
-        uint32_t r = (w + FX_INS_SLAP_BUF_FRAMES - ds) &
-                     (FX_INS_SLAP_BUF_FRAMES - 1u);
-        float d = buf[r];
-        hp += a_hp * (d - hp);              /* LOW CUT: remove the lows   */
-        d -= hp;
-        lp2 += a_lp2 * (d - lp2);           /* HIGH CUT                   */
-        d = lp2;
-        if (sat > 0.0f) {                   /* SAT: bounded soft clip     */
-            float ad = d < 0.0f ? -d : d;
+    float rd[FX_BLOCK_FRAMES], wr[FX_BLOCK_FRAMES];
+    float *p_bus = bus;
+    uint32_t rem = frames;
 
-            d = d * (1.0f + sat) / ((1.0f + sat * ad) * (1.0f + 0.5f * sat));
+    /* Stage contiguous SDRAM reads/writes through stack SRAM chunks (n <= ds)
+     * to avoid interleaved per-sample SDRAM stalls and wrap masks. */
+    while (rem > 0u) {
+        uint32_t n = rem;
+        uint32_t r, first;
+
+        if (n > FX_BLOCK_FRAMES) n = FX_BLOCK_FRAMES;
+        if (n > ds) n = ds;
+        r = (w + FX_INS_SLAP_BUF_FRAMES - ds) & mask;
+        first = FX_INS_SLAP_BUF_FRAMES - r;
+        if (first >= n) {
+            memcpy(rd, buf + r, n * sizeof(float));
+        } else {
+            memcpy(rd, buf + r, first * sizeof(float));
+            memcpy(rd + first, buf, (n - first) * sizeof(float));
         }
-        lp += tone * (d - lp);
-        buf[w] = fx_flush_denormal(x + fb * lp);
-        w = (w + 1u) & (FX_INS_SLAP_BUF_FRAMES - 1u);
-        bus[i] = dry_g * x + mix * d;
+
+        if (sat > 0.0f) {
+            for (uint32_t i = 0; i < n; i++) {
+                float x = p_bus[i];
+                float d = rd[i];
+                float ad;
+
+                hp += a_hp * (d - hp);          /* LOW CUT  */
+                d -= hp;
+                lp2 += a_lp2 * (d - lp2);       /* HIGH CUT */
+                d = lp2;
+                ad = d < 0.0f ? -d : d;         /* SAT      */
+                d = d * sat_p1 / ((1.0f + sat * ad) * sat_hp);
+                lp += tone * (d - lp);
+                wr[i] = fx_flush_denormal(x + fb * lp);
+                p_bus[i] = dry_g * x + mix * d;
+            }
+        } else {
+            for (uint32_t i = 0; i < n; i++) {
+                float x = p_bus[i];
+                float d = rd[i];
+
+                hp += a_hp * (d - hp);          /* LOW CUT  */
+                d -= hp;
+                lp2 += a_lp2 * (d - lp2);       /* HIGH CUT */
+                d = lp2;
+                lp += tone * (d - lp);
+                wr[i] = fx_flush_denormal(x + fb * lp);
+                p_bus[i] = dry_g * x + mix * d;
+            }
+        }
+
+        first = FX_INS_SLAP_BUF_FRAMES - w;
+        if (first >= n) {
+            memcpy(buf + w, wr, n * sizeof(float));
+        } else {
+            memcpy(buf + w, wr, first * sizeof(float));
+            memcpy(buf, wr + first, (n - first) * sizeof(float));
+        }
+        w = (w + n) & mask;
+        p_bus += n;
+        rem -= n;
     }
     ins->idx = w;
     ins->tiny.pool.lp = fx_flush_denormal(lp);

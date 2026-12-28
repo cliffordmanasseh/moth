@@ -89,34 +89,48 @@ void fx_reverb_prepare(fx_reverb_t *st, const fx_reverb_params_t *p)
     }
     st->predelay_samples = (uint16_t)pre;
 
-    /* Per-line RT60 gains for the 4-line FDN.  The Hadamard matrix is
-     * normalised by 0.5, so each line's feedback gain is
-     *   0.5 * 10^(-3 * L_i / (fs * RT60)).
-     * All four lines then decay at the same rate; the longest does not ring
-     * out after the shorter ones. */
+    /* Per-line RT60 gains and size-scaled tap lengths for the 4-line FDN.
+     * p->size in [0.5, 1.5] scales the active tap length across [0.5, 1.0] of
+     * the fixed tank buffers (0.5 = tight room, 1.0 = medium hall, 1.5 = full
+     * prime lengths).  Odd lengths preserve clean modal density. */
     float rt60 = p->decay_s;
     if (rt60 < 0.1f) {
         rt60 = 0.1f;
     }
+    float size = p->size;
+    if (size < 0.5f) {
+        size = 0.5f;
+    }
+    if (size > 1.5f) {
+        size = 1.5f;
+    }
+    float size_scale = 0.25f + 0.5f * size;
     static const uint16_t k_fdn_len[4] = {
         FX_REVERB_FDN0_LEN, FX_REVERB_FDN1_LEN,
         FX_REVERB_FDN2_LEN, FX_REVERB_FDN3_LEN
     };
     for (int i = 0; i < 4; i++) {
-        float g = fast_expf(-6.907755f * (float)k_fdn_len[i] /
+        uint16_t len = (size >= 1.4999f)
+                           ? k_fdn_len[i]
+                           : (uint16_t)((uint16_t)((float)k_fdn_len[i] * size_scale + 0.5f) | 1u);
+        if (len < 65u) len = 65u;
+        if (len > k_fdn_len[i]) len = k_fdn_len[i];
+        st->fdn_len[i] = len;
+        float g = fast_expf(-6.907755f * (float)len /
                             (FX_HALF_RATE * rt60));
         st->g_line[i] = 0.5f * g;
     }
 
-    /* Damping 1-pole filter alpha */
+    /* Damping 1-pole filter alpha (above tank Nyquist = undamped bypass). */
     float damp_hz = p->damping_hz;
     if (damp_hz < 100.0f) {
         damp_hz = 100.0f;
     }
-    if (damp_hz > FX_HALF_RATE * 0.49f) {
-        damp_hz = FX_HALF_RATE * 0.49f;
+    if (damp_hz >= FX_HALF_RATE * 0.49f) {
+        st->damp_alpha = 1.0f;
+    } else {
+        st->damp_alpha = 1.0f - fast_expf(-2.0f * 3.14159265f * damp_hz / FX_HALF_RATE);
     }
-    st->damp_alpha = 1.0f - fast_expf(-2.0f * 3.14159265f * damp_hz / FX_HALF_RATE);
 
     /* Lowcut 1-pole HPF alpha */
     float lc_hz = p->lowcut_hz;
@@ -157,6 +171,7 @@ void fx_reverb_copy_prepared(fx_reverb_t *dst, const fx_reverb_t *src)
     if (!dst || !src) return;
     dst->predelay_samples = src->predelay_samples;
     for (int i = 0; i < 4; i++) {
+        dst->fdn_len[i] = src->fdn_len[i];
         dst->g_line[i] = src->g_line[i];
     }
     dst->damp_alpha = src->damp_alpha;
@@ -382,10 +397,10 @@ static FX_RAMFUNC void rv_fdn_pass(fx_reverb_t *st, uint16_t *tb,
      * length) and the maximum tap is L.  The read happens before the write,
      * so tap L reads the oldest sample, not the new one. */
     const float dmax = st->mod_depth_samples;
-    float o0 = (float)FX_REVERB_FDN0_LEN - dmax + m0;
-    float o1 = (float)FX_REVERB_FDN1_LEN - dmax + m1;
-    float o2 = (float)FX_REVERB_FDN2_LEN - dmax + m2;
-    float o3 = (float)FX_REVERB_FDN3_LEN - dmax + m3;
+    float o0 = (float)st->fdn_len[0] - dmax + m0;
+    float o1 = (float)st->fdn_len[1] - dmax + m1;
+    float o2 = (float)st->fdn_len[2] - dmax + m2;
+    float o3 = (float)st->fdn_len[3] - dmax + m3;
     uint32_t t0 = (uint32_t)(int32_t)o0;
     uint32_t t1 = (uint32_t)(int32_t)o1;
     uint32_t t2 = (uint32_t)(int32_t)o2;

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "../ram.h"
 
+#if SAMPLE_ENABLE_SINC_STEREO
 ENGINE_SRAMDATA _Alignas(16) const int16_t s_sinc_table[256][8] = {
     {      0,      0,      0,  32767,      0,      0,      0,      0 }, /* phase 0 */
     {     -3,     22,    -98,  32767,    100,    -22,      3,      0 }, /* phase 1 */
@@ -262,5 +263,6 @@ ENGINE_SRAMDATA _Alignas(16) const int16_t s_sinc_table[256][8] = {
     {      0,      6,    -44,    200,  32764,   -196,     43,     -6 }, /* phase 254 */
     {      0,      3,    -22,    100,  32767,    -98,     22,     -3 }, /* phase 255 */
 };
+#endif /* SAMPLE_ENABLE_SINC_STEREO */
 
 #endif /* ENGINE_SAMPLE_SINC_TABLE_H */

@@ -262,10 +262,56 @@ static void test_pool_capacity(void)
     sample_pool_reset();
 }
 
+static void test_audit_sample_lib_fixes(void)
+{
+    static uint8_t mono[512];
+    static uint8_t bad_wav[64];
+    static int16_t mono_pcm[64];
+    uint32_t mono_len;
+    int guard;
+
+    sample_pool_reset();
+    sample_lib_reset();
+    s_file_count = 0;
+    for (int i = 0; i < 64; i++) mono_pcm[i] = (int16_t)(i * 100);
+    mono_len = make_wav(mono, mono_pcm, 64, 1, 16, 1, 44100);
+
+    /* Malformed WAV with clen == 0xFFFFFFFFu (store-23 uint32 wrap). */
+    memset(bad_wav, 0, sizeof bad_wav);
+    memcpy(bad_wav, "RIFF", 4);
+    put32(bad_wav + 4, 56u);
+    memcpy(bad_wav + 8, "WAVE", 4);
+    memcpy(bad_wav + 12, "JUNK", 4);
+    put32(bad_wav + 16, 0xFFFFFFFFu);
+
+    s_files[s_file_count++] = (fake_file_t){ "KICK.WAV", mono, mono_len };
+    s_files[s_file_count++] = (fake_file_t){ "WRAP.WAV", bad_wav, sizeof bad_wav };
+    sample_lib_set_fs(&s_fs);
+    CHECK(sample_lib_scan() == 2, "audit: scan 2 files");
+    CHECK(sample_lib_load(0, 0) == 0, "audit: load slot 0");
+    guard = 0;
+    while (sample_lib_poll() == 1 && guard++ < 1000) { }
+    CHECK(sample_lib_slot_sample(0) == 0, "store-14: slot 0 loaded");
+
+    /* store-14: directory rescan must keep loaded pool slot occupancy. */
+    CHECK(sample_lib_scan() == 2, "store-14: rescan succeeds");
+    CHECK(sample_lib_slot_sample(0) == 0,
+          "store-14: slot 0 stays occupied after directory rescan");
+
+    /* store-23: clen=0xFFFFFFFFu rejects cleanly without infinite loop. */
+    CHECK(sample_lib_load(1, 1) == 0, "store-23: start malformed WAV load");
+    guard = 0;
+    while (sample_lib_poll() == 1 && guard++ < 1000) { }
+    CHECK(sample_lib_status() == SAMPLE_LIB_ERROR && guard < 1000,
+          "store-23: clen=0xFFFFFFFFu rejected cleanly");
+    sample_pool_reset();
+}
+
 int main(void)
 {
     test_library();
     test_pool_capacity();
+    test_audit_sample_lib_fixes();
 
     printf("sample lib: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

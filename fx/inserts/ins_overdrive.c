@@ -43,7 +43,7 @@ void fx_ins_overdrive_prepare(fx_track_insert_t *ins, const float *p, int n)
     ins->p[2] = ins_clampf(ins_pv(p, n, 1, 0.0f), 0.0f, 3.0f);
     ins->p[3] = ins_onepole(ins_pv(p, n, 3, 7000.0f));
     ins->p[4] = ins_onepole(ins_pv(p, n, 5, 60.0f));
-    ins->p[5] = fx_db_to_lin(ins_clampf(ins_pv(p, n, 6, 0.0f), 0.0f, 24.0f));
+    ins->p[5] = fx_db_to_lin(ins_clampf(ins_pv(p, n, 6, 0.0f), -12.0f, 24.0f));
 }
 
 void fx_ins_overdrive_process(fx_track_insert_t *ins, float *restrict bus,
@@ -54,45 +54,71 @@ void fx_ins_overdrive_process(fx_track_insert_t *ins, float *restrict bus,
     const int curve = (int)ins->p[2];
     const float tone = ins->p[3];
     const float lowcut = ins->p[4];
-    const float out_gain = ins->p[5];
+    const float wet_g = mix * ins->p[5];
     float lc = ins->tiny.overdrive.lc;
     float tp = ins->tiny.overdrive.tone;
     float x1 = ins->tiny.overdrive.dc_x1;
     float y1 = ins->tiny.overdrive.dc_y1;
-    for (uint32_t i = 0; i < frames; i++) {
-        float x = bus[i];
-        float hp, u, y;
-        float v;
+    switch (curve) {
+    case 1:
+        for (uint32_t i = 0; i < frames; i++) {
+            float x = bus[i];
+            float u, v;
 
-        lc += lowcut * (x - lc);
-        hp = x - lc;
-        u = g * hp + bias;
-        switch (curve) {
-        case 1:
+            lc += lowcut * (x - lc);
+            u = g * (x - lc) + bias;
             if (u > 1.0f) u = 1.0f;
             if (u < -1.0f) u = -1.0f;
-            y = u;
-            break;
-        case 2:
+            tp += tone * (u - tp);
+            v = ins_dc_block(tp, &x1, &y1);
+            bus[i] = dry_g * x + wet_g * v;
+        }
+        break;
+    case 2:
+        for (uint32_t i = 0; i < frames; i++) {
+            float x = bus[i];
+            float u, y, v;
+
+            lc += lowcut * (x - lc);
+            u = g * (x - lc) + bias;
             if (u >= 0.0f) {
                 y = ins_soft_pade(u);
             } else {
                 float d = 1.0f - 0.5f * u;
                 y = u / d;
             }
-            break;
-        case 3: {
-            float a = u < 0.0f ? -u : u;
+            tp += tone * (y - tp);
+            v = ins_dc_block(tp, &x1, &y1);
+            bus[i] = dry_g * x + wet_g * v;
+        }
+        break;
+    case 3:
+        for (uint32_t i = 0; i < frames; i++) {
+            float x = bus[i];
+            float u, a, y, v;
+
+            lc += lowcut * (x - lc);
+            u = g * (x - lc) + bias;
+            a = u < 0.0f ? -u : u;
             y = ins_soft_pade(a) - 0.5f;
-            break;
+            tp += tone * (y - tp);
+            v = ins_dc_block(tp, &x1, &y1);
+            bus[i] = dry_g * x + wet_g * v;
         }
-        default:
+        break;
+    default:
+        for (uint32_t i = 0; i < frames; i++) {
+            float x = bus[i];
+            float u, y, v;
+
+            lc += lowcut * (x - lc);
+            u = g * (x - lc) + bias;
             y = ins_soft_pade(u);
-            break;
+            tp += tone * (y - tp);
+            v = ins_dc_block(tp, &x1, &y1);
+            bus[i] = dry_g * x + wet_g * v;
         }
-        tp += tone * (y - tp);
-        v = ins_dc_block(tp, &x1, &y1) * out_gain;
-        bus[i] = dry_g * x + mix * v;
+        break;
     }
     ins->tiny.overdrive.lc = fx_flush_denormal(lc);
     ins->tiny.overdrive.tone = fx_flush_denormal(tp);

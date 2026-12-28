@@ -95,12 +95,12 @@ static int mathseq_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_mathseq = {
-    "mathseq", "MATHSEQ", "INT", "Integer sequences mapped to scale",
+    "MATHSEQ",
     {
         mathseq_ugen_params[0], mathseq_ugen_params[1], mathseq_ugen_params[2],
         mathseq_ugen_params[3], mathseq_ugen_params[4], mathseq_ugen_params[5],
         mathseq_ugen_params[6]
     },
-    mathseq_fill, NULL
+    mathseq_fill
 };
 

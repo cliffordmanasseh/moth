@@ -3,8 +3,10 @@
 #include "model/session_file.h"
 #include "rt/tempo.h"
 
+#include <math.h>
 #include <string.h>
 
+#include "engine/engine.h"
 #include "model/project.h"
 #include "seq/lane.h"
 
@@ -232,6 +234,22 @@ static int clip_read(ses_bank_t *b, const uint8_t *data, size_t size)
 
 /* ---- bank header / tables ---------------------------------------------- */
 
+/* Automation lane record: used, kind, RES byte, addr, count.  A v3 record
+ * also carried a pad byte before addr and the DEFAULT float after count. */
+#define SES_AUTO_LANE_BYTES     7u
+#define SES_AUTO_LANE_BYTES_V3  12u
+#define SES_FILE_VERSION_V3     3u
+
+/* The version of the bank header read last: the AUTO chunk that follows it
+ * is read in that version's lane layout. */
+static uint32_t s_read_version = SES_FILE_VERSION;
+
+static int ses_file_version_ok(uint32_t v)
+{
+    return v == SES_FILE_VERSION || v == SES_FILE_VERSION_V3;
+}
+
+
 static int write_bank_header(seq_persist_writer_t *w, uint32_t id,
                              const ses_bank_t *b)
 {
@@ -257,7 +275,8 @@ static int read_bank_header(ses_bank_t *b, const uint8_t *data, size_t size)
 
     if (!data || size < 4u + SES_NAME_LEN + 4u + SES_TRACKS * 2u)
         return SES_ERR_ARG;
-    if (get32(&p) != SES_FILE_VERSION) return SES_ERR_ARG;
+    s_read_version = get32(&p);
+    if (!ses_file_version_ok(s_read_version)) return SES_ERR_ARG;
     memcpy(b->name, p, SES_NAME_LEN);
     b->name[SES_NAME_LEN - 1] = '\0';
     p += SES_NAME_LEN;
@@ -381,12 +400,16 @@ static int read_patches(ses_bank_t *b, const uint8_t *data, size_t size)
     for (i = 0; i < SES_PATCH_SLOTS; i++) {
         ses_patch_t *s = &b->patch[i];
 
-        s->used = *p++;
+        s->used = *p++ ? 1u : 0u;
         s->engine = *p++;
         s->ins = *p++;
         s->count = *p++;
         if (s->count > SES_PATCH_PARAMS) s->count = SES_PATCH_PARAMS;
-        for (k = 0; k < SES_PATCH_PARAMS; k++) s->v[k] = getf(&p);
+        for (k = 0; k < SES_PATCH_PARAMS; k++) {
+            float v = getf(&p);
+
+            s->v[k] = isfinite(v) ? v : 0.0f;
+        }
     }
     return SES_OK;
 }
@@ -395,7 +418,8 @@ static int write_automation(seq_persist_writer_t *w, uint32_t id,
                             const ses_bank_t *b)
 {
     static uint8_t buf[4 + SES_AUTO_SLOTS *
-                       (2u + 2u * (12u + SES_AUTO_EVENTS * 8u))]
+                       (4u + SES_AUTO_LANES * (SES_AUTO_LANE_BYTES +
+                                               SES_AUTO_EVENTS * 6u))]
         SES_FILE_SDRAM;
     uint8_t *p = buf;
     int i, k, n = 0;
@@ -415,10 +439,8 @@ static int write_automation(seq_persist_writer_t *w, uint32_t id,
             /* The old STEP(0)/RAMP(1) byte now carries RES: 0 = default,
              * else res + 1, so an old file's 0 or 1 reads back as default. */
             *p++ = ses_file_res_byte(l->res);
-            *p++ = 0u;
             put16(&p, l->addr);
             put16(&p, l->count);
-            putf(&p, l->def);
             n++;
         }
         for (k = 0; k < SES_AUTO_LANES; k++) {
@@ -453,6 +475,8 @@ static int read_automation(ses_bank_t *b, const uint8_t *data, size_t size)
 {
     const uint8_t *p = data;
     const uint8_t *end = data + size;
+    int v3 = s_read_version == SES_FILE_VERSION_V3;
+    size_t lane_bytes = v3 ? SES_AUTO_LANE_BYTES_V3 : SES_AUTO_LANE_BYTES;
 
     while (p + 4u <= end) {
         int idx = get16(&p);
@@ -461,7 +485,7 @@ static int read_automation(ses_bank_t *b, const uint8_t *data, size_t size)
 
         p++;                            /* pad */
         if (idx < 0 || idx >= SES_AUTO_SLOTS) return SES_ERR_ARG;
-        if (p + SES_AUTO_LANES * 12u > end) return SES_ERR_ARG;
+        if (p + SES_AUTO_LANES * lane_bytes > end) return SES_ERR_ARG;
         memset(&b->auto_slot[idx], 0, sizeof b->auto_slot[idx]);
         b->auto_slot[idx].used = 1u;
         b->auto_slot[idx].mask = mask;
@@ -471,10 +495,10 @@ static int read_automation(ses_bank_t *b, const uint8_t *data, size_t size)
             l->used = *p++;
             l->kind = *p++;
             l->res = ses_file_res_from_byte(*p++);
-            p++;
+            if (v3) p++;                /* v3 pad */
             l->addr = get16(&p);
             l->count = get16(&p);
-            l->def = getf(&p);
+            if (v3) p += 4;             /* v3 DEFAULT value: dropped */
             if (l->count > SES_AUTO_EVENTS) l->count = SES_AUTO_EVENTS;
             if (l->kind > PROJ_DEST_KIND_LAST) l->kind = PROJ_DEST_ENGINE;
             if (l->kind == PROJ_DEST_LANE_PITCH && l->addr > 7u) l->addr = 0u;
@@ -526,7 +550,7 @@ static int read_transport(ses_t *s, const uint8_t *data, size_t size)
     float bpm;
 
     if (!data || size < 4u + 4u + 6u + 4u + 1u) return SES_ERR_ARG;
-    if (get32(&p) != SES_FILE_VERSION) return SES_ERR_ARG;
+    if (!ses_file_version_ok(get32(&p))) return SES_ERR_ARG;
     bpm = getf(&p);
     if (!moth_tempo_valid(bpm)) bpm = 120.0f;
     s->bpm = bpm;
@@ -595,79 +619,50 @@ int ses_file_add_chunks(seq_persist_writer_t *w, const ses_t *s)
     return 0;
 }
 
+/* Shared chunk-id table for SONG A (0) and SONG B (1). */
+static const uint32_t s_bank_chunk_ids[2][6] = {
+    { SES_CHUNK_BANK_A, SES_CHUNK_PAT_A, SES_CHUNK_SLOT_A,
+      SES_CHUNK_PATCH_A, SES_CHUNK_AUTO_A, SES_CHUNK_CLIP_A },
+    { SES_CHUNK_BANK_B, SES_CHUNK_PAT_B, SES_CHUNK_SLOT_B,
+      SES_CHUNK_PATCH_B, SES_CHUNK_AUTO_B, SES_CHUNK_CLIP_B }
+};
+
+static int read_bank_chunk_kind(ses_bank_t *b, int kind,
+                                const uint8_t *data, size_t size)
+{
+    switch (kind) {
+    case 0:
+        ses_bank_clear(b);
+        return read_bank_header(b, data, size);
+    case 1: return read_patterns(b, data, size);
+    case 2: return read_slots(b, data, size);
+    case 3: return read_patches(b, data, size);
+    case 4: return read_automation(b, data, size);
+    case 5: return clip_read(b, data, size);
+    default: return SES_ERR_ARG;
+    }
+}
+
 /* ---- public reader ------------------------------------------------------ */
 
 int ses_file_read_chunk(ses_t *s, uint32_t id, const void *data, size_t size)
 {
+    int deck, kind;
+
     if (!s) return -1;
-    switch (id) {
-    case SES_CHUNK_TRANSPORT:
+    if (id == SES_CHUNK_TRANSPORT)
         return read_transport(s, (const uint8_t *)data, size) == SES_OK ? 1 : -1;
-    case SES_CHUNK_BANK_A:
-        ses_bank_clear(&s->bank[0]);
-        if (read_bank_header(&s->bank[0], (const uint8_t *)data, size)
-            != SES_OK) return -1;
-        s->bank[0].rev++;
-        return 1;
-    case SES_CHUNK_BANK_B:
-        ses_bank_clear(&s->bank[1]);
-        if (read_bank_header(&s->bank[1], (const uint8_t *)data, size)
-            != SES_OK) return -1;
-        s->bank[1].rev++;
-        return 1;
-    case SES_CHUNK_PAT_A:
-        if (read_patterns(&s->bank[0], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[0].rev++;
-        return 1;
-    case SES_CHUNK_PAT_B:
-        if (read_patterns(&s->bank[1], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[1].rev++;
-        return 1;
-    case SES_CHUNK_SLOT_A:
-        if (read_slots(&s->bank[0], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[0].rev++;
-        return 1;
-    case SES_CHUNK_SLOT_B:
-        if (read_slots(&s->bank[1], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[1].rev++;
-        return 1;
-    case SES_CHUNK_PATCH_A:
-        if (read_patches(&s->bank[0], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[0].rev++;
-        return 1;
-    case SES_CHUNK_PATCH_B:
-        if (read_patches(&s->bank[1], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[1].rev++;
-        return 1;
-    case SES_CHUNK_AUTO_A:
-        if (read_automation(&s->bank[0], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[0].rev++;
-        return 1;
-    case SES_CHUNK_AUTO_B:
-        if (read_automation(&s->bank[1], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[1].rev++;
-        return 1;
-    case SES_CHUNK_CLIP_A:
-        if (clip_read(&s->bank[0], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[0].rev++;
-        return 1;
-    case SES_CHUNK_CLIP_B:
-        if (clip_read(&s->bank[1], (const uint8_t *)data, size) != SES_OK)
-            return -1;
-        s->bank[1].rev++;
-        return 1;
-    default:
-        return 0;
+    for (deck = 0; deck < 2; deck++) {
+        for (kind = 0; kind < 6; kind++) {
+            if (id != s_bank_chunk_ids[deck][kind]) continue;
+            if (read_bank_chunk_kind(&s->bank[deck], kind,
+                                     (const uint8_t *)data, size) != SES_OK)
+                return -1;
+            s->bank[deck].rev++;
+            return 1;
+        }
     }
+    return 0;
 }
 
 void ses_file_load_begin(ses_t *s)
@@ -720,37 +715,28 @@ int ses_file_stream_step(ses_t *s, size_t max_bytes, int *done)
     s->bg_pos = (uint32_t)(off + ((size + 3u) & ~(size_t)3u));
     if (s->bg_pos > len) return -1;
 
-    /* Only the standby bank is ever written.  The stream's SONG A records
-     * become the standby deck's song; SONG B records are ignored, so a
-     * caller streams exactly one song at a time. */
+    /* Only the standby bank is ever written.  If the file's SES_CHUNK_TRANSPORT
+     * marks SONG B as active, stream SONG B into the standby deck; otherwise
+     * stream SONG A.  s->bg_state encodes 1 = SONG A, 2 = SONG B. */
     {
-        static const uint32_t ids[2][6] = {
-            { SES_CHUNK_BANK_A, SES_CHUNK_PAT_A, SES_CHUNK_SLOT_A,
-              SES_CHUNK_PATCH_A, SES_CHUNK_AUTO_A, SES_CHUNK_CLIP_A },
-            { SES_CHUNK_BANK_B, SES_CHUNK_PAT_B, SES_CHUNK_SLOT_B,
-              SES_CHUNK_PATCH_B, SES_CHUNK_AUTO_B, SES_CHUNK_CLIP_B }
-        };
         int kind = -1, i;
         int deck = s->bg_deck & 1;
         ses_bank_t *b = &s->bank[deck];
         const uint8_t *data = buf + off;
+        int src_bank;
 
-        for (i = 0; i < 6; i++)
-            if (id == ids[0][i]) kind = i;
-        if (kind < 0) return 0;     /* SONG B or an unrelated chunk */
-        rc = SES_OK;
-        switch (kind) {
-        case 0:
-            ses_bank_clear(b);
-            rc = read_bank_header(b, data, size);
-            break;
-        case 1: rc = read_patterns(b, data, size); break;
-        case 2: rc = read_slots(b, data, size); break;
-        case 3: rc = read_patches(b, data, size); break;
-        case 4: rc = read_automation(b, data, size); break;
-        case 5: rc = clip_read(b, data, size); break;
-        default: break;
+        if (id == SES_CHUNK_TRANSPORT && size >= 9u) {
+            const uint8_t *tp = data;
+
+            if (ses_file_version_ok(get32(&tp)) && (data[8] & 1u))
+                s->bg_state = 2u;
+            return 0;
         }
+        src_bank = (s->bg_state == 2u) ? 1 : 0;
+        for (i = 0; i < 6; i++)
+            if (id == s_bank_chunk_ids[src_bank][i]) kind = i;
+        if (kind < 0) return 0;     /* other deck or unrelated chunk */
+        rc = read_bank_chunk_kind(b, kind, data, size);
         return rc == SES_OK ? 0 : -1;
     }
 }

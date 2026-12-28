@@ -15,7 +15,7 @@
 static float s_vals[FX_PARAM_GLOB_COUNT] FX_GLOBAL_SECTION;
 static uint8_t s_ready;
 
-static void fx_global_control_init(void);
+static void fx_global_control_ensure(void);
 
 static void fx_global_defaults(float *v, int n)
 {
@@ -50,6 +50,11 @@ static void fx_global_defaults(float *v, int n)
     if (n > FX_PARAM_GLOB_DEL_MIX) v[FX_PARAM_GLOB_DEL_MIX] = dp.mix * 100.0f;
     if (n > FX_PARAM_GLOB_DEL_PINGPONG)
         v[FX_PARAM_GLOB_DEL_PINGPONG] = dp.pingpong ? 1.0f : 0.0f;
+
+    if (n > FX_PARAM_GLOB_REV_DUCK_ON)    v[FX_PARAM_GLOB_REV_DUCK_ON] = 0.0f;
+    if (n > FX_PARAM_GLOB_REV_DUCK_TRACK) v[FX_PARAM_GLOB_REV_DUCK_TRACK] = 0.0f;
+    if (n > FX_PARAM_GLOB_REV_DUCK_DEPTH) v[FX_PARAM_GLOB_REV_DUCK_DEPTH] = 80.0f;
+    if (n > FX_PARAM_GLOB_REV_DUCK_REL)   v[FX_PARAM_GLOB_REV_DUCK_REL] = 220.0f;
 }
 
 static void values_ready(void)
@@ -58,13 +63,6 @@ static void values_ready(void)
         fx_global_defaults(s_vals, FX_PARAM_GLOB_COUNT);
         s_ready = 1;
     }
-}
-
-void fx_global_init(void)
-{
-    fx_global_defaults(s_vals, FX_PARAM_GLOB_COUNT);
-    s_ready = 1;
-    fx_global_control_init();
 }
 
 static int apply_values(fx_t *fx, const float *v, int n, float bpm)
@@ -103,6 +101,25 @@ static int apply_values(fx_t *fx, const float *v, int n, float bpm)
         p.pingpong = v[FX_PARAM_GLOB_DEL_PINGPONG] >= 0.5f ? 1u : 0u;
         fx_delay_prepare(&fx->delay, &p);
     }
+    {
+        float rel = v[FX_PARAM_GLOB_REV_DUCK_REL];
+        float depth = v[FX_PARAM_GLOB_REV_DUCK_DEPTH] * 0.01f;
+
+        if (!(depth == depth) || depth < 0.0f) depth = 0.0f;
+        if (depth > 1.0f) depth = 1.0f;
+        if (!(rel == rel) || rel < 20.0f) rel = 20.0f;
+        if (rel > 1000.0f) rel = 1000.0f;
+        fx->rev_duck.on = v[FX_PARAM_GLOB_REV_DUCK_ON] >= 0.5f ? 1u : 0u;
+        fx->rev_duck.key =
+            (uint8_t)((int)(v[FX_PARAM_GLOB_REV_DUCK_TRACK] + 0.5f) & 15);
+        fx->rev_duck.depth = depth;
+        if (rel != fx->rev_duck.rel_ms || fx->rev_duck.rel_coef == 0.0f) {
+            fx->rev_duck.rel_ms = rel;
+            fx->rev_duck.rel_coef =
+                fast_expf(-((float)FX_BLOCK_FRAMES / FX_SAMPLE_RATE) /
+                          (rel * 0.001f));
+        }
+    }
 
     return 0;
 }
@@ -139,16 +156,24 @@ static void shadow_prepare(float bpm)
                           memory_order_release);
 }
 
-static void fx_global_control_init(void)
+static void fx_global_control_ensure(void)
 {
-    fx_global_defaults(s_vals, FX_PARAM_GLOB_COUNT);
-    s_ready = 1;
+    if (atomic_load_explicit(&s_shadow_seq, memory_order_relaxed)) return;
+    values_ready();
     fx_init(&s_shadow[0].fx);
     fx_init(&s_shadow[1].fx);
     atomic_store_explicit(&s_shadow_pub, 0u, memory_order_relaxed);
     (void)apply_values(&s_shadow[0].fx, s_vals, FX_PARAM_GLOB_COUNT, 120.0f);
     atomic_store_explicit(&s_shadow_seq, 1u, memory_order_release);
     s_shadow_seen = 1u;
+}
+
+void fx_global_init(void)
+{
+    fx_global_defaults(s_vals, FX_PARAM_GLOB_COUNT);
+    s_ready = 1;
+    atomic_store_explicit(&s_shadow_seq, 0u, memory_order_relaxed);
+    fx_global_control_ensure();
 }
 
 static float s_trk_vals[FX_MAX_TRACKS][FX_PARAM_TRK_COUNT] FX_GLOBAL_SECTION;
@@ -454,11 +479,41 @@ const float *fx_track_values(void)
     return &s_trk_vals[0][0];
 }
 
+static int trk_pool_family(int type)
+{
+    if (type == FX_INS_SLAP) return 1;
+    if (type == FX_INS_RESO) return 2;
+    if (type == FX_INS_CHORUS) return 3;
+    if (fx_ins_is_heavy(type)) return 4;
+    return 0;
+}
+
 int fx_track_values_apply(const float *vals, int count)
 {
     if (!vals || count != FX_MAX_TRACKS * FX_PARAM_TRK_COUNT) return -1;
     /* No init here.  It would reset the insert pools and histories
-     * while audio may be live; only write values that actually differ. */
+     * while audio may be live; only write values that actually differ.
+     * Pass 1 releases pooled/heavy inserts whose track is changing to another
+     * pool family so lower-numbered tracks in the incoming project never hit
+     * POOL_FULL against slots about to be vacated by higher-numbered tracks. */
+    for (int t = 0; t < FX_MAX_TRACKS; t++) {
+        const float *row = &vals[t * FX_PARAM_TRK_COUNT];
+        float raw = row[FX_PARAM_TRK_INS_TYPE];
+        int cur = (int)(fx_track_control_get(t, FX_PARAM_TRK_INS_TYPE) + 0.5f);
+        int tgt;
+
+        if (!(raw == raw)) continue;
+        tgt = (int)(raw + 0.5f);
+        if (tgt < 0) tgt = 0;
+        if (tgt >= FX_INS_COUNT) tgt = FX_INS_COUNT - 1;
+        if (cur == tgt) continue;
+        if (trk_pool_family(cur) != 0 &&
+            trk_pool_family(cur) != trk_pool_family(tgt)) {
+            int rel = (trk_pool_family(tgt) == 0) ? tgt : FX_INS_OFF;
+
+            (void)fx_track_control_set(t, FX_PARAM_TRK_INS_TYPE, (float)rel);
+        }
+    }
     for (int t = 0; t < FX_MAX_TRACKS; t++) {
         const float *row = &vals[t * FX_PARAM_TRK_COUNT];
 
@@ -516,8 +571,7 @@ int fx_global_control_set(int addr, float value, float bpm)
 
     if (addr < 0 || addr >= FX_PARAM_GLOB_COUNT) return -1;
     if (!(value == value)) return -1;          /* NaN never enters */
-    if (!atomic_load_explicit(&s_shadow_seq, memory_order_relaxed))
-        fx_global_control_init();
+    fx_global_control_ensure();
     a = param_make(PARAM_SCOPE_GLOBAL, PARAM_DOMAIN_FX, addr);
     if (fx_param_desc(a, &d) == 0) {
         if (value < d.min) value = d.min;
@@ -532,43 +586,41 @@ int fx_global_control_set(int addr, float value, float bpm)
 
 int fx_global_control_apply_all(float bpm)
 {
-    if (!atomic_load_explicit(&s_shadow_seq, memory_order_relaxed))
-        fx_global_control_init();
+    fx_global_control_ensure();
     shadow_prepare(bpm);
     return 0;
 }
 
 int fx_global_control_set_values(const float *v, int n, float bpm)
 {
+    const float *defs;
+
     if (!v || n < FX_PARAM_GLOB_COUNT) return -1;
-    if (!atomic_load_explicit(&s_shadow_seq, memory_order_relaxed))
-        fx_global_control_init();
-    memcpy(s_vals, v, sizeof s_vals);
+    fx_global_control_ensure();
+    defs = fx_global_default_values();
+    for (int i = 0; i < FX_PARAM_GLOB_COUNT; i++) {
+        float val = v[i];
+        param_desc_t d;
+
+        if (!(val == val)) val = defs[i];
+        if (fx_param_desc(param_make(PARAM_SCOPE_GLOBAL, PARAM_DOMAIN_FX, i),
+                          &d) == 0) {
+            if (val < d.min) val = d.min;
+            if (val > d.max) val = d.max;
+        }
+        s_vals[i] = val;
+    }
     s_ready = 1;
     shadow_prepare(bpm);
     return 0;
 }
 
-void fx_global_audio_sync(fx_t *fx){
+void fx_global_audio_sync(fx_t *fx)
+{
     uint32_t seq;
     uint8_t pub;
+    const fx_rev_duck_t *rd;
 
-    if (fx) {   /* W-15: the reverb-return ducker reads its four values directly */
-        const float *v;
-
-        values_ready();
-        v = s_vals;
-        float rel = v[FX_PARAM_GLOB_REV_DUCK_REL];
-
-        fx->rev_duck.on = v[FX_PARAM_GLOB_REV_DUCK_ON] >= 0.5f ? 1u : 0u;
-        fx->rev_duck.key = (uint8_t)((int)(v[FX_PARAM_GLOB_REV_DUCK_TRACK] + 0.5f) & 15);
-        fx->rev_duck.depth = v[FX_PARAM_GLOB_REV_DUCK_DEPTH] * 0.01f;
-        if (rel < 20.0f) rel = 20.0f;
-        if (rel != fx->rev_duck.rel_ms) {
-            fx->rev_duck.rel_ms = rel;
-            fx->rev_duck.rel_coef = fast_expf(-0.000726f / (rel * 0.001f));   /* one 32-frame block */
-        }
-    }
     if (!fx ||
         !atomic_load_explicit(&s_shadow_seq, memory_order_relaxed)) return;
     seq = atomic_load_explicit(&s_shadow_seq, memory_order_acquire);
@@ -576,6 +628,12 @@ void fx_global_audio_sync(fx_t *fx){
     pub = atomic_load_explicit(&s_shadow_pub, memory_order_relaxed);
     fx_reverb_copy_prepared(&fx->reverb, &s_shadow[pub].fx.reverb);
     fx_delay_copy_prepared(&fx->delay, &s_shadow[pub].fx.delay);
+    rd = &s_shadow[pub].fx.rev_duck;
+    fx->rev_duck.on = rd->on;
+    fx->rev_duck.key = rd->key;
+    fx->rev_duck.depth = rd->depth;
+    fx->rev_duck.rel_ms = rd->rel_ms;
+    fx->rev_duck.rel_coef = rd->rel_coef;
     s_shadow_seen = seq;
 }
 

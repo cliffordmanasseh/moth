@@ -24,11 +24,8 @@ typedef struct {
     char label[GEN_PARAM_COUNT][12];
     char value[GEN_PARAM_COUNT][8];
     float norm[GEN_PARAM_COUNT];
-    uint8_t global[GEN_PARAM_COUNT];
+    uint8_t mapped[GEN_PARAM_COUNT];    /* 0 = blank tile (K1)          */
     uint16_t note_mask[GEN_LANES];
-    uint16_t lock_mask[GEN_LANES];
-    uint8_t lock_n;                 /* USER_LOCK cells on this page    */
-    const char *bot_l;
 } gen_page_view_t;
 
 void gen_board_view(gen_page_view_t *v, int track, int page,
@@ -44,7 +41,7 @@ COMPOSER_ABI_STAMP(composer_abi_gen_view,
     COMPOSER_ABI_TERM(offsetof(gen_page_view_t, label), 1000193u) ^
     COMPOSER_ABI_TERM(offsetof(gen_page_view_t, value), 1000199u) ^
     COMPOSER_ABI_TERM(offsetof(gen_page_view_t, norm), 1000211u) ^
-    COMPOSER_ABI_TERM(offsetof(gen_page_view_t, lock_mask), 1000213u) ^
+    COMPOSER_ABI_TERM(offsetof(gen_page_view_t, note_mask), 1000213u) ^
     COMPOSER_ABI_TERM(sizeof(gen_page_t), 1000219u));
 
 #endif /* COMPOSER_GEN_BOARD_PAGE_H */

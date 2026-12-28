@@ -84,17 +84,16 @@ void fx_ins_wavefold_prepare(fx_track_insert_t *ins, const float *p, int n)
 void fx_ins_wavefold_process(fx_track_insert_t *ins, float *restrict bus,
                              uint32_t frames, float mix, float dry_g)
 {
-    const float g = ins->p[0];
+    const float gf = ins->p[0] * ins->p[3];
     const float bias = ins->p[1];
     const int stages = (int)ins->p[2];
-    const float fold = ins->p[3];
     const float alpha = ins->p[4];
     float lp = ins->tiny.wavefold.lp;
     float x1 = ins->tiny.wavefold.dc_x1;
     float y1 = ins->tiny.wavefold.dc_y1;
     for (uint32_t i = 0; i < frames; i++) {
         float x = bus[i];
-        float u = ins_fold_stages(g * fold * x + bias, stages);
+        float u = ins_fold_stages(gf * x + bias, stages);
         lp += alpha * (u - lp);
         {
             float y = ins_dc_block(lp, &x1, &y1);

@@ -1258,6 +1258,143 @@ static void test_drums2(void)
     }
 }
 
+static float drm2_band_ratio_db(const float *buf, float hi_lo, float hi_hi)
+{
+    static float re[4096], im[4096];
+    const int N = 4096;
+    float e_low = 0.0f, e_hi = 0.0f;
+
+    for (int i = 0; i < N; i++) {
+        float w = 0.5f - 0.5f * cosf(6.2831853f * (float)i / (float)(N - 1));
+        re[i] = buf[i] * w;
+        im[i] = 0.0f;
+    }
+    for (int i = 1, j = 0; i < N; i++) {
+        int bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            float tr = re[i]; re[i] = re[j]; re[j] = tr;
+            float ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+    for (int len = 2; len <= N; len <<= 1) {
+        float ang = -6.2831853f / (float)len;
+        float wr_step = cosf(ang), wi_step = sinf(ang);
+        for (int i = 0; i < N; i += len) {
+            float wr = 1.0f, wi = 0.0f;
+            for (int j = 0; j < len / 2; j++) {
+                float ur = re[i + j], ui = im[i + j];
+                float vr = re[i + j + len / 2] * wr - im[i + j + len / 2] * wi;
+                float vi = re[i + j + len / 2] * wi + im[i + j + len / 2] * wr;
+                float nwr = wr * wr_step - wi * wi_step;
+                re[i + j] = ur + vr;
+                im[i + j] = ui + vi;
+                re[i + j + len / 2] = ur - vr;
+                im[i + j + len / 2] = ui - vi;
+                wi = wr * wi_step + wi * wr_step;
+                wr = nwr;
+            }
+        }
+    }
+    for (int k = 1; k < N / 2; k++) {
+        float f = (float)k * SR / (float)N;
+        float p = re[k] * re[k] + im[k] * im[k];
+        if (f < 250.0f) e_low += p;
+        else if (f >= hi_lo && f <= hi_hi) e_hi += p;
+    }
+    return 10.0f * log10f((e_hi + 1.0e-30f) / (e_low + 1.0e-30f));
+}
+
+static void test_kick_spectral_purity(void)
+{
+    static const float ktunes[6] = { 42.0f, 44.0f, 48.0f, 50.0f, 52.0f, 60.0f };
+    float defs[DRUM_PARAM_COUNT];
+
+    drum_model_defaults(DRUM_MODEL_KICK, defs);
+    checkf(defs[DRUM_PARAM_GRIT] == 0.0f,
+           "drums2 kick default GRIT is 0.0", defs[DRUM_PARAM_GRIT], 0.0f);
+
+    /* Clean kicks across 42..60 Hz: pass 0 = single/harm0, 1 = body2_on,
+     * 2 = harm2x active (2nd harmonic <= 120 Hz, well below 500 Hz). */
+    for (int pass = 0; pass < 3; pass++) {
+        for (int ti = 0; ti < 6; ti++) {
+            param_set_t ps[] = {
+                { DRUM_PARAM_TUNE, ktunes[ti] },
+                { DRUM_PARAM_P_ENV, 0.0f },
+                { DRUM_PARAM_HARM, (pass == 2) ? 0.24f : 0.0f },
+                { DRUM_PARAM_CHAR, (pass == 1) ? 0.58f : 0.0f },
+                { DRUM_PARAM_BODY_LVL, 1.0f },
+                { DRUM_PARAM_CLICK_LVL, 0.0f },
+                { DRUM_PARAM_NOISE_LVL, 0.0f },
+                { DRUM_PARAM_DRIVE, 0.0f },
+                { DRUM_PARAM_BODY_DEC, 1.0f },
+                { DRUM_PARAM_BODY_SNAP, 0.5f },
+                { DRUM_PARAM_ATK, 0.0f },
+                { DRUM_PARAM_HUMAN, 0.0f },
+                { DRUM_PARAM_DRIFT, 0.0f },
+                { DRUM_PARAM_GRIT, 0.0f }
+            };
+            float db;
+            char what[96];
+
+            check(render_drum_model(DRUM_MODEL_KICK, ps,
+                                    (int)(sizeof ps / sizeof ps[0]), 1.0f,
+                                    6615 + 4096) == 0,
+                  "drums2 kick spectral render ok");
+            db = drm2_band_ratio_db(mono + 6615, 500.0f, 22050.0f);
+            snprintf(what, sizeof what,
+                     "drums2 kick %.0fHz (pass %d) >500Hz < -85 dBc",
+                     (double)ktunes[ti], pass);
+            checkf(db < -85.0f, what, db, -85.0f);
+        }
+    }
+
+    /* Default kick with CLICK=0, NOISE=0, DRIVE=0: no hidden tail GRIT buzz. */
+    {
+        param_set_t ps[] = {
+            { DRUM_PARAM_CLICK_LVL, 0.0f },
+            { DRUM_PARAM_NOISE_LVL, 0.0f },
+            { DRUM_PARAM_DRIVE, 0.0f }
+        };
+        float db;
+
+        render_drum_model(DRUM_MODEL_KICK, ps,
+                          (int)(sizeof ps / sizeof ps[0]), 0.9f, 6615 + 4096);
+        db = drm2_band_ratio_db(mono + 6615, 500.0f, 22050.0f);
+        checkf(db < -85.0f,
+               "drums2 default kick (DRIVE=0) >500Hz < -85 dBc", db, -85.0f);
+    }
+
+    /* Low GRIT (10%) rate-reduction deadzone: no 10.4 kHz ZOH alias. */
+    {
+        param_set_t ps[] = {
+            { DRUM_PARAM_TUNE, 52.0f },
+            { DRUM_PARAM_P_ENV, 0.0f },
+            { DRUM_PARAM_HARM, 0.0f },
+            { DRUM_PARAM_CHAR, 0.0f },
+            { DRUM_PARAM_BODY_LVL, 1.0f },
+            { DRUM_PARAM_CLICK_LVL, 0.0f },
+            { DRUM_PARAM_NOISE_LVL, 0.0f },
+            { DRUM_PARAM_DRIVE, 0.0f },
+            { DRUM_PARAM_BODY_DEC, 1.0f },
+            { DRUM_PARAM_BODY_SNAP, 0.5f },
+            { DRUM_PARAM_ATK, 0.0f },
+            { DRUM_PARAM_HUMAN, 0.0f },
+            { DRUM_PARAM_DRIFT, 0.0f },
+            { DRUM_PARAM_GRIT, 0.10f }
+        };
+        float db;
+
+        render_drum_model(DRUM_MODEL_KICK, ps,
+                          (int)(sizeof ps / sizeof ps[0]), 1.0f, 1764 + 4096);
+        db = drm2_band_ratio_db(mono + 1764, 9500.0f, 11500.0f);
+        checkf(db < -75.0f,
+               "drums2 GRIT=10% has no 10.4kHz ZOH alias (< -75 dBc)",
+               db, -75.0f);
+    }
+}
+
 static void test_sample(void)
 {
     int smp = engine_type_find("sample");
@@ -2051,6 +2188,109 @@ static void test_retarget_invariants(void)
             check(engine_active_voices(&eng) == 0, what);
         }
     }
+
+    /* Glide duration accuracy (Issue #2 engine fix): both retarget and
+     * glide_from must scale blocks by ENGINE_BLOCK_FRAMES (32 host / 64 PLAY)
+     * and support long synced glides up to 0xFFFF blocks (e.g. 12,000 ms for
+     * 4 bars at 80 BPM / 48,000 ms for 4 bars at 20 BPM on PLAY). */
+    {
+        static const uint16_t ms_cases[4] = { 100u, 250u, 1000u, 12000u };
+        float gl[ENGINE_BLOCK_FRAMES], gr[ENGINE_BLOCK_FRAMES];
+        engine_config_t cfg;
+
+        engine_config_defaults(&cfg);
+        cfg.sample_rate = SR;
+        cfg.max_voices = 8;
+        cfg.voice_budget = ENGINE_BUDGET_UNLIMITED;
+        cfg.track_type[0] = (uint8_t)engine_type_find("wavetable");
+        cfg.track_polyphony[0] = 8;
+        check(engine_init(&eng, &cfg) == 0, "glide duration: init");
+        engine_flush_params(&eng);
+
+        for (int ci = 0; ci < 4; ci++) {
+            uint16_t target_ms = ms_cases[ci];
+            uint32_t h = engine_note_on_lane_cents(&eng, 0, 48, 0.9f, 0);
+            uint32_t slot = h & 0xFFFFu;
+            uint32_t want_blocks =
+                (uint32_t)(((uint64_t)44100u * (uint64_t)target_ms) /
+                           (uint64_t)ENGINE_BLOCK_FRAMES) / 1000u;
+            uint32_t got_blocks;
+            float actual_ms;
+
+            check(h != ENGINE_VOICE_NONE, "glide duration: retarget handle");
+            check(engine_voice_retarget(&eng, h, 60, 0, target_ms) == 0,
+                  "glide duration: retarget ok");
+            got_blocks = eng.voices[slot].cents_blocks;
+            check(got_blocks == want_blocks,
+                  "glide duration: retarget block count matches ENGINE_BLOCK_FRAMES");
+
+            /* Render short cases to completion and verify elapsed ms. */
+            if (target_ms <= 1000u) {
+                uint32_t rendered = 0u;
+                while (eng.voices[slot].cents_blocks > 0u && rendered < 4000u) {
+                    engine_render(&eng, gl, gr, ENGINE_BLOCK_FRAMES);
+                    rendered++;
+                }
+                actual_ms = (float)(rendered * ENGINE_BLOCK_FRAMES) *
+                            1000.0f / SR;
+                checkf(fabsf(actual_ms - (float)target_ms) <= 2.0f,
+                       "glide duration: retarget elapsed ms within 2 ms",
+                       actual_ms, (float)target_ms);
+                check(eng.voices[slot].pitch_applied == 0,
+                      "glide duration: retarget lands on target cents");
+            }
+            engine_voice_release(&eng, h);
+            engine_all_notes_off(&eng);
+            for (int b = 0; b < 64; b++)
+                engine_render(&eng, gl, gr, ENGINE_BLOCK_FRAMES);
+
+            /* Same check for engine_voice_glide_from(). */
+            h = engine_note_on_lane_cents(&eng, 0, 60, 0.9f, 0);
+            slot = h & 0xFFFFu;
+            check(h != ENGINE_VOICE_NONE, "glide duration: glide_from handle");
+            check(engine_voice_glide_from(&eng, h, 48, 0, target_ms) == 0,
+                  "glide duration: glide_from ok");
+            got_blocks = eng.voices[slot].cents_blocks;
+            check(got_blocks == want_blocks,
+                  "glide duration: glide_from block count matches ENGINE_BLOCK_FRAMES");
+            if (target_ms <= 1000u) {
+                uint32_t rendered = 0u;
+                while (eng.voices[slot].cents_blocks > 0u && rendered < 4000u) {
+                    engine_render(&eng, gl, gr, ENGINE_BLOCK_FRAMES);
+                    rendered++;
+                }
+                actual_ms = (float)(rendered * ENGINE_BLOCK_FRAMES) *
+                            1000.0f / SR;
+                checkf(fabsf(actual_ms - (float)target_ms) <= 2.0f,
+                       "glide duration: glide_from elapsed ms within 2 ms",
+                       actual_ms, (float)target_ms);
+                check(eng.voices[slot].pitch_applied == 0,
+                      "glide duration: glide_from lands on target cents");
+            }
+            engine_voice_release(&eng, h);
+            engine_all_notes_off(&eng);
+            for (int b = 0; b < 64; b++)
+                engine_render(&eng, gl, gr, ENGINE_BLOCK_FRAMES);
+        }
+
+        /* Max uint16_t glide (65535 ms) clamps cleanly to <= 0xFFFF blocks
+         * without 32-bit overflow (> 0x7FFF, exercising widened clamp). */
+        {
+            uint32_t h = engine_note_on_lane_cents(&eng, 0, 48, 0.9f, 0);
+            uint32_t slot = h & 0xFFFFu;
+            uint32_t raw =
+                (uint32_t)(((uint64_t)44100u * 65535ull) /
+                           (uint64_t)ENGINE_BLOCK_FRAMES) / 1000u;
+            uint16_t want = raw > 0xFFFFu ? 0xFFFFu : (uint16_t)raw;
+
+            check(engine_voice_retarget(&eng, h, 60, 0, 65535u) == 0,
+                  "glide duration: 65535 ms retarget ok");
+            check(eng.voices[slot].cents_blocks == want &&
+                  eng.voices[slot].cents_blocks > 0x7FFFu,
+                  "glide duration: widened 0xFFFF clamp active");
+            engine_all_notes_off(&eng);
+        }
+    }
 }
 
 /* MOD: every source and destination stays finite, clamped and denormal-free
@@ -2128,6 +2368,7 @@ int main(void)
     test_open_level();
     test_drums();
     test_drums2();
+    test_kick_spectral_purity();
     test_sample();
     test_sample_modes();
     test_retarget_invariants();

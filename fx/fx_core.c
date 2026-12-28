@@ -1,5 +1,6 @@
 #include <math.h>
 #include "fx/fx.h"
+#include "rt/fastmath.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -16,6 +17,10 @@ void fx_init(fx_t *fx)
     fx_reverb_init(&fx->reverb);
     fx_delay_init(&fx->delay);
     fx->rev_duck.gain = 1.0f;
+    fx->rev_duck.depth = 0.8f;
+    fx->rev_duck.rel_ms = 220.0f;
+    fx->rev_duck.rel_coef =
+        fast_expf(-((float)FX_BLOCK_FRAMES / FX_SAMPLE_RATE) / 0.220f);
     fx_tail_init(&fx->tail);
 }
 
@@ -29,30 +34,35 @@ void fx_attach_lines(fx_t *fx, fx_lines_t *lines)
 FX_RAMFUNC void fx_block_start(fx_t *fx)
 {
     uint32_t i;
-    const uint32_t f4 = FX_BLOCK_FRAMES & ~3u;
 
     if (fx->sends_dirty & 1u) {
-        for (i = 0u; i < f4; i += 4u) {
-            fx->send_a_l[i]      = 0.0f; fx->send_a_r[i]      = 0.0f;
-            fx->send_a_l[i + 1u] = 0.0f; fx->send_a_r[i + 1u] = 0.0f;
-            fx->send_a_l[i + 2u] = 0.0f; fx->send_a_r[i + 2u] = 0.0f;
-            fx->send_a_l[i + 3u] = 0.0f; fx->send_a_r[i + 3u] = 0.0f;
-        }
-        for (; i < FX_BLOCK_FRAMES; i++) {
-            fx->send_a_l[i] = 0.0f;
-            fx->send_a_r[i] = 0.0f;
+        float *al = fx->send_a_l;
+#if !PLAY
+        float *ar = fx->send_a_r;
+#endif
+#pragma GCC unroll 1
+        for (i = 0u; i < FX_BLOCK_FRAMES; i += 4u) {
+            al[i]      = 0.0f;
+            al[i + 1u] = 0.0f;
+            al[i + 2u] = 0.0f;
+            al[i + 3u] = 0.0f;
+#if !PLAY
+            ar[i]      = 0.0f;
+            ar[i + 1u] = 0.0f;
+            ar[i + 2u] = 0.0f;
+            ar[i + 3u] = 0.0f;
+#endif
         }
     }
     if (fx->sends_dirty & 2u) {
-        for (i = 0u; i < f4; i += 4u) {
-            fx->send_b_l[i]      = 0.0f; fx->send_b_r[i]      = 0.0f;
-            fx->send_b_l[i + 1u] = 0.0f; fx->send_b_r[i + 1u] = 0.0f;
-            fx->send_b_l[i + 2u] = 0.0f; fx->send_b_r[i + 2u] = 0.0f;
-            fx->send_b_l[i + 3u] = 0.0f; fx->send_b_r[i + 3u] = 0.0f;
-        }
-        for (; i < FX_BLOCK_FRAMES; i++) {
-            fx->send_b_l[i] = 0.0f;
-            fx->send_b_r[i] = 0.0f;
+        float *bl = fx->send_b_l;
+        float *br = fx->send_b_r;
+#pragma GCC unroll 1
+        for (i = 0u; i < FX_BLOCK_FRAMES; i += 4u) {
+            bl[i]      = 0.0f; br[i]      = 0.0f;
+            bl[i + 1u] = 0.0f; br[i + 1u] = 0.0f;
+            bl[i + 2u] = 0.0f; br[i + 2u] = 0.0f;
+            bl[i + 3u] = 0.0f; br[i + 3u] = 0.0f;
         }
     }
     fx->sends_dirty = 0u;
@@ -284,6 +294,10 @@ FX_RAMFUNC_HI void fx_sends_mix_track(struct fx *fx, int track,
                 sbr[i] += sv * gb_r;
             }
         } else {
+#if PLAY
+            const float ga_m = 0.5f * (ga_l + ga_r);
+            (void)sar;
+#endif
             for (uint32_t i = 0; i < frames; i++) {
                 float v = bus[i];
                 float sv = v;
@@ -294,8 +308,12 @@ FX_RAMFUNC_HI void fx_sends_mix_track(struct fx *fx, int track,
 #endif
                 left[i] += v * gl;
                 right[i] += v * gr;
+#if PLAY
+                sal[i] += sv * ga_m;
+#else
                 sal[i] += sv * ga_l;
                 sar[i] += sv * ga_r;
+#endif
                 sbl[i] += sv * gb_l;
                 sbr[i] += sv * gb_r;
                 gl += dl;
@@ -400,8 +418,8 @@ FX_RAMFUNC_HI void fx_sends_mix_track(struct fx *fx, int track,
             fx->send_a_l[i] += sv * ga_m;
 #else
             fx->send_a_l[i] += sv * ga_l;
-#endif
             fx->send_a_r[i] += sv * ga_r;
+#endif
             fx->send_b_l[i] += sv * gb_l;
             fx->send_b_r[i] += sv * gb_r;
             gl += dl;
@@ -429,8 +447,8 @@ FX_RAMFUNC_HI void fx_sends_mix_track(struct fx *fx, int track,
             fx->send_a_l[i] += va * ga_m;
 #else
             fx->send_a_l[i] += va * ga_l;
-#endif
             fx->send_a_r[i] += va * ga_r;
+#endif
             fx->send_b_l[i] += vb * gb_l;
             fx->send_b_r[i] += vb * gb_r;
             gl += dl;
@@ -534,12 +552,13 @@ FX_RAMFUNC_HI void fx_mix_returns(fx_t *fx, float *restrict l,
 static void (*volatile fx_tail_gate_fn)(fx_t *) = fx_tail_gate;
 static void (*volatile fx_tail_fn)(fx_t *, uint32_t) = fx_tail_block;
 
-/* Silence sleep thresholds (blocks of 32 frames at 44.1 kHz):
- * reverb ~743 ms after both send and output hit <= -140 dB;
- * delay 2800 blocks (~2.03 s) so even a max 2.0 s tap emerges before sleep. */
+/* Silence sleep thresholds at 44.1 kHz:
+ * reverb ~743 ms (32768 frames) after both send and output hit <= -140 dB;
+ * delay covers the active delay line length + ~500 ms margin so short delays
+ * sleep quickly while 4 s PLAY=1 delays never cut off their first echo. */
 #define FX_WAKE_EPS            1e-7f
-#define FX_REV_SLEEP_BLOCKS    1024u
-#define FX_DEL_SLEEP_BLOCKS    2800u
+#define FX_REV_SLEEP_BLOCKS    (32768u / (uint32_t)FX_BLOCK_FRAMES)
+#define FX_DEL_SLEEP_MARGIN    (22050u / (uint32_t)FX_BLOCK_FRAMES)
 
 #if PLAY
 static __attribute__((noinline)) int
@@ -598,6 +617,14 @@ FX_RAMFUNC_HI void fx_master_process(fx_t *fx, float *restrict l,
         atomic_load_explicit(&fx->tail.req_frames, memory_order_relaxed))
         fx_tail_gate_fn(fx);
 
+    /* Once the 5 ms CUT fade has hit zero and line flushing is underway,
+     * skip reverb/delay/mix so neither unit can re-dirty already-flushed
+     * memory or burn audio-ISR cycles during the bounded flush. */
+    if (fx->tail.active && fx->tail.flushing) {
+        fx_tail_fn(fx, frames);
+        return;
+    }
+
     /* 1. Send A: Reverb */
     if (fx->reverb.enabled) {
         const int has_send_a = (fx->sends_dirty & 1u) != 0u;
@@ -650,23 +677,27 @@ FX_RAMFUNC_HI void fx_master_process(fx_t *fx, float *restrict l,
         }
         g1 = 1.0f - fx->rev_duck.depth * fx->rev_duck.env;
         if (g1 < 0.0f) g1 = 0.0f;
-        dg = (frames == FX_BLOCK_FRAMES)
-                 ? (g1 - g0) * (1.0f / (float)FX_BLOCK_FRAMES)
-                 : (g1 - g0) / (float)frames;
-        for (; i + 4u <= frames; i += 4u) {
-            g0 += dg; fx->rev_out_l[i]      *= g0; fx->rev_out_r[i]      *= g0;
-            g0 += dg; fx->rev_out_l[i + 1u] *= g0; fx->rev_out_r[i + 1u] *= g0;
-            g0 += dg; fx->rev_out_l[i + 2u] *= g0; fx->rev_out_r[i + 2u] *= g0;
-            g0 += dg; fx->rev_out_l[i + 3u] *= g0; fx->rev_out_r[i + 3u] *= g0;
-        }
-        for (; i < frames; i++) {
-            g0 += dg;
-            fx->rev_out_l[i] *= g0;
-            fx->rev_out_r[i] *= g0;
+        if (g0 != 1.0f || g1 != 1.0f) {
+            dg = (frames == FX_BLOCK_FRAMES)
+                     ? (g1 - g0) * (1.0f / (float)FX_BLOCK_FRAMES)
+                     : (g1 - g0) / (float)frames;
+            for (; i + 4u <= frames; i += 4u) {
+                g0 += dg; fx->rev_out_l[i]      *= g0; fx->rev_out_r[i]      *= g0;
+                g0 += dg; fx->rev_out_l[i + 1u] *= g0; fx->rev_out_r[i + 1u] *= g0;
+                g0 += dg; fx->rev_out_l[i + 2u] *= g0; fx->rev_out_r[i + 2u] *= g0;
+                g0 += dg; fx->rev_out_l[i + 3u] *= g0; fx->rev_out_r[i + 3u] *= g0;
+            }
+            for (; i < frames; i++) {
+                g0 += dg;
+                fx->rev_out_l[i] *= g0;
+                fx->rev_out_r[i] *= g0;
+            }
         }
         fx->rev_duck.gain = g1;
         fx->rev_duck.env *= fx->rev_duck.rel_coef;
+        if (fx->rev_duck.env < 1.0e-6f) fx->rev_duck.env = 0.0f;
     } else {
+        fx->rev_duck.trig = 0u;
         fx->rev_duck.gain = 1.0f;
         fx->rev_duck.env = 0.0f;
     }
@@ -687,7 +718,13 @@ FX_RAMFUNC_HI void fx_master_process(fx_t *fx, float *restrict l,
             if ((!has_send_b ||
                  !fx_pair_nonzero(fx->send_b_l, fx->send_b_r, frames)) &&
                 !fx_pair_nonzero(fx->del_out_l, fx->del_out_r, frames)) {
-                if (++fx->del_silent >= FX_DEL_SLEEP_BLOCKS) {
+                uint32_t del_frames = (uint32_t)fx->delay.delay_samples;
+#if PLAY
+                del_frames <<= 1;
+#endif
+                uint32_t del_sleep = del_frames / (uint32_t)FX_BLOCK_FRAMES +
+                                     FX_DEL_SLEEP_MARGIN;
+                if (++fx->del_silent >= del_sleep) {
                     fx->del_awake = 0u;
                     fx->del_silent = 0u;
                     fx_pair_zero(fx->del_out_l, fx->del_out_r, frames);

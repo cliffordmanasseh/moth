@@ -91,12 +91,12 @@ static int eca_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_eca = {
-    "eca", "ECA", "1D-CA", "Elementary cellular automaton",
+    "ECA",
     {
         eca_ugen_params[0], eca_ugen_params[1], eca_ugen_params[2],
         eca_ugen_params[3], eca_ugen_params[4], eca_ugen_params[5],
         eca_ugen_params[6]
     },
-    eca_fill, NULL
+    eca_fill
 };
 

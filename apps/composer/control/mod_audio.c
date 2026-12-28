@@ -293,7 +293,7 @@ static int matrix_eval(void *user, int track, float out[MOD_AUDIO_DEST_COUNT])
 
 static void block_prepared(mod_audio_t *m);
 
-void mod_audio_block(void *user, uint32_t frames)
+MOD_AUDIO_RAMFUNC_HI void mod_audio_block(void *user, uint32_t frames)
 {
     mod_audio_t *m = user;
     float target[MOD_AUDIO_DEST_COUNT];

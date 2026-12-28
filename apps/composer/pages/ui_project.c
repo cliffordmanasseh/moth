@@ -48,8 +48,6 @@ typedef struct {
     uint8_t as_stop_pending;     /* STOP happened while a write was running */
     uint8_t as_fail_n;           /* quiet retry backoff */
     ui_project_io_t io;      /* the app's vtable */
-    char nb_name[4][24];
-    char nb_val[4][32];
 } proj_state_t;
 
 #if defined(__arm__)
@@ -119,6 +117,7 @@ static void mark_saved(const char *name)
 
 static __attribute__((noinline)) void refresh(int preserve);
 
+#if !defined(__arm__)
 /* Older callers (host fakes) have no change token: keep the two-minute
  * safety copy, only while stopped and dirty. */
 static void autosave_legacy(ui_ctx_t *c, uint32_t now_ms)
@@ -141,6 +140,7 @@ static void autosave_legacy(ui_ctx_t *c, uint32_t now_ms)
         s.as_next_ms = now_ms + UI_AUTOSAVE_RETRY_MS;
     }
 }
+#endif
 
 static uint32_t autosave_retry_delay(uint8_t fail_n)
 {
@@ -154,10 +154,11 @@ static uint32_t autosave_retry_delay(uint8_t fail_n)
     return d;
 }
 
-/* Live snapshot: one quiet write after the edits settle, one immediately
- * when the transport stops, and none at all while the edit token is still.
- * The app's writer takes the snapshot without stopping playback and writes
- * the card in bounded main-loop slices, so this never owns the foreground. */
+/* Live snapshot: one quiet write after stopped edits settle, one immediately
+ * when the transport stops, and none at all while playing or while the edit
+ * token is still.  Deferring SD snapshots during playback keeps the main loop
+ * free for the UI/LED playhead; once stopped, the writer slices card I/O in
+ * bounded passes so the foreground stays responsive. */
 static void autosave_live(ui_ctx_t *c, uint32_t now_ms)
 {
     uint32_t gen = s.io.change_gen(s.io.user);
@@ -228,17 +229,19 @@ static void autosave_live(ui_ctx_t *c, uint32_t now_ms)
         s.as_seen_gen = gen;
         s.as_seen_ms = now_ms;
     }
-    if (s.as_retry_ms && (int32_t)(now_ms - s.as_retry_ms) < 0) {
-        s.as_was_playing = (uint8_t)playing;
+    if (playing) {
+        /* Never start an SD write while playing; checkpoint on STOP. */
+        s.as_was_playing = 1;
         return;
     }
-    due = (int32_t)(now_ms - s.as_seen_ms) >= (int32_t)UI_AUTOSAVE_IDLE_MS;
-    if (s.as_was_playing && !playing) {          /* STOP: checkpoint now */
-        due = 1;
+    if (s.as_was_playing) {                      /* STOP: checkpoint now */
         s.as_stop_pending = 1;
+        s.as_was_playing = 0;
     }
+    if (s.as_retry_ms && (int32_t)(now_ms - s.as_retry_ms) < 0)
+        return;
+    due = (int32_t)(now_ms - s.as_seen_ms) >= (int32_t)UI_AUTOSAVE_IDLE_MS;
     if (s.as_stop_pending) due = 1;
-    s.as_was_playing = (uint8_t)playing;
     if (!due) return;
     /* Still due (and STOP still pending) on the next tick: no backoff. */
     if (s.io.defer && s.io.defer(s.io.user)) return;
@@ -258,7 +261,9 @@ void ui_autosave_tick(ui_ctx_t *c, uint32_t now_ms)
 {
     if (!s.io.autosave) return;
     if (s.io.change_gen) autosave_live(c, now_ms);
+#if !defined(__arm__)
     else autosave_legacy(c, now_ms);
+#endif
 }
 
 uint32_t ui_autosave_last_ms(void) { return s.as_last_ms; }
@@ -749,6 +754,7 @@ void ui_project_enter(ui_ctx_t *c)
     s.sel_name[0] = '\0';
     s.top = 0;
     refresh(0);
+    if (c) c->page = (s.cursor < UI_PROJECT_ACTIONS) ? 1 : 0;
 }
 
 static __attribute__((noinline)) void move_cursor(ui_ctx_t *c, int delta)
@@ -775,6 +781,13 @@ void ui_project_set_page(ui_ctx_t *c, int page)
 {
     if (!c) return;
     s.cue_picking = 0;
+    if (!page && s.count <= 0) {
+        c->page = 1;
+        s.cursor = clamp_int(s.cursor, 0, UI_PROJECT_ACT_DELETE);
+        sync_sel();
+        ensure_visible();
+        return;
+    }
     c->page = page ? 1 : 0;
     if (c->page == 1) {
         s.cursor = 0;

@@ -61,6 +61,7 @@ typedef struct {
     int engines;
     int last_engine;
     int notes;
+    int last_note_track;
     int last_note;
     int last_note_on;
     int last_vel;
@@ -91,8 +92,8 @@ static void on_note(void *user, int track, int note, int vel, int on)
 {
     sink_log_t *l = user;
 
-    (void)track;
     l->notes++;
+    l->last_note_track = track;
     l->last_note = note;
     l->last_note_on = on;
     l->last_vel = vel;
@@ -2544,6 +2545,63 @@ static void ch_gate(void *u, int t, int armed)
     s_ch.last_armed = armed;
 }
 
+/* A one-file-per-bank fake card for the preset library. */
+static struct {
+    uint8_t data[PRESET_LIB_ENGINES][96 * 1024];
+    uint32_t len[PRESET_LIB_ENGINES];
+    int writes;
+    int fail_writes;
+} s_card;
+
+static int card_bank(const char *path)
+{
+    for (int b = 0; b < PRESET_LIB_ENGINES; b++)
+        if (strcmp(preset_lib_bank_path(b), path) == 0) return b;
+    return -1;
+}
+
+static int card_read(void *u, const char *path, void *buf, uint32_t cap,
+                     uint32_t *got)
+{
+    int b = card_bank(path);
+
+    (void)u;
+    if (b < 0 || !s_card.len[b] || s_card.len[b] > cap) return -1;
+    memcpy(buf, s_card.data[b], s_card.len[b]);
+    *got = s_card.len[b];
+    return 0;
+}
+
+static int card_write(void *u, const char *path, const void *buf, uint32_t len)
+{
+    int b = card_bank(path);
+
+    (void)u;
+    s_card.writes++;
+    if (s_card.fail_writes || b < 0 || len > sizeof s_card.data[0]) return -1;
+    memcpy(s_card.data[b], buf, len);
+    s_card.len[b] = len;
+    return 0;
+}
+
+static const preset_lib_fs_t s_card_fs = { NULL, card_read, card_write };
+
+static void card_load_fm_bank(void)
+{
+    preset_record_t rec;
+
+    memset(&s_card, 0, sizeof s_card);
+    preset_lib_reset();
+    preset_lib_set_fs(&s_card_fs);
+    preset_lib_make_init(engine_type_find("fm"), &rec);
+    (void)preset_lib_store_factory(PRESET_BANK_FM, 0, &rec);
+    (void)preset_lib_save_bank(PRESET_BANK_FM);
+    s_card.data[PRESET_BANK_FM][16] = 0u;   /* slot 0 .used, after the header */
+    preset_lib_reset();
+    (void)preset_lib_load_bank(PRESET_BANK_FM);
+    s_card.writes = 0;
+}
+
 static void test_preset_carousel_and_gating(proj_project_t *p, play_t *pl)
 {
     static const ui_sound_channel_sinks_t ch_sinks = {
@@ -2561,7 +2619,7 @@ static void test_preset_carousel_and_gating(proj_project_t *p, play_t *pl)
     memset(&s_ch, 0, sizeof s_ch);
     dsp_filter_defaults(s_ch.filter);
     mod_track_preset_defaults(&s_ch.mod);
-    preset_lib_reset();
+    card_load_fm_bank();
     ui_textentry_close();
     ui_sound_reset();
     ui_sound_set_sinks(on_param, on_engine, on_note, &s_log);
@@ -2689,6 +2747,463 @@ static void test_preset_carousel_and_gating(proj_project_t *p, play_t *pl)
     ui_sound_reset();
 }
 
+/* PRESETS store/rename/clear: the bank write is deferred to the main loop
+ * (here preset_lib_save_service), a store and its rename are one write,
+ * the page says SAVING... until polled and then the real outcome; a bank
+ * that never loaded is never written. */
+static void test_preset_save_errors(proj_project_t *p, play_t *pl)
+{
+    static const ui_sound_channel_sinks_t ch_sinks = {
+        NULL, ch_filter_get, ch_filter_set, ch_mod_get, ch_mod_set,
+        ch_ins_get, ch_ins_set, ch_gate
+    };
+    const int usr1 = PRESET_LIB_FACTORY;
+    ui_ctx_t c;
+    int fm = engine_type_find("fm");
+    char name[PRESET_LIB_NAME_MAX];
+
+    proj_init(p);
+    play_init(pl, p);
+    memset(&s_ch, 0, sizeof s_ch);
+    dsp_filter_defaults(s_ch.filter);
+    mod_track_preset_defaults(&s_ch.mod);
+    card_load_fm_bank();
+    ui_textentry_close();
+    ui_sound_reset();
+    ui_sound_set_sinks(on_param, on_engine, on_note, &s_log);
+    ui_sound_set_channel_sinks(&ch_sinks);
+    ctx_init(&c, p, pl);
+    p->track[0].engine = (uint8_t)fm;
+    p->track[0].type = (uint8_t)fm;
+    p->track[0].param_count = 0;
+    ui_sound_set_engine_chosen(0, 1);           /* FM picked on START */
+    ui_sound_enter(&c);
+    ui_sound_button(&c, UI_BTN_ENC, true);      /* choose INIT: unlocks */
+    CHECK(ui_sound_preset_chosen(0) == 1, "save: INIT chosen");
+
+    /* Store + rename: SAVING... while the name entry is open, no card
+     * write from the UI handler, one write for both afterwards. */
+    c.page = 1;
+    c.shift = 1;
+    ui_sound_button(&c, UI_BTN_ENC, true);
+    c.shift = 0;
+    CHECK(strcmp(ui_sound_s.msg, "SAVING...") == 0, "store shows SAVING...");
+    CHECK(s_card.writes == 0, "store does not write the card itself");
+    CHECK(preset_lib_slot_used(PRESET_BANK_FM, usr1), "store fills USR 01");
+    CHECK(ui_textentry_active(), "store opens the name entry");
+    ui_textentry_encoder(&c, 1);                /* change a character */
+    snprintf(name, sizeof name, "%s", ui_textentry_text());
+    ui_textentry_button(&c, UI_BTN_ENC, true);  /* confirm */
+    CHECK(s_card.writes == 0, "rename does not write the card itself");
+    CHECK(preset_lib_save_service() == 1, "the main loop writes the bank");
+    CHECK(preset_lib_save_service() == 0, "store and rename were one write");
+    CHECK(s_card.writes == 1, "one card write for store + name");
+    CHECK(strcmp(ui_sound_s.msg, "SAVING...") == 0, "SAVING... until polled");
+    ui_sound_preset_save_poll();
+    CHECK(strcmp(ui_sound_s.msg, "SAVED USR 01") == 0,
+          "the page shows SAVED once the write landed");
+    preset_lib_reset();
+    CHECK(preset_lib_load_bank(PRESET_BANK_FM) == 0 &&
+          strcmp(preset_lib_get(PRESET_BANK_FM, usr1)->name, name) == 0,
+          "the card holds the renamed preset");
+
+    /* A write the card refuses: SD WRITE ERR, not SAVED. */
+    s_card.fail_writes = 1;
+    s_card.writes = 0;
+    ui_sound_s.preset_sel_idx[0] = 1;           /* USR 01 */
+    c.page = 1;
+    c.shift = 1;
+    ui_sound_button(&c, UI_BTN_FILL, true);     /* clear USR 01 */
+    c.shift = 0;
+    CHECK(strcmp(ui_sound_s.msg, "SAVING...") == 0, "clear shows SAVING...");
+    CHECK(preset_lib_save_service() == 1 && s_card.writes == 1,
+          "the clear is written once");
+    ui_sound_preset_save_poll();
+    CHECK(strcmp(ui_sound_s.msg, "SD WRITE ERR") == 0,
+          "a failed write shows SD WRITE ERR");
+    CHECK(preset_lib_save_state(PRESET_BANK_FM) == PRESET_SAVE_ERR,
+          "the bank is marked unsaved");
+    CHECK(preset_lib_save_service() == 0, "a failed write is not retried alone");
+
+    /* The next change writes the whole bank again. */
+    s_card.fail_writes = 0;
+    ui_sound_s.msg[0] = 0;
+    c.shift = 1;
+    ui_sound_button(&c, UI_BTN_ENC, true);      /* store into USR 01 again */
+    c.shift = 0;
+    ui_textentry_close();
+    CHECK(preset_lib_save_service() == 1, "the next store writes");
+    ui_sound_preset_save_poll();
+    CHECK(strcmp(ui_sound_s.msg, "SAVED USR 01") == 0, "and says SAVED");
+    c.shift = 1;
+    ui_sound_button(&c, UI_BTN_FILL, true);
+    c.shift = 0;
+    (void)preset_lib_save_service();
+    ui_sound_preset_save_poll();
+    CHECK(strcmp(ui_sound_s.msg, "CLEARED USR 01") == 0 &&
+          !preset_lib_slot_used(PRESET_BANK_FM, usr1), "clear says CLEARED");
+
+    /* A bank that never loaded is not written at all. */
+    preset_lib_reset();
+    s_card.writes = 0;
+    ui_sound_s.msg[0] = 0;
+    ui_sound_s.preset_sel_idx[0] = 0;
+    c.page = 1;
+    c.shift = 1;
+    ui_sound_button(&c, UI_BTN_ENC, true);
+    c.shift = 0;
+    CHECK(strcmp(ui_sound_s.msg, "NO PRESET BANK") == 0,
+          "unloaded bank: NO PRESET BANK");
+    CHECK(!preset_lib_slot_used(PRESET_BANK_FM, usr1),
+          "unloaded bank: nothing stored");
+    CHECK(!ui_textentry_active(), "unloaded bank: no name entry");
+    CHECK(preset_lib_save_service() == 0 && s_card.writes == 0,
+          "unloaded bank: no card write");
+
+    ui_textentry_close();
+    ui_sound_set_channel_sinks(NULL);
+    ui_sound_reset();
+}
+
+static void test_sound_audit_fixes_and_knob_sweep(proj_project_t *p, play_t *pl)
+{
+    ui_ctx_t c;
+    int fm = engine_type_find("fm");
+    int wt = engine_type_find("wavetable");
+    int smp = engine_type_find("sample");
+    int drm = engine_type_find("drums2");
+
+    /* 1. sound-8: cross-engine PASTE while playing aborts cleanly; while
+     * stopped arms preset_chosen. */
+    if (fm >= 0 && wt >= 0) {
+        float before_pos;
+
+        fresh(&c, p, pl);
+        c.track = 0;
+        p->track[0].engine = (uint8_t)fm;
+        p->track[0].type = (uint8_t)fm;
+        p->track[0].param_count = 0;
+        ui_sound_enter(&c);
+        ui_sound_mark_preset_chosen(0, 1);
+        ui_sound_button(&c, UI_BTN_COPY, true);
+
+        c.track = 1;
+        p->track[1].engine = (uint8_t)wt;
+        p->track[1].type = (uint8_t)wt;
+        p->track[1].param_count = 0;
+        ui_sound_enter(&c);
+        ui_sound_mark_preset_chosen(1, 1);
+        p->track[1].param[WT_O1_POS] = 0.25f;
+        before_pos = p->track[1].param[WT_O1_POS];
+
+        /* Playing: PASTE across engines must NOT corrupt WT params. */
+        c.playing = true;
+        ui_sound_button(&c, UI_BTN_PASTE, true);
+        CHECK(p->track[1].engine == (uint8_t)wt &&
+              fabsf(p->track[1].param[WT_O1_POS] - before_pos) < 1e-6f,
+              "sound-8: cross-engine PASTE while playing leaves WT untouched");
+        c.playing = false;
+
+        /* Stopped: PASTE switches to FM and leaves track armed/chosen. */
+        ui_sound_button(&c, UI_BTN_PASTE, true);
+        CHECK(p->track[1].engine == (uint8_t)fm &&
+              ui_sound_preset_chosen(1) == 1,
+              "sound-8: cross-engine PASTE while stopped arms target track");
+    }
+
+    /* 2. sound-15: SAVE -> SHIFT -> pad clears quick-slot. */
+    if (wt >= 0) {
+        fresh(&c, p, pl);
+        c.track = 0;
+        p->track[0].engine = (uint8_t)wt;
+        p->track[0].type = (uint8_t)wt;
+        ui_sound_enter(&c);
+        ui_sound_mark_preset_chosen(0, 1);
+        ui_sound_button(&c, UI_BTN_SAVE, true);
+        ui_sound_pad(&c, 0, 2, 100, true);
+        ui_textentry_close();
+        ui_sound_button(&c, UI_BTN_SAVE, false);
+        CHECK(ui_sound_slot_used(0, 2) == 1, "sound-15: quick-slot stored");
+
+        ui_sound_button(&c, UI_BTN_SAVE, true);
+        c.shift = 1;
+        ui_sound_button(&c, UI_BTN_SHIFT, true);
+        ui_sound_pad(&c, 0, 2, 100, true);
+        c.shift = 0;
+        ui_sound_button(&c, UI_BTN_SHIFT, false);
+        ui_sound_button(&c, UI_BTN_SAVE, false);
+        CHECK(ui_sound_slot_used(0, 2) == 0,
+              "sound-15: SAVE+SHIFT+pad clears quick-slot");
+    }
+
+    /* 3. sound-13 & sound-19: Sample Rule E TRGT/INVRT sync, choice labels,
+     * smp_env copy/paste/INIT, and SND_VOICES/SND_ENV_INV discrete flags. */
+    if (smp >= 0 && fm >= 0) {
+        char lbl[32];
+        int alg_cell = -1;
+        int voices_cell = -1;
+        int rev_cell = -1;
+        int tgt_cell = -1;
+        int inv_cell = -1;
+        int slot_id = engine_ui_param_id(smp, "env_slot");
+        int inv_id = engine_ui_param_id(smp, "invert");
+
+        /* FM ALG choice label */
+        fresh(&c, p, pl);
+        c.track = 0;
+        p->track[0].engine = (uint8_t)fm;
+        p->track[0].type = (uint8_t)fm;
+        p->track[0].param_count = 0;
+        ui_sound_enter(&c);
+        ui_sound_mark_preset_chosen(0, 1);
+        c.page = 2;
+        for (int k = 0; k < 15; k++) {
+            int pid = ui_sound_cell_param(&c, c.page - 1, k);
+            if (pid == engine_ui_param_id(fm, "algorithm")) alg_cell = k;
+        }
+        CHECK(alg_cell >= 0, "sound-13: found FM algorithm cell");
+        if (alg_cell >= 0) {
+            ui_sound_choice_label(&c, alg_cell, 0, lbl, sizeof lbl);
+            CHECK(strcmp(lbl, "ALG 1") == 0,
+                  "sound-13: FM algorithm choice label formats as ALG 1");
+        }
+
+        /* Sample PLAY discrete labels + SND_VOICES discrete flag */
+        p->track[0].engine = (uint8_t)smp;
+        p->track[0].type = (uint8_t)smp;
+        p->track[0].param_count = 0;
+        smp_env_reset(0);
+        ui_sound_enter(&c);
+        ui_sound_mark_preset_chosen(0, 1);
+        c.page = 2; /* PLAY */
+        for (int k = 0; k < 15; k++) {
+            int pid = ui_sound_cell_param(&c, c.page - 1, k);
+            if (pid == SND_VOICES) voices_cell = k;
+            if (pid == engine_ui_param_id(smp, "reverse")) rev_cell = k;
+        }
+        CHECK(voices_cell >= 0 && ui_sound_knob_discrete(&c, voices_cell) == 1,
+              "sound-19: SND_VOICES reports discrete knob");
+        if (rev_cell >= 0) {
+            ui_sound_choice_label(&c, rev_cell, 1, lbl, sizeof lbl);
+            CHECK(strcmp(lbl, "REV") == 0,
+                  "sound-13: Sample reverse choice label formats as REV");
+        }
+
+        /* Sample SHAPE & ENV: Rule E TRGT & INVRT sync + Shift+Push reset */
+        c.page = 4; /* SHAPE & ENV */
+        for (int k = 0; k < 15; k++) {
+            int pid = ui_sound_cell_param(&c, c.page - 1, k);
+            if (pid == SND_ENV_TGT) tgt_cell = k;
+            if (pid == SND_ENV_INV) inv_cell = k;
+        }
+        CHECK(tgt_cell >= 0 && inv_cell >= 0,
+              "sound-13: found Sample TRGT & INVRT cells");
+        if (inv_cell >= 0)
+            CHECK(ui_sound_knob_discrete(&c, inv_cell) == 1,
+                  "sound-19: SND_ENV_INV reports discrete knob");
+        if (tgt_cell >= 0 && slot_id >= 0) {
+            c.hl = (int8_t)tgt_cell;
+            ui_sound_button(&c, UI_BTN_ENC, true);      /* open TRGT list */
+            ui_sound_encoder(&c, 1);                    /* PITCH */
+            ui_sound_button(&c, UI_BTN_ENC, true);      /* commit */
+            CHECK((int)(p->track[0].param[slot_id] + 0.5f) == SMP_ENV_PITCH,
+                  "sound-13: Rule E TRGT push syncs sample env_slot to PITCH");
+        }
+        if (inv_cell >= 0 && inv_id >= 0) {
+            c.hl = (int8_t)inv_cell;
+            ui_sound_button(&c, UI_BTN_ENC, true);      /* open INVRT list */
+            ui_sound_encoder(&c, 1);                    /* ON */
+            ui_sound_button(&c, UI_BTN_ENC, true);      /* commit */
+            CHECK(p->track[0].param[inv_id] >= 0.5f &&
+                  smp_env_get(0, SMP_ENV_PITCH, ENVX_INVERT) >= 0.5f,
+                  "sound-13: Rule E INVRT push syncs param and smp_env table");
+            /* sound-16: Shift+Push resets INVRT back to 0 */
+            c.shift = 1;
+            ui_sound_button(&c, UI_BTN_ENC, true);
+            c.shift = 0;
+            CHECK(p->track[0].param[inv_id] < 0.5f &&
+                  smp_env_get(0, SMP_ENV_PITCH, ENVX_INVERT) < 0.5f,
+                  "sound-16: Shift+Push resets Sample INVRT to 0");
+        }
+
+        /* smp_env copy/paste + SOUND INIT */
+        smp_env_set(0, SMP_ENV_PITCH, ENVX_HOLD, 0.35f);
+        ui_sound_button(&c, UI_BTN_COPY, true);
+        c.track = 1;
+        p->track[1].engine = (uint8_t)smp;
+        p->track[1].type = (uint8_t)smp;
+        p->track[1].param_count = 0;
+        smp_env_reset(1);
+        ui_sound_enter(&c);
+        ui_sound_mark_preset_chosen(1, 1);
+        ui_sound_button(&c, UI_BTN_PASTE, true);
+        CHECK(fabsf(smp_env_get(1, SMP_ENV_PITCH, ENVX_HOLD) - 0.35f) < 0.01f,
+              "sound-13: copy/paste preserves smp_env table");
+        /* SOUND INIT on START resets smp_env */
+        c.page = 0;
+        c.shift = 1;
+        ui_sound_button(&c, UI_BTN_ENC, true);
+        c.shift = 0;
+        CHECK(fabsf(smp_env_get(1, SMP_ENV_PITCH, ENVX_HOLD) - 0.04f) < 0.01f,
+              "sound-13: SOUND INIT resets smp_env table to defaults");
+    }
+
+    /* 4. sound-16 & sound-17: FM virtual cell Shift+Push reset & randomizer
+     * pitch target clearing. */
+    if (fm >= 0) {
+        int xy_cell = -1, pre_cell = -1, vel_cell = -1, rand_cell = -1;
+        int multi_pitch = 0;
+
+        fresh(&c, p, pl);
+        c.track = 0;
+        p->track[0].engine = (uint8_t)fm;
+        p->track[0].type = (uint8_t)fm;
+        p->track[0].param_count = 0;
+        fm_env_reset(0);
+        ui_sound_mark_preset_chosen(0, 1);
+        ui_sound_enter(&c);
+        {
+            static const float lv[4] = { 1.0f, 0.7f, 0.4f, 0.0f };
+            for (int op = 0; op < 4; op++) {
+                int il = engine_ui_param_suffix(fm, "level", op + 1);
+                if (il >= 0) ui_sound_param_changed(&c, il, lv[op]);
+            }
+        }
+
+        c.page = 2; /* FM CORE */
+        for (int k = 0; k < 15; k++)
+            if (ui_sound_cell_param(&c, c.page - 1, k) == SND_XY) xy_cell = k;
+        if (xy_cell >= 0) {
+            ui_sound_knob(&c, xy_cell, 30, 0);
+            c.hl = (int8_t)xy_cell;
+            c.shift = 1;
+            ui_sound_button(&c, UI_BTN_ENC, true);
+            c.shift = 0;
+            CHECK(fabsf(ui_sound_fm_xy_shown(&c) - 0.5f) < 0.05f,
+                  "sound-16: Shift+Push resets FM X/Y near 0.5");
+        }
+
+        c.page = 3; /* FM ENV */
+        for (int k = 0; k < 15; k++) {
+            int pid = ui_sound_cell_param(&c, c.page - 1, k);
+            if (pid == SND_ENV_PRE) pre_cell = k;
+            if (pid == SND_ENV_VEL && vel_cell < 0) vel_cell = k;
+            if (pid == SND_RAND) rand_cell = k;
+        }
+        if (pre_cell >= 0 && vel_cell >= 0) {
+            ui_sound_knob(&c, pre_cell, 20, 0);
+            ui_sound_knob(&c, vel_cell, 20, 0);
+            CHECK(fm_env_get(0, 0, ENVX_PRE) > 0.0f &&
+                  fm_env_get_op_vel(0, 0) > 0.0f,
+                  "sound-16: ENV PRE and VEL moved off default");
+            c.hl = (int8_t)pre_cell;
+            c.shift = 1;
+            ui_sound_button(&c, UI_BTN_ENC, true);
+            c.hl = (int8_t)vel_cell;
+            ui_sound_button(&c, UI_BTN_ENC, true);
+            c.shift = 0;
+            CHECK(fm_env_get(0, 0, ENVX_PRE) == 0.0f &&
+                  fm_env_get_op_vel(0, 0) == 0.0f,
+                  "sound-16: Shift+Push resets ENV PRE and VEL to 0");
+        }
+
+        /* sound-17: FM randomizer clears previous pitch targets (at most 1
+         * of the 4 pitch targets active on any draw). */
+        if (rand_cell >= 0) {
+            static const int ptgts[4] = {
+                FMENV_OP2_PITCH, FMENV_OP3_PITCH, FMENV_OP4_PITCH,
+                FMENV_GLOBAL_PITCH
+            };
+            for (int step = 0; step < 30; step++) {
+                int active = 0;
+
+                ui_sound_knob(&c, rand_cell, 1, 0);
+                for (int pt = 0; pt < 4; pt++) {
+                    if (fm_env_get(0, ptgts[pt], ENVX_A) > 0.0f ||
+                        fm_env_get(0, ptgts[pt], ENVX_D) > 0.0f ||
+                        fm_env_get(0, ptgts[pt], ENVX_S) > 0.0f ||
+                        fm_env_get(0, ptgts[pt], ENVX_R) > 0.0f)
+                        active++;
+                }
+                if (active > 1) multi_pitch = 1;
+            }
+            CHECK(multi_pitch == 0,
+                  "sound-17: FM randomizer never accumulates >1 pitch target");
+        }
+    }
+
+    /* 4b. midi-1: held audition keyboard notes send note-off on original
+     * track across track switch and ui_sound_enter(). */
+    if (wt >= 0) {
+        int note_on_val;
+
+        fresh(&c, p, pl);
+        c.track = 0;
+        p->track[0].engine = (uint8_t)wt;
+        p->track[0].type = (uint8_t)wt;
+        ui_sound_mark_preset_chosen(0, 1);
+        ui_sound_enter(&c);
+        s_log.notes = 0;
+        ui_sound_pad(&c, 7, 0, 100, true);
+        note_on_val = s_log.last_note;
+        CHECK(s_log.notes == 1 && s_log.last_note_on == 1,
+              "midi-1: pad press sends note-on on track 0");
+        /* Track switch while holding pad -> release must send note-off to track 0. */
+        c.track = 1;
+        s_log.notes = 0;
+        ui_sound_pad(&c, 7, 0, 0, false);
+        CHECK(s_log.notes == 1 && s_log.last_note_on == 0 &&
+              s_log.last_note_track == 0 &&
+              s_log.last_note == note_on_val,
+              "midi-1: pad release after track switch sends note-off to track 0");
+        /* Re-entering SOUND while holding a pad releases it cleanly. */
+        c.track = 0;
+        ui_sound_pad(&c, 7, 1, 100, true);
+        s_log.notes = 0;
+        ui_sound_enter(&c);
+        CHECK(s_log.notes == 1 && s_log.last_note_on == 0,
+              "midi-1: ui_sound_enter releases held audition pad");
+    }
+
+    /* 5. KNOB SWEEP RULE: sweep all 15 knobs x (normal + Shift, +1/-1)
+     * across every SOUND board page for FM, WT, DRUMS2, SAMPLE. */
+    {
+        int engines[4] = { fm, wt, drm, smp };
+
+        for (int ei = 0; ei < 4; ei++) {
+            int et = engines[ei];
+            int pages;
+
+            if (et < 0) continue;
+            fresh(&c, p, pl);
+            c.track = 0;
+            p->track[0].engine = (uint8_t)et;
+            p->track[0].type = (uint8_t)et;
+            p->track[0].param_count = 0;
+            ui_sound_enter(&c);
+            ui_sound_mark_preset_chosen(0, 1);
+            pages = ui_sound_page_count(&c);
+            for (int pg = 2; pg < pages; pg++) {
+                ui_knob_slot_t slots[15];
+
+                c.page = (uint8_t)pg;
+                ui_sound_knob_map(&c, slots);
+                for (int k = 0; k < 15; k++) {
+                    for (int sh = 0; sh < 2; sh++) {
+                        (void)ui_sound_knob(&c, k, 1, sh);
+                        (void)ui_sound_knob(&c, k, -1, sh);
+                    }
+                }
+                for (int i = 0; i < (int)p->track[0].param_count &&
+                                i < PROJ_PARAMS; i++) {
+                    CHECK(isfinite(p->track[0].param[i]),
+                          "knob sweep: param stays finite");
+                }
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     proj_project_t *p = proj_get();
@@ -2730,6 +3245,8 @@ int main(int argc, char **argv)
     test_drum_pages(p, &pl);
     test_rational_snap_and_fine(p, &pl);
     test_preset_carousel_and_gating(p, &pl);
+    test_preset_save_errors(p, &pl);
+    test_sound_audit_fixes_and_knob_sweep(p, &pl);
     test_shots(p, &pl, shots);
     test_drum_shots(p, &pl, shots);
 

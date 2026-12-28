@@ -231,6 +231,154 @@ static void test_mod_budget(void)
           "an idle matrix stays almost free");
 }
 
+/* Preemption-safe PendSV / audio_cb cycle accounting. */
+typedef struct {
+    uint32_t now;
+    cpu_guard_acct_t *acct;
+    uint32_t inject_after_reads;
+    uint32_t reads;
+    uint32_t inject_audio_cyc;
+} mock_clk_t;
+
+static uint32_t mock_clock(void *user)
+{
+    mock_clk_t *m = (mock_clk_t *)user;
+    uint32_t t = m->now;
+
+    m->reads++;
+    /* Simulate an audio ISR preempting right between reading DWT_CYCCNT and
+     * verifying audio_seq in cpu_guard_acct_snap(). */
+    if (m->inject_after_reads && m->reads == m->inject_after_reads) {
+        m->now += m->inject_audio_cyc;
+        cpu_guard_audio_account(m->acct, m->inject_audio_cyc);
+    }
+    return t;
+}
+
+static void test_preemption_accounting(void)
+{
+    cpu_guard_acct_t a;
+    cpu_guard_t g;
+    cpu_guard_result_t r;
+    cpu_guard_pendsv_span_t span;
+    mock_clk_t clk;
+    uint32_t net, pendsv_dt;
+
+    /* 1. No preemption: PendSV runs 40k cycles, audio_cb runs 260k cycles. */
+    cpu_guard_acct_init(&a);
+    clk = (mock_clk_t){ .now = 1000u, .acct = &a };
+    cpu_guard_pendsv_begin(&a, mock_clock, &clk, &span);
+    clk.now += 40000u;
+    net = cpu_guard_pendsv_end(&a, mock_clock, &clk, &span);
+    CHECK(net == 40000u, "non-preempted PendSV records exact 40k cycles");
+    pendsv_dt = cpu_guard_audio_take_pendsv(&a);
+    CHECK(pendsv_dt == 40000u, "audio_cb bills exact 40k PendSV cycles");
+    CHECK(cpu_guard_audio_take_pendsv(&a) == 0u,
+          "second callback without new PendSV bills 0 cycles");
+
+    /* 2. Single audio_cb preempting PendSV mid-flight:
+     *    PendSV runs 20k, audio_cb preempts for 300k (57%), PendSV resumes for
+     *    20k (total wall 340k, net PendSV 40k).  Next audio_cb runs 260k (50%).
+     *    Old bug billed 260k + 340k = 600k (115% -> PANIC CUT!).
+     *    Fixed code bills 260k + 40k = 300k (57% -> no cut, no warn). */
+    cpu_guard_acct_init(&a);
+    cpu_guard_reset(&g, 2857u, 2857u);
+    clk = (mock_clk_t){ .now = 50000u, .acct = &a };
+    cpu_guard_pendsv_begin(&a, mock_clock, &clk, &span);
+    clk.now += 20000u;
+
+    /* Preempting audio_cb #1 (300k cycles). */
+    pendsv_dt = cpu_guard_audio_take_pendsv(&a);
+    CHECK(pendsv_dt == 0u, "in-flight PendSV not prematurely billed");
+    clk.now += 300000u;
+    r = cpu_guard_step(&g, 300000u + pendsv_dt, PERIOD, 0u);
+    CHECK(!(r.flags & (CPU_GUARD_CUT_PANIC | CPU_GUARD_WARN)),
+          "preempting 57% audio_cb does not warn or cut");
+    cpu_guard_audio_account(&a, 300000u);
+
+    /* PendSV resumes and finishes 20k more cycles. */
+    clk.now += 20000u;
+    net = cpu_guard_pendsv_end(&a, mock_clock, &clk, &span);
+    CHECK(net == 40000u, "preempted PendSV subtracts 300k audio ISR cleanly");
+
+    /* Next audio_cb #2 (260k cycles): must see only 40k PendSV, not 340k. */
+    pendsv_dt = cpu_guard_audio_take_pendsv(&a);
+    CHECK(pendsv_dt == 40000u, "next audio_cb sees 40k net PendSV, not 340k");
+    r = cpu_guard_step(&g, 260000u + pendsv_dt, PERIOD, 0u);
+    CHECK(!(r.flags & (CPU_GUARD_CUT_PANIC | CPU_GUARD_CUT_OVER |
+                       CPU_GUARD_CUT_SOFT | CPU_GUARD_WARN)),
+          "no false overload or voice-budget cut after preemption");
+    CHECK(r.budget == 2857u, "full voice budget preserved after preemption");
+    cpu_guard_audio_account(&a, 260000u);
+
+    /* 3. Multiple audio_cb preemptions (including an engine-hold callback)
+     *    during one long PendSV invocation. */
+    cpu_guard_acct_init(&a);
+    clk = (mock_clk_t){ .now = 0u, .acct = &a };
+    cpu_guard_pendsv_begin(&a, mock_clock, &clk, &span);
+    clk.now += 15000u;
+    clk.now += 280000u; cpu_guard_audio_account(&a, 280000u);
+    clk.now += 10000u;
+    clk.now += 250000u; cpu_guard_audio_account(&a, 250000u);
+    clk.now += 5000u;
+    clk.now += 1200u;   cpu_guard_audio_account(&a, 1200u); /* engine_hold */
+    clk.now += 20000u;
+    CHECK(cpu_guard_pendsv_elapsed(&a, mock_clock, &clk, &span) == 50000u,
+          "mid-span elapsed subtracts all 3 preempting audio ISRs");
+    net = cpu_guard_pendsv_end(&a, mock_clock, &clk, &span);
+    CHECK(net == 50000u, "multi-preempted PendSV nets exact 50k cycles");
+    CHECK(cpu_guard_audio_take_pendsv(&a) == 50000u,
+          "audio_cb bills exact 50k net cycles after 3 preemptions");
+
+    /* 4. Preemption right inside cpu_guard_acct_snap() (torn snapshot retry):
+     *    audio_cb preempts between reading DWT_CYCCNT and the second audio_seq
+     *    check on PendSV exit; retry must re-read both and still net 30k. */
+    cpu_guard_acct_init(&a);
+    clk = (mock_clk_t){
+        .now = 1000u, .acct = &a,
+        .inject_after_reads = 2u, /* 1st read = begin, 2nd read = end (torn!) */
+        .inject_audio_cyc = 310000u
+    };
+    cpu_guard_pendsv_begin(&a, mock_clock, &clk, &span);
+    clk.now += 30000u;
+    net = cpu_guard_pendsv_end(&a, mock_clock, &clk, &span);
+    CHECK(clk.reads == 3u, "torn snapshot triggered retry loop");
+    CHECK(net == 30000u, "retry loop recovered exact 30k net cycles");
+
+    /* 5. No clear/add race + multiple PendSV runs between audio callbacks:
+     *    PendSV #1 commits 12k, audio_cb #1 bills 12k while PendSV #2 is about
+     *    to add 18k (and PendSV #3 adds 7k before audio_cb #2). */
+    cpu_guard_acct_init(&a);
+    clk = (mock_clk_t){ .now = 0u, .acct = &a };
+    cpu_guard_pendsv_begin(&a, mock_clock, &clk, &span);
+    clk.now += 12000u;
+    (void)cpu_guard_pendsv_end(&a, mock_clock, &clk, &span);
+    CHECK(cpu_guard_audio_take_pendsv(&a) == 12000u, "cb1 sees PendSV #1 (12k)");
+    cpu_guard_pendsv_begin(&a, mock_clock, &clk, &span);
+    clk.now += 18000u;
+    (void)cpu_guard_pendsv_end(&a, mock_clock, &clk, &span);
+    cpu_guard_pendsv_begin(&a, mock_clock, &clk, &span);
+    clk.now += 7000u;
+    (void)cpu_guard_pendsv_end(&a, mock_clock, &clk, &span);
+    CHECK(cpu_guard_audio_take_pendsv(&a) == 25000u,
+          "cb2 sums both back-to-back PendSV runs (18k + 7k = 25k)");
+
+    /* 6. 32-bit unsigned wrap-around of DWT_CYCCNT, audio_total, pendsv_total. */
+    cpu_guard_acct_init(&a);
+    a.audio_total = 0xFFFF0000u;
+    a.pendsv_total = 0xFFFFE000u;
+    a.pendsv_seen = 0xFFFFE000u;
+    clk = (mock_clk_t){ .now = 0xFFFFF000u, .acct = &a };
+    cpu_guard_pendsv_begin(&a, mock_clock, &clk, &span);
+    clk.now += 10000u;
+    clk.now += 300000u; cpu_guard_audio_account(&a, 300000u);
+    clk.now += 15000u;
+    net = cpu_guard_pendsv_end(&a, mock_clock, &clk, &span);
+    CHECK(net == 25000u, "32-bit wrap-around in DWT and audio_total nets 25k");
+    CHECK(cpu_guard_audio_take_pendsv(&a) == 25000u,
+          "32-bit wrap-around in pendsv_total bills exact 25k");
+}
+
 int main(void)
 {
     test_ema_and_soft_cut();
@@ -241,6 +389,7 @@ int main(void)
     test_voice_budget_split();
     test_measured_ratio();
     test_mod_budget();
+    test_preemption_accounting();
 
     printf("cpu guard: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -1,6 +1,7 @@
 #include "drums2_models.h"
 
 #include "../dsp_lut.h"
+#include "../ram.h"
 
 /* ------------------------------------------------------------- models --- */
 const drum_model_desc_t drum_models[DRUM_MODEL_COUNT] = {
@@ -61,7 +62,7 @@ const drum_param_desc_t drum_params[DRUM_PARAM_COUNT] = {
     { DRUM_PARAM_ACCENT,     "accent",     "ACCNT", "Accent",       0.0f,  1.0f,   0.01f,  0.40f,  DRUM_FMT_PCT },
     { DRUM_PARAM_HUMAN,      "human",      "HUMAN", "Humanize",     0.0f,  1.0f,   0.01f,  0.18f,  DRUM_FMT_PCT },
     { DRUM_PARAM_DRIFT,      "drift",      "DRIFT", "Tone Drift",   0.0f,  1.0f,   0.01f,  0.15f,  DRUM_FMT_PCT },
-    { DRUM_PARAM_GRIT,       "grit",       "GRIT",  "Grit / Crush", 0.0f,  1.0f,   0.01f,  0.10f,  DRUM_FMT_PCT },
+    { DRUM_PARAM_GRIT,       "grit",       "GRIT",  "Grit / Crush", 0.0f,  1.0f,   0.01f,  0.0f,   DRUM_FMT_PCT },
     { DRUM_PARAM_RAND,       "rand",       "RAND",  "Randomizer",   0.0f,  100.0f, 1.0f,   0.0f,   DRUM_FMT_SEED }
 };
 
@@ -107,7 +108,7 @@ static const float model_core_defaults[DRUM_MODEL_COUNT][14] = {
     { 240.0f, 18.0f, 0.055f, 0.68f, 0.88f, 0.54f, 0.25f, 0.64f, 0.32f, 0.32f,  0.74f, 0.18f,  0.62f, 0.50f }
 };
 
-void drum_model_defaults(int model, float out[DRUM_PARAM_COUNT])
+ENGINE_COLD void drum_model_defaults(int model, float out[DRUM_PARAM_COUNT])
 {
     int i;
 
@@ -170,7 +171,7 @@ static float drum_round_steps(float v, float scale)
     return -(float)(int)(-v * scale + 0.5f) / scale;
 }
 
-void drum_randomize(int model, int step, float out[DRUM_PARAM_COUNT])
+ENGINE_COLD void drum_randomize(int model, int step, float out[DRUM_PARAM_COUNT])
 {
     drum_rng_t rng;
     float seed;

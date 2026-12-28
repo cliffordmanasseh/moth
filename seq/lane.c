@@ -39,7 +39,13 @@ static const seq_lane_step_t k_step_default = {
     .cents = 0,
 };
 
-void seq_lane_set_source(seq_lane_source_fn fn, void *user)
+#if defined(__GNUC__) && !defined(__clang__)
+#define LANE_COLD __attribute__((optimize("Os")))
+#else
+#define LANE_COLD
+#endif
+
+LANE_COLD void seq_lane_set_source(seq_lane_source_fn fn, void *user)
 {
     s_source = fn;
     s_source_user = user;
@@ -52,13 +58,13 @@ static inline int clamp_i(int v, int lo, int hi)
     return v;
 }
 
-void seq_lane_defaults(seq_lane_step_t *s)
+LANE_COLD void seq_lane_defaults(seq_lane_step_t *s)
 {
     if (!s) return;
     *s = k_step_default;
 }
 
-void seq_lane_pattern_defaults(seq_lane_pattern_t *p)
+LANE_COLD void seq_lane_pattern_defaults(seq_lane_pattern_t *p)
 {
     int lane, step;
 
@@ -76,34 +82,37 @@ void seq_lane_pattern_defaults(seq_lane_pattern_t *p)
             p->step[lane][step] = k_step_default;
 }
 
-static void seq_lane_sanitise(seq_lane_step_t *s)
+LANE_COLD static void seq_lane_sanitise(seq_lane_step_t *s)
 {
     if (!s) return;
     s->flags &= (uint8_t)(SEQ_LANE_FLAG_ON | SEQ_LANE_FLAG_LOCKED |
                           SEQ_LANE_FLAG_SAMPLE | SEQ_LANE_FLAG_LINK |
-                          SEQ_LANE_LINK_MASK);
+                          SEQ_LANE_LINK_MASK | SEQ_LANE_FLAG_EXTLEN);
     if (!(s->flags & SEQ_LANE_FLAG_LINK))
         s->flags &= (uint8_t)~SEQ_LANE_LINK_MASK;
     s->cents = (int16_t)clamp_i(s->cents, -SEQ_LANE_CENTS_MAX,
                                 SEQ_LANE_CENTS_MAX);
     s->note = (uint8_t)clamp_i(s->note, SEQ_LANE_NOTE_MIN, SEQ_LANE_NOTE_MAX);
     s->velocity = (uint8_t)clamp_i(s->velocity, 1, 127);
-    s->length = (uint8_t)clamp_i(s->length, 3, 255);   /* the STEP page range (P3) */
+    if (!(s->flags & SEQ_LANE_FLAG_EXTLEN)) {
+        s->length = (uint8_t)clamp_i(s->length, 3, 255);   /* legacy range */
+        s->action = (uint8_t)clamp_i(s->action, 0, SEQ_LANE_ACT_COUNT - 1);
+    }
     s->glide = (uint8_t)clamp_i(s->glide, 0,
-                                (s->flags & SEQ_LANE_FLAG_SAMPLE) ? 63 : 100);
+                                (s->flags & SEQ_LANE_FLAG_SAMPLE)
+                                    ? 63 : SEQ_GLIDE_MAX);
     s->ratchet = seq_lane_ratchet_pack(seq_lane_ratchet_count(s),
                                        seq_lane_ratchet_rate(s));
     s->rslope = (int8_t)clamp_i(s->rslope, -100, 100);
     s->rpitch = (int8_t)clamp_i(s->rpitch, -12, 12);
     s->nudge = (int8_t)clamp_i(s->nudge, -50, 50);
     s->chance = (uint8_t)clamp_i(s->chance, 0, 100);
-    s->action = (uint8_t)clamp_i(s->action, 0, SEQ_LANE_ACT_COUNT - 1);
     s->jump = (uint8_t)clamp_i(s->jump, 0, SEQ_LANE_MAX_STEPS - 1);
 }
 
 static uint16_t seq_lane_pool_owner(int index);
 
-void seq_lane_pattern_sanitise(seq_lane_pattern_t *p)
+LANE_COLD void seq_lane_pattern_sanitise(seq_lane_pattern_t *p)
 {
     int lane, step, page;
 
@@ -135,7 +144,7 @@ void seq_lane_pattern_sanitise(seq_lane_pattern_t *p)
 
 /* ---- the page pool ----------------------------------------------------- */
 
-void seq_lane_pool_init(void)
+LANE_COLD void seq_lane_pool_init(void)
 {
     memset(s_pool_used, 0, sizeof s_pool_used);
     memset(s_pool_owner, 0, sizeof s_pool_owner);
@@ -148,7 +157,7 @@ static inline uint16_t seq_lane_pool_owner(int index)
     return s_pool_owner[index];
 }
 
-static int seq_lane_pool_alloc(int pages)
+LANE_COLD static int seq_lane_pool_alloc(int pages)
 {
     int start = -1, run = 0, i;
 
@@ -179,7 +188,7 @@ static int seq_lane_pool_alloc(int pages)
     return -1;
 }
 
-static void seq_lane_pool_free(int base, int pages, uint16_t grant)
+LANE_COLD static void seq_lane_pool_free(int base, int pages, uint16_t grant)
 {
     int i;
 
@@ -192,7 +201,7 @@ static void seq_lane_pool_free(int base, int pages, uint16_t grant)
     }
 }
 
-int seq_lane_pool_used(void)
+LANE_COLD int seq_lane_pool_used(void)
 {
     int n = 0;
 
@@ -210,7 +219,7 @@ seq_lane_step_t *seq_lane_pool_page(int base, int index)
     return &s_pool[base + index - 1].cell[0][0];
 }
 
-int seq_lane_pattern_resize(seq_lane_pattern_t *p, int steps)
+LANE_COLD int seq_lane_pattern_resize(seq_lane_pattern_t *p, int steps)
 {
     int want_pages, keep_pages, i;
 
@@ -273,7 +282,7 @@ int seq_lane_pattern_resize(seq_lane_pattern_t *p, int steps)
     return steps;
 }
 
-void seq_lane_pattern_release(seq_lane_pattern_t *p)
+LANE_COLD void seq_lane_pattern_release(seq_lane_pattern_t *p)
 {
     if (!p) return;
     if (p->page_base >= 0 && p->pages > 1 && p->grant != 0u)
@@ -343,7 +352,7 @@ uint32_t seq_lane_ratch_rate_ticks(int rate)
     return k_ratch_ticks[rate];
 }
 
-const char *seq_lane_ratch_rate_name(int rate)
+LANE_COLD const char *seq_lane_ratch_rate_name(int rate)
 {
     if (rate < 0 || rate >= (int)SEQ_RATCH_RATE_COUNT) rate = SEQ_RATCH_AUTO;
     return k_ratch_names[rate];
@@ -357,7 +366,7 @@ uint32_t seq_lane_zoom_ticks(int zoom)
     return ticks[zoom];
 }
 
-const char *seq_lane_playhead_name(int mode)
+LANE_COLD const char *seq_lane_playhead_name(int mode)
 {
     static const char *const names[SEQ_PH_COUNT] = {
         "FWD", "REV", "PING", "PING+", "ODD/EVN", "IN-OUT", "OUT-IN",
@@ -366,6 +375,136 @@ const char *seq_lane_playhead_name(int mode)
 
     if ((unsigned)mode >= (unsigned)SEQ_PH_COUNT) mode = SEQ_PH_FWD;
     return names[mode];
+}
+
+int seq_lane_length_32(const seq_lane_step_t *s)
+{
+    if (!s) return SEQ_LANE_LEN32_DEF;
+    if (s->flags & SEQ_LANE_FLAG_EXTLEN) {
+        uint32_t raw = (((uint32_t)(s->action >> SEQ_LANE_LENHI_SHIFT)) << 8) |
+                       (uint32_t)s->length;
+        return (int)(raw + 1u);
+    }
+    if (s->length <= 200u) {
+        int v = ((int)s->length * 32 + 50) / 100;
+        return v < 1 ? 1 : v;
+    }
+    if (s->length == 255u) return 64 * 32;
+    return ((int)s->length - 198) * 32;
+}
+
+LANE_COLD void seq_lane_set_length_32(seq_lane_step_t *s, int len32)
+{
+    uint32_t raw;
+
+    if (!s) return;
+    len32 = clamp_i(len32, SEQ_LANE_LEN32_MIN, SEQ_LANE_LEN32_MAX);
+    if (len32 == SEQ_LANE_LEN32_DEF) {
+        /* Default 3/4 ST stays byte-identical to v0.5.5 k_step_default (75%). */
+        s->flags &= (uint8_t)~SEQ_LANE_FLAG_EXTLEN;
+        s->action &= SEQ_LANE_ACT_MASK;
+        s->length = 75u;
+        return;
+    }
+    raw = (uint32_t)(len32 - 1);
+    s->flags |= SEQ_LANE_FLAG_EXTLEN;
+    s->length = (uint8_t)(raw & 0xFFu);
+    s->action = (uint8_t)((s->action & SEQ_LANE_ACT_MASK) |
+                          ((raw >> 8) << SEQ_LANE_LENHI_SHIFT));
+}
+
+uint32_t seq_lane_length_ticks(const seq_lane_step_t *s, uint32_t step_ticks)
+{
+    uint32_t ticks;
+
+    if (!s || step_ticks == 0u) return 1u;
+    if (s->flags & SEQ_LANE_FLAG_EXTLEN) {
+        uint32_t len32 = (uint32_t)seq_lane_length_32(s);
+
+        ticks = (step_ticks * len32 + 16u) / 32u;
+    } else if (s->length <= 200u) {
+        ticks = (step_ticks * (uint32_t)s->length) / 100u;
+    } else {
+        uint32_t mult = (s->length == 255u) ? 64u : (uint32_t)(s->length - 198u);
+
+        ticks = step_ticks * mult;
+    }
+    if (ticks < 1u) ticks = 1u;
+    if (ticks > 65535u) ticks = 65535u;
+    return ticks;
+}
+
+int seq_lane_is_tie(const seq_lane_step_t *s)
+{
+    if (!s) return 0;
+    if (s->flags & SEQ_LANE_FLAG_EXTLEN) return seq_lane_length_32(s) > 32;
+    return s->length > 100u;
+}
+
+/* Beat-synced glide stops (101..113): indices 0..9 are quarter-step counts
+ * (1..48 = 1/4 ST .. 12 ST); 10..12 are fixed 4/4 bars (384, 768, 1536 ticks). */
+static const uint8_t k_glide_sync_q[10] = {
+    1, 2, 4, 6, 8, 12, 16, 24, 32, 48
+};
+static const uint16_t k_glide_bar_ticks[3] = { 384, 768, 1536 };
+static const char *const k_glide_sync_names[SEQ_GLIDE_SYNC_COUNT] = {
+    "1/4 ST", "1/2 ST", "1 ST", "1.5 ST", "2 ST", "3 ST", "4 ST",
+    "6 ST", "8 ST", "12 ST", "1 BAR", "2 BARS", "4 BARS"
+};
+
+LANE_COLD const char *seq_lane_glide_sync_name(int glide)
+{
+    int idx = glide - SEQ_GLIDE_SYNC_BASE;
+
+    if (idx < 0 || idx >= SEQ_GLIDE_SYNC_COUNT) return "OFF";
+    return k_glide_sync_names[idx];
+}
+
+uint32_t seq_lane_glide_ticks(int glide, uint32_t step_ticks)
+{
+    int idx = glide - SEQ_GLIDE_SYNC_BASE;
+    uint32_t ticks;
+
+    if (idx < 0 || idx >= SEQ_GLIDE_SYNC_COUNT) return 0u;
+    if (idx >= 10) return (uint32_t)k_glide_bar_ticks[idx - 10];
+    if (step_ticks == 0u) step_ticks = 24u;
+    ticks = (step_ticks * (uint32_t)k_glide_sync_q[idx] + 2u) / 4u;
+    return ticks < 1u ? 1u : ticks;
+}
+
+uint16_t seq_lane_glide_ms(int glide, uint32_t step_ticks, uint32_t bpm_milli)
+{
+    uint32_t ticks, ms;
+
+    if (glide <= 0) return 0u;
+    if (glide <= SEQ_GLIDE_MS_MAX) return (uint16_t)((uint32_t)glide * 10u);
+    if (glide > SEQ_GLIDE_MAX) glide = SEQ_GLIDE_MAX;
+    ticks = seq_lane_glide_ticks(glide, step_ticks);
+    if (ticks == 0u) return 0u;
+    if (bpm_milli < 20000u || bpm_milli > 300000u) bpm_milli = 120000u;
+    /* 1 beat = 96 ticks = 60,000,000 / bpm_milli ms -> 625,000 / bpm_milli ms/tick.
+     * Max ticks = 1536 -> 1536 * 625,000 = 960,000,000 < 2^32 (pure 32-bit udiv). */
+    ms = (ticks * 625000u + bpm_milli / 2u) / bpm_milli;
+    if (ms < 1u) ms = 1u;
+    if (ms > 65535u) ms = 65535u;
+    return (uint16_t)ms;
+}
+
+LANE_COLD int seq_lane_glide_scale(int glide, int factor)
+{
+    int idx = glide - SEQ_GLIDE_SYNC_BASE;
+    int want, best, best_d, i;
+
+    if (factor < 2 || idx < 0 || idx >= 10) return glide;
+    want = (int)k_glide_sync_q[idx] * factor;
+    best = 9;
+    best_d = 9999;
+    for (i = 0; i < 10; i++) {
+        int d = (int)k_glide_sync_q[i] - want;
+        if (d < 0) d = -d;
+        if (d < best_d) { best_d = d; best = i; }
+    }
+    return SEQ_GLIDE_SYNC_BASE + best;
 }
 
 int seq_lane_prev_on(const seq_lane_pattern_t *p, int lane, int step)

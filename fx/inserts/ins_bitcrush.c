@@ -12,7 +12,7 @@ void fx_ins_bitcrush_prepare(fx_track_insert_t *ins, const float *p, int n)
     ins->p[1] = 1.0f / levels;
     ins->p[2] = ins_clampf(ins_pv(p, n, 2, 0.0f) * 0.01f, 0.0f, 0.5f);
     ins->p[3] = ins_clampf(ins_pv(p, n, 3, 0.0f) * 0.01f, 0.0f, 0.5f);
-    ins->p[4] = dsp_lut_exp2(-4.0f * ds);            /* 1 .. 1/16 */
+    ins->p[4] = dsp_lut_exp2(-6.0f * ds);            /* 1 .. 1/64 */
     ins->p[5] = ins_onepole(ins_pv(p, n, 5, 12000.0f));
 }
 

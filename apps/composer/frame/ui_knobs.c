@@ -9,7 +9,6 @@
 #include "step_lane.h"
 #include "gen_board.h"
 
-#include <ctype.h>
 #include <math.h>
 #include "ui/ui_fmt.h"
 #include <string.h>
@@ -37,65 +36,13 @@ int ui_knob_is_fixed(int knob)
 static float clamp01(float v)
 {
     if (!(v >= 0.0f)) return 0.0f;   /* also maps NaN ("no value") to 0 */
-    if (v > 1.0f) return 1.0f;
-    return v;
-}
-
-static int clamp_int(int v, int lo, int hi)
-{
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
-}
-
-static void slot_clear(ui_knob_slot_t *s)
-{
-    if (!s) return;
-    memset(s, 0, sizeof *s);
-    ui_snprintf(s->label, sizeof s->label, "-");
-    ui_snprintf(s->value, sizeof s->value, "-");
-    s->norm = 0.0f;
-    s->mapped = 0;
-    s->field = -1;
-}
-
-static void slot_set_field(ui_knob_slot_t *s, const char *label,
-                           const char *value, float norm, int field)
-{
-    int i;
-    if (!s) return;
-    memset(s, 0, sizeof *s);
-    if (label && label[0]) {
-        for (i = 0; i < (int)sizeof(s->label) - 1 && label[i]; i++) {
-            unsigned char ch = (unsigned char)label[i];
-            if (ch == '_') ch = ' ';
-            else ch = (unsigned char)toupper(ch);
-            s->label[i] = (char)ch;
-        }
-        s->label[i] = '\0';
-    } else {
-        ui_snprintf(s->label, sizeof s->label, "-");
-    }
-    ui_snprintf(s->value, sizeof s->value, "%s",
-             (value && value[0]) ? value : "-");
-    s->norm = clamp01(norm);
-    s->mapped = 1;
-    s->field = (int8_t)field;
+    return ui_mode_clampf(v, 0.0f, 1.0f);
 }
 
 static void slot_set(ui_knob_slot_t *s, const char *label,
                      const char *value, float norm)
 {
-    slot_set_field(s, label, value, norm, -1);
-}
-
-static void fmt_fixed1(char *out, size_t cap, float v)
-{
-    int neg = v < 0.0f;
-    float av = neg ? -v : v;
-    int t = (int)(av * 10.0f + 0.5f);
-    if (t == 0) neg = 0;
-    ui_snprintf(out, cap, "%s%d.%d", neg ? "-" : "", t / 10, t % 10);
+    ui_knob_slot_set(s, label, value, clamp01(norm), -1);
 }
 
 /* A discrete parameter whose unit string lists alternatives
@@ -156,7 +103,7 @@ void ui_knob_fmt_eng_val(char *out, size_t cap,
             ui_snprintf(out, cap, "%d", iv);
             return;
         }
-        fmt_fixed1(out, cap, val);
+        ui_snprintf(out, cap, "%.1D", ui_fix(val, 1));
         return;
     }
     if (strcmp(u, "Hz") == 0) {
@@ -258,7 +205,7 @@ static proj_pattern_t *active_pat_of(ui_ctx_t *c)
 {
     int tr;
     if (!c || !c->p) return NULL;
-    tr = clamp_int(c->track, 0, PROJ_TRACKS - 1);
+    tr = ui_mode_clamp(c->track, 0, PROJ_TRACKS - 1);
     return proj_pattern(c->p, tr, (int)c->p->track[tr].active);
 }
 
@@ -306,7 +253,7 @@ static void step_mix_param(ui_ctx_t *c, int tr, int which, int delta_steps,
     if (which == 0) { /* LEVEL */
         float n = clamp01(get_mix_level(c, tr) / MIX_LEVEL_FULL + d);
         float vol = n * MIX_LEVEL_FULL;
-        int tv = clamp_int((int)(n * 127.0f + 0.5f), 0, 127);
+        int tv = ui_mode_clamp((int)(n * 127.0f + 0.5f), 0, 127);
         composer_undo_push_track(tr, 0u, "LEVEL");
         /* apply_audibility() does not mark the project like set_mix(). */
         if (s_env && s_env->mark_dirty) s_env->mark_dirty();
@@ -364,11 +311,15 @@ void ui_frame_knob_fill(const ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
     if (s_env && s_env->get_bpm_milli) {
         bpm = (float)s_env->get_bpm_milli() * 0.001f;
     }
-    /* Shift + knob 6 is unassigned (the old SWING knob is gone). */
+    /* Shift + knob 6 is unassigned (the old SWING knob is gone).  Always
+     * clear out[5] under Shift so callers passing an uninitialised stack
+     * buffer never inherit garbage into K6. */
     if (!shift) {
         float bn = ui_knob_norm_range(bpm, MOTH_TEMPO_MIN, MOTH_TEMPO_MAX);
         ui_snprintf(vbuf, sizeof vbuf, "%d BPM", (int)(bpm + 0.5f));
         slot_set(&out[5], "TEMPO", vbuf, bn);
+    } else {
+        ui_knob_slot_clear(&out[5]);
     }
     /* The frame's fixed pair is never a randomize target: master volume,
      * tempo and cue are global and unsafe to draw. */
@@ -382,7 +333,7 @@ int ui_frame_knob_turn(ui_ctx_t *c, int knob, int delta_steps, int shift)
     if (knob == 0) {
         if (shift) {
             if (s_env && s_env->cue_level) {
-                int cl = clamp_int((int)*s_env->cue_level + delta_steps, 0, 100);
+                int cl = ui_mode_clamp((int)*s_env->cue_level + delta_steps, 0, 100);
                 *s_env->cue_level = (uint8_t)cl;
             }
         } else {
@@ -443,22 +394,41 @@ static void gen_undo_cb(void *user, const proj_pattern_t *pat)
         s_env->push_undo_pat(tr, (proj_pattern_t *)pat, 0u, "GEN");
 }
 
+static void step_multi_undo_cb(void *user, const proj_pattern_t *pat)
+{
+    int tr = (int)(intptr_t)user - 1;
+
+    (void)pat;
+    if (s_env && s_env->push_undo_track)
+        s_env->push_undo_track(tr, 0u, "STEP MULTI");
+}
+
 int ui_step_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 {
-    int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
+    int tr = c ? ui_mode_clamp(c->track, 0, PROJ_TRACKS - 1) : 0;
     int is_sample = step_track_is_sample(c, tr);
     char vbuf[12];
 
     (void)shift;
     if (!out) return -1;
     if (gen_board_active(tr)) return gen_board_knob_map(tr, out);
-    for (int i = 0; i < 15; i++) slot_clear(&out[i]);
+    ui_knob_slot_init15(out);
     for (int p = 0; p < STEP_PARAM_COUNT; p++) {
-        int value = step_lane_value(tr, 0, 0, p);
+        const step_param_info_t *pi = step_param_info(p);
+        int mixed = 0;
+        int value = step_lane_sel_value(tr, p, &mixed);
 
-        step_lane_format(vbuf, sizeof vbuf, p, value, is_sample);
-        slot_set_field(&out[p], step_param_label(p, is_sample), vbuf,
-                       step_lane_norm(p, value, is_sample), p);
+        if (mixed)
+            ui_snprintf(vbuf, sizeof vbuf, "MIXED");
+        else
+            step_lane_format(vbuf, sizeof vbuf, p, value, is_sample);
+        ui_knob_slot_set(&out[p], step_param_label(p, is_sample), vbuf,
+                         clamp01(step_lane_norm(p, value, is_sample)), p);
+        out[p].min = (p == STEP_PARAM_GLIDE && is_sample) ? 1.0f : (float)pi->min;
+        out[p].max = (p == STEP_PARAM_GLIDE && is_sample) ? 64.0f : (float)pi->max;
+        out[p].step = 1.0f;
+        out[p].kind = (pi->kind == STEP_KIND_DISCRETE)
+                      ? UI_CELL_DISCRETE : UI_CELL_CONTINUOUS;
     }
     return 0;
 }
@@ -474,17 +444,17 @@ int ui_step_knob_disc(int knob, int shift)
      * per detent, so they use the same one-detent pickup rule. */
     if (s_env && s_env->st && gen_board_active(s_env->st->track))
         return gen_board_knob_discrete(s_env->st->track, knob);
-    return step_param_info(knob)->kind != STEP_KIND_RANGE ||
-           knob == STEP_PARAM_STEPS;
+    return step_param_info(knob)->kind == STEP_KIND_DISCRETE;
 }
 
 int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
 {
     composer_ui_state_t *st = s_env ? s_env->st : NULL;
-    int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
+    int tr = c ? ui_mode_clamp(c->track, 0, PROJ_TRACKS - 1) : 0;
     int is_sample = step_track_is_sample(c, tr);
+    int fine = c ? (c->fine != 0) : 0;
     proj_pattern_t *pat = active_pat_of(c);
-    int value, next, lane = -1, step = -1;
+    int sel_cnt;
 
     if (knob < 0 || knob >= STEP_PARAM_COUNT || delta_steps == 0) return 0;
     if (gen_board_active(tr)) {
@@ -495,19 +465,22 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
                                  (void *)(intptr_t)(tr + 1));
         if (!changed) return 0;
         if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
-        if (s_env && s_env->live_shape) s_env->live_shape(tr);
+        if ((knob == STEP_PARAM_STEPS || knob == STEP_PARAM_ZOOM) &&
+            s_env && s_env->live_shape)
+            s_env->live_shape(tr);
         if (st) step_lane_publish(st, tr, -1);
         return 1;
     }
-    value = step_lane_value(tr, 0, 0, knob);
-    next = step_lane_step_value(knob, value, delta_steps, shift, is_sample);
-    if (next == value) return 0;
     if (knob == STEP_PARAM_ZOOM) {
         /* ZOOM is a view; only a refine (zooming finer than the pattern's
          * step rate) or an empty pattern's new rate rewrites the pattern,
          * and only that is an undo step. */
+        int value = step_lane_value(tr, 0, 0, knob);
+        int next = step_lane_step_value_ex(knob, value, delta_steps, shift,
+                                           fine, is_sample);
         int rewrites = 0;
 
+        if (next == value) return 0;
         if (step_lane_zoom_target(tr, next, &rewrites) < 0) return 0;
         if (!rewrites) {
             /* A view change: nothing to sync, save or undo. */
@@ -517,16 +490,35 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
         }
         if (s_env && s_env->push_undo_track)
             s_env->push_undo_track(tr, 0u, "ZOOM");
+        if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
+        if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
+        if ((knob == STEP_PARAM_STEPS || knob == STEP_PARAM_ZOOM) &&
+            s_env && s_env->live_shape)
+            s_env->live_shape(tr);
+        if (st) step_lane_publish(st, tr, -1);
+        return 1;
     }
-    if (step_lane_selected(tr, &lane, &step) && s_env &&
-        s_env->push_undo_track) {
-        s_env->push_undo_track(tr, 0u, "STEP LOCK");
+    sel_cnt = step_lane_sel_count(tr);
+    if (sel_cnt <= 1) {
+        int value = step_lane_sel_value(tr, knob, NULL);
+        int next = step_lane_step_value_ex(knob, value, delta_steps, shift,
+                                           fine, is_sample);
+        if (next == value) return 0;
+        if (sel_cnt == 1 && !step_param_info(knob)->global &&
+            s_env && s_env->push_undo_track)
+            s_env->push_undo_track(tr, 0u, "STEP LOCK");
+        if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
+    } else {
+        step_lane_undo_fn undo = (!step_param_info(knob)->global && s_env &&
+                                  s_env->push_undo_track)
+                                     ? step_multi_undo_cb : NULL;
+        if (!step_lane_apply_delta(tr, pat, knob, delta_steps, shift, fine,
+                                   is_sample, undo, (void *)(intptr_t)(tr + 1)))
+            return 0;
     }
-    (void)lane;
-    (void)step;
-    if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
     if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
-    if (s_env && s_env->live_shape) s_env->live_shape(tr);
+    if (knob == STEP_PARAM_STEPS && s_env && s_env->live_shape)
+        s_env->live_shape(tr);
     if (st) step_lane_publish(st, tr, -1);
     return 1;
 }
@@ -541,20 +533,20 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
 int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 {
     composer_ui_state_t *st = s_env ? s_env->st : NULL;
-    int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
+    int tr = c ? ui_mode_clamp(c->track, 0, PROJ_TRACKS - 1) : 0;
     int tt = track_engine_of(c, tr);
     proj_pattern_t *pat = active_pat_of(c);
-    int li = st ? clamp_int((int)st->autom_lane, 0, PROJ_LANES - 1) : 0;
+    int li = st ? ui_mode_clamp((int)st->autom_lane, 0, PROJ_LANES - 1) : 0;
     proj_lane_t *lane = pat ? proj_lane_get(pat, li) : NULL;
     char vbuf[16], lbuf[24];
 
     (void)shift;   /* Shift is a bigger step, never a second layer. */
     if (!out) return -1;
-    for (int i = 0; i < 15; i++) slot_clear(&out[i]);
+    ui_knob_slot_init15(out);
 
     ui_snprintf(vbuf, sizeof vbuf, "L%02d", li + 1);
-    slot_set_field(&out[1], "LANE", vbuf, (float)li / (float)(PROJ_LANES - 1),
-                   0);
+    ui_knob_slot_set(&out[1], "LANE", vbuf,
+                     (float)li / (float)(PROJ_LANES - 1), 0);
 
     {
         int kd = 0;
@@ -570,9 +562,9 @@ int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
             (void)composer_autom_dest_at(tt, didx, &kd, &ad, NULL);
         }
         (void)composer_autom_dest_label(tt, kd, ad, lbuf, sizeof lbuf);
-        slot_set_field(&out[2], "DEST", lbuf,
-                       dcnt > 1 ? (float)didx / (float)(dcnt - 1) : 0.0f,
-                       1);
+        ui_knob_slot_set(&out[2], "DEST", lbuf,
+                         dcnt > 1 ? (float)didx / (float)(dcnt - 1) : 0.0f,
+                         1);
     }
 
     {
@@ -580,9 +572,9 @@ int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
         int rv = (res >= 1 && res <= PROJ_LANE_RES_COUNT)
                  ? res : PROJ_LANE_RES_DEFAULT;
 
-        slot_set_field(&out[3], "RES", composer_autom_res_name(res),
-                       (float)(rv - 1) / (float)(PROJ_LANE_RES_COUNT - 1),
-                       2);
+        ui_knob_slot_set(&out[3], "RES", composer_autom_res_name(res),
+                         (float)(rv - 1) / (float)(PROJ_LANE_RES_COUNT - 1),
+                         2);
     }
 
     if (pat) {
@@ -591,8 +583,8 @@ int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
         if (bars < 1) bars = 1;
         ui_snprintf(vbuf, sizeof vbuf, "%d %s", bars,
                     bars == 1 ? "BAR" : "BARS");
-        slot_set_field(&out[4], "LENGTH", vbuf,
-                       (float)(bars - 1) / 15.0f, 4);
+        ui_knob_slot_set(&out[4], "LENGTH", vbuf,
+                         (float)(bars - 1) / 15.0f, 4);
     }
 
     return 0;
@@ -601,10 +593,10 @@ int ui_autom_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 int ui_autom_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
 {
     composer_ui_state_t *st = s_env ? s_env->st : NULL;
-    int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
+    int tr = c ? ui_mode_clamp(c->track, 0, PROJ_TRACKS - 1) : 0;
     int tt = track_engine_of(c, tr);
     proj_pattern_t *pat = active_pat_of(c);
-    int li = st ? clamp_int((int)st->autom_lane, 0, PROJ_LANES - 1) : 0;
+    int li = st ? ui_mode_clamp((int)st->autom_lane, 0, PROJ_LANES - 1) : 0;
     proj_lane_t *lane = pat ? proj_lane_get(pat, li) : NULL;
 
     (void)shift;   /* Shift is a bigger step, never a second layer. */
@@ -613,7 +605,7 @@ int ui_autom_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
     switch (knob) {
     case 1:
         if (!st) return 0;
-        st->autom_lane = (uint8_t)clamp_int(li + delta_steps, 0, PROJ_LANES - 1);
+        st->autom_lane = (uint8_t)ui_mode_clamp(li + delta_steps, 0, PROJ_LANES - 1);
         if (pat) composer_autom_sync_view(st, pat, 0u);
         return 1;
     case 2: {
@@ -678,13 +670,13 @@ int ui_autom_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
 
 int ui_mix_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 {
-    int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
+    int tr = c ? ui_mode_clamp(c->track, 0, PROJ_TRACKS - 1) : 0;
     char vbuf[16];
     float lvl, sa, sb, pan;
 
     (void)shift;   /* Shift is the 10% step, never a second layer. */
     if (!out) return -1;
-    for (int i = 0; i < 15; i++) slot_clear(&out[i]);
+    ui_knob_slot_init15(out);
 
     /* MIX owns all fifteen cells (app_knobs.c u1_core_knobs), so the frame
      * does not put VOL/TEMPO back.  Four cells are live in Row 1 Col 1..4 =
@@ -727,7 +719,7 @@ int ui_mix_knob_map(ui_ctx_t *c, int shift, ui_knob_slot_t out[15])
 int ui_mix_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
 {
     composer_ui_state_t *st = s_env ? s_env->st : NULL;
-    int tr = c ? clamp_int(c->track, 0, PROJ_TRACKS - 1) : 0;
+    int tr = c ? ui_mode_clamp(c->track, 0, PROJ_TRACKS - 1) : 0;
 
     if (delta_steps == 0) return 0;
 
@@ -752,6 +744,8 @@ int ui_mix_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
     case 4: {   /* SENDS PRE / POST fader: a turn up = POST, down = PRE */
         uint8_t post = delta_steps > 0 ? 1u : 0u;
 
+        composer_undo_push_track(tr, 0u, "SEND FADER");
+        if (s_env && s_env->mark_dirty) s_env->mark_dirty();
         if (c && c->p) c->p->track[tr].send_post = post;
         if (s_env && s_env->set_mix)
             s_env->set_mix(tr, CMD_DOMAIN_SEND_POST, (float)post);

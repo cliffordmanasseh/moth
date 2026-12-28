@@ -63,11 +63,11 @@ static int stepgen_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_stepgen = {
-    "stepgen", "STEP-GEN", "LOGIC", "Conditional logic & clock gates",
+    "STEP-GEN",
     {
         stepgen_ugen_params[0], stepgen_ugen_params[1], stepgen_ugen_params[2],
         stepgen_ugen_params[3], stepgen_ugen_params[4], stepgen_ugen_params[5],
         stepgen_ugen_params[6]
     },
-    stepgen_fill, NULL
+    stepgen_fill
 };

@@ -67,4 +67,12 @@
  * path; the integration report records the tradeoff. */
 #define ENGINE_FLASHFUNC
 
+/* Cold boot/UI/persistence helpers compiled for size on ARM (no section or
+ * RAM-tier change). */
+#if defined(__arm__)
+#define ENGINE_COLD __attribute__((optimize("Os")))
+#else
+#define ENGINE_COLD
+#endif
+
 #endif

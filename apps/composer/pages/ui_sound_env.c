@@ -107,6 +107,22 @@ void ui_sound_fm_xy_step(ui_ctx_t *c, int delta, int coarse)
     ui_sound_s.xy_active[c->track] = 1;
 }
 
+void ui_sound_fm_xy_reset(ui_ctx_t *c)
+{
+    float lv[4];
+    int ops;
+    uint8_t carriers = fm_levels_read(c, lv, &ops);
+
+    if (ops <= 0) return;
+    if (!ui_sound_s.xy_active[c->track])
+        memcpy(ui_sound_s.xy_base[c->track], lv, sizeof lv);
+    memcpy(lv, ui_sound_s.xy_base[c->track], sizeof lv);
+    fm_xy_scale(lv, ops, carriers, 0.5f);
+    fm_xy_write(c, lv, ops);
+    ui_sound_s.xy_x[c->track] = fm_xy_share(lv, ops, carriers);
+    ui_sound_s.xy_active[c->track] = 1;
+}
+
 /* An algorithm change with an active macro: the stored share is applied
  * to the new carrier/modulator split, keeping the level pool. */
 static void fm_xy_reapply(ui_ctx_t *c)
@@ -386,7 +402,7 @@ int ui_sound_env_field_param(int type, int target, int field)
  * target-switched parameters hold the SELECTED target's values (the engine
  * mirrors them into its packed table), so a target switch loads the new
  * target's values into them. */
-static void smp_env_push(ui_ctx_t *c, int target)
+void ui_sound_smp_env_push(ui_ctx_t *c, int target)
 {
     int type = (int)ui_sound_track_of(c)->engine;
     int slot;
@@ -412,7 +428,7 @@ static void smp_env_push(ui_ctx_t *c, int target)
  * The engine also mirrors the set on note-on, but with nothing playing a
  * TRGT switch would reload the parameters from a table that never saw the
  * edit. */
-static void smp_param_to_table(ui_ctx_t *c, int target, int field, int id)
+void ui_sound_smp_param_to_table(ui_ctx_t *c, int target, int field, int id)
 {
     float v = ui_sound_value(c, id);
 
@@ -653,7 +669,7 @@ void ui_sound_env_field_step(ui_ctx_t *c, int target, int field,
             ui_sound_param_changed(c, id, ui_sound_value(c, id) >= 0.5f ? 0.0f : 1.0f);
         else
             ui_sound_step_value(c, id, delta, coarse);
-        if (smp) smp_param_to_table(c, target, field, id);
+        if (smp) ui_sound_smp_param_to_table(c, target, field, id);
         return;
     }
     if (field == ENVX_INVERT) {
@@ -710,6 +726,7 @@ void ui_sound_env_vel_step(ui_ctx_t *c, int source, int delta, int coarse)
     int dv, n;
 
     if (delta == 0 || ui_sound_env_engine_of(c) == ENV_NONE) return;
+    composer_undo_push_track(c->track, 0u, "ENV");
     dv = ui_sound_clamp_int(delta, -32, 32);
     v = ui_knob_step_to_default(old, 0.0f, ENVX_VEL_MAX, 0.0f,
                                 coarse ? ui_shift_step_frac(dv)
@@ -727,6 +744,62 @@ void ui_sound_env_vel_step(ui_ctx_t *c, int source, int delta, int coarse)
     ui_sound_env_commit(c);
 }
 
+void ui_sound_env_reset_cell(ui_ctx_t *c, int id)
+{
+    int eng = ui_sound_env_engine_of(c);
+    int tgt;
+    int field = -1;
+
+    if (!c || eng == ENV_NONE) return;
+    tgt = ui_sound_s.env_tgt[c->track];
+    if (id == SND_ENV_VEL) {
+        int src = ui_sound_clamp_int(c->hl - 10, 0, 3);
+
+        composer_undo_push_track(c->track, 0u, "ENV");
+        env_vel_set(c, src, 0.0f);
+        ui_sound_env_commit(c);
+        return;
+    }
+    if (id <= SND_ENV_A && id >= SND_ENV_R) {
+        static const int fld[4] = { ENVX_A, ENVX_D, ENVX_S, ENVX_R };
+
+        field = fld[SND_ENV_A - id];
+    } else if (id <= SND_ENV_PRE && id >= SND_ENV_INV) {
+        field = ui_sound_env_cell_field(c, id);
+    }
+    if (field < 0) return;
+    {
+        proj_track_t *tr = ui_sound_track_of(c);
+        int type = tr ? (int)tr->engine : -1;
+        int pid = ui_sound_env_field_param(type, tgt, field);
+
+        if (pid >= 0) {
+            param_desc_t d;
+
+            if (eng == ENV_SMP) smp_env_select(c, tgt);
+            if (ui_sound_desc_for(c, pid, &d) == 0) {
+                ui_sound_param_changed(c, pid, d.def);
+                if (eng == ENV_SMP && smp_switched(type))
+                    ui_sound_smp_param_to_table(c, tgt, field, pid);
+            }
+            return;
+        }
+    }
+    {
+        float lo, hi, def;
+
+        composer_undo_push_track(c->track, 0u, "ENV");
+        if (field == ENVX_INVERT) {
+            def = 0.0f;
+        } else {
+            ui_sound_env_field_range(eng, field, &lo, &hi);
+            def = env_field_default(field, lo);
+        }
+        ui_sound_env_ext_set(c, tgt, field, def);
+        ui_sound_env_commit(c);
+    }
+}
+
 /* TARGET: pick which envelope rows 1-2 edit.  Pure UI state; one detent is
  * one target. */
 void ui_sound_env_tgt_step(ui_ctx_t *c, int delta)
@@ -741,7 +814,7 @@ void ui_sound_env_tgt_step(ui_ctx_t *c, int delta)
     ui_sound_s.env_tgt[c->track] = (uint8_t)t;
     /* A target-switched engine (the sample engine's env_slot) follows the
      * selection, so the page's rows 1-2 read and write the new target. */
-    if (ui_sound_env_engine_of(c) == ENV_SMP) smp_env_push(c, t);
+    if (ui_sound_env_engine_of(c) == ENV_SMP) ui_sound_smp_env_push(c, t);
 }
 
 /* K14 RANDOM, FM: one knob step = one complete new FM patch (fm_random.h),
@@ -799,7 +872,52 @@ static void fm_random_go(ui_ctx_t *c)
      * INVERT are performance settings and stay untouched, the global
      * amp envelope and the velocity row are left alone, and a pitch
      * blip only ever sets its one target (OP1 PITCH, the fundamental
-     * carrier's sustained pitch, is never touched). */
+     * carrier's sustained pitch, is never touched).  Reset the packed
+     * table around preserved fields so cleared pitch targets return to
+     * true 0 ms decay/release without accumulating blips (sound-17). */
+    {
+        float pre[FMENV_TARGETS], str[FMENV_TARGETS], inv[FMENV_TARGETS];
+        float snap[FMENV_TARGETS][2], vel[4], op1p[4], gamp[4];
+        int op1p_on = 0, gamp_on = 0;
+
+        for (int ti = 0; ti < FMENV_TARGETS; ti++) {
+            pre[ti] = fm_env_get(t, ti, FMENV_PRE);
+            str[ti] = fm_env_get(t, ti, FMENV_STRETCH);
+            inv[ti] = fm_env_get(t, ti, FMENV_INVERT);
+            snap[ti][0] = fm_env_get(t, ti, FMENV_ATK_SNAP);
+            snap[ti][1] = fm_env_get(t, ti, FMENV_REL_SNAP);
+        }
+        for (op = 0; op < 4; op++) vel[op] = fm_env_get_op_vel(t, op);
+        for (j = 0; j < 4; j++) {
+            op1p[j] = fm_env_get(t, FMENV_OP1_PITCH, j);
+            gamp[j] = fm_env_get(t, FMENV_GLOBAL_AMP, j);
+            if (op1p[j] > 0.0f) op1p_on = 1;
+            if (gamp[j] > 0.0f) gamp_on = 1;
+        }
+        fm_env_reset(t);
+        for (int ti = 0; ti < FMENV_TARGETS; ti++) {
+            if (pre[ti] > 0.0f) fm_env_set(t, ti, FMENV_PRE, pre[ti]);
+            if (str[ti] != 1.0f) fm_env_set(t, ti, FMENV_STRETCH, str[ti]);
+            if (ti < FMENV_OP2_PITCH || ti == FMENV_GLOBAL_AMP) {
+                if (inv[ti] >= 0.5f) fm_env_set(t, ti, FMENV_INVERT, inv[ti]);
+            }
+            if (ti >= 4) {
+                if (snap[ti][0] != 0.5f)
+                    fm_env_set(t, ti, FMENV_ATK_SNAP, snap[ti][0]);
+                if (snap[ti][1] != 0.5f)
+                    fm_env_set(t, ti, FMENV_REL_SNAP, snap[ti][1]);
+            }
+        }
+        for (op = 0; op < 4; op++) {
+            if (vel[op] > 0.0f) fm_env_set_op_vel(t, op, vel[op]);
+        }
+        if (op1p_on) {
+            for (j = 0; j < 4; j++) fm_env_set(t, FMENV_OP1_PITCH, j, op1p[j]);
+        }
+        if (gamp_on) {
+            for (j = 0; j < 4; j++) fm_env_set(t, FMENV_GLOBAL_AMP, j, gamp[j]);
+        }
+    }
     for (op = 0; op < 4; op++) {
         fm_env_set(t, op, FMENV_ATK_SNAP, pat.atk_snap[op]);
         fm_env_set(t, op, FMENV_REL_SNAP, pat.rel_snap[op]);
@@ -939,11 +1057,14 @@ static void smp_rand_go(ui_ctx_t *c, int step)
         smp_env_set(t, SMP_ENV_PITCH, ENVX_INVERT, 0.0f);
     } else {
         smp_env_set(t, SMP_ENV_PITCH, ENVX_A, 0.0f);
+        smp_env_set(t, SMP_ENV_PITCH, ENVX_D, 0.0f);
         smp_env_set(t, SMP_ENV_PITCH, ENVX_S, 0.0f);
+        smp_env_set(t, SMP_ENV_PITCH, ENVX_R, 0.0f);
+        smp_env_set(t, SMP_ENV_PITCH, ENVX_HOLD, 0.0f);
         smp_env_set(t, SMP_ENV_PITCH, ENVX_INVERT, 0.0f);
     }
     /* Show the newly stored envelope of the target the page is editing. */
-    smp_env_push(c, ui_sound_s.env_tgt[t]);
+    ui_sound_smp_env_push(c, ui_sound_s.env_tgt[t]);
 }
 
 void ui_sound_env_random_step(ui_ctx_t *c, int delta)

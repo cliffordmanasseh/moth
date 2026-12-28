@@ -3,6 +3,10 @@
 
 #include <stddef.h>
 
+#if defined(__arm__)
+#pragma GCC optimize("Os")
+#endif
+
 int sd_retry_read(sd_retry_t *r, uint32_t lba, void *buf, int *downshifted)
 {
     int rc;

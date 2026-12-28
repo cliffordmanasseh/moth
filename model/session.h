@@ -146,10 +146,8 @@ typedef struct {
     uint8_t used;
     uint8_t kind;           /* proj_dest_kind_t                           */
     uint8_t res;            /* proj_lane_t.res (0 = 1/16)                 */
-    uint8_t has_default;
     uint16_t addr;
     uint16_t count;
-    float def;
     ses_auto_ev_t ev[SES_AUTO_EVENTS];
 } ses_auto_lane_t;
 

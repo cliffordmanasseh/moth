@@ -229,6 +229,56 @@ static void test_led_never_starves_ui_under_load(void)
     CHECK(saw_ui >= 2, "UI_BUILD is not starved by LED under slow loop");
 }
 
+static void test_playing_cadence_and_ui_retry(void)
+{
+    main_sched_t s;
+    main_sched_state_t st = { 0 };
+    uint32_t due;
+
+    /* Playing cadence: UI_BUILD runs every 33 ms (~30 Hz), not 100 ms. */
+    main_sched_init(&s, 60000u);
+    st.ui_play = true;
+    due = main_sched_poll(&s, 60032u, &st);
+    CHECK((due & MAIN_DUE_UI_BUILD) == 0u, "playing UI_BUILD waits at +32 ms");
+    /* At +33 ms LED is also due on the first tie, then UI_BUILD runs on the
+     * next pass at the same timestamp. */
+    due = main_sched_poll(&s, 60033u, &st);
+    if (due & MAIN_DUE_LED) due = main_sched_poll(&s, 60033u, &st);
+    CHECK((due & MAIN_DUE_UI_BUILD) != 0u, "playing UI_BUILD runs at +33 ms");
+
+    /* Prompt VSYNC retry: ui_retry runs at +4 ms regardless of ui_play/idle. */
+    main_sched_init(&s, 70000u);
+    st.ui_play = false;
+    st.ui_dirty = false;
+    st.ui_retry = true;
+    due = main_sched_poll(&s, 70003u, &st);
+    CHECK((due & MAIN_DUE_UI_BUILD) == 0u, "ui_retry waits at +3 ms");
+    due = main_sched_poll(&s, 70004u, &st);
+    CHECK((due & MAIN_DUE_UI_BUILD) != 0u, "ui_retry runs at +4 ms");
+
+    /* Sustained 1 s simulation while playing with dirty project (bg_active=false,
+     * ui_play=true): UI_BUILD ~30 Hz, LED ~30 Hz, BG ~20 Hz (not 9 Hz / 99 Hz). */
+    main_sched_init(&s, 80000u);
+    st.ui_play = true;
+    st.ui_retry = false;
+    st.ui_dirty = false;
+    st.led_dirty = false;
+    st.bg_active = false;
+    {
+        int ui_n = 0, led_n = 0, bg_n = 0;
+
+        for (uint32_t ms = 1u; ms <= 1000u; ms++) {
+            due = main_sched_poll(&s, 80000u + ms, &st);
+            if (due & MAIN_DUE_UI_BUILD) ui_n++;
+            if (due & MAIN_DUE_LED) led_n++;
+            if (due & MAIN_DUE_BG) bg_n++;
+        }
+        CHECK(ui_n >= 28 && ui_n <= 32, "playing UI_BUILD sustains ~30 Hz");
+        CHECK(led_n >= 28 && led_n <= 32, "playing LED sustains ~30 Hz");
+        CHECK(bg_n >= 18 && bg_n <= 22, "idle BG stays ~20 Hz while dirty");
+    }
+}
+
 int main(void)
 {
     test_cadence_and_single_heavy_cap();
@@ -237,6 +287,7 @@ int main(void)
     test_bg_yield_and_starvation_cap();
     test_uint32_wraparound();
     test_led_never_starves_ui_under_load();
+    test_playing_cadence_and_ui_retry();
     printf("test_main_sched: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

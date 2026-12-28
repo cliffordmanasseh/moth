@@ -103,19 +103,14 @@ typedef struct proj_lane_event_s {
     float value;            /* 0..1 normalised */
 } proj_lane_event_t;
 
+/* A lane with no events emits nothing: the parameter keeps its own value. */
 typedef struct proj_lane_s {
     uint8_t kind;           /* proj_dest_kind_t */
-    uint8_t legacy_interp;  /* retired STEP/RAMP byte: kept for the P2PT
-                             * layout, written 0, ignored on load */
-    uint8_t mute;
-    uint8_t lock;           /* ignore recording */
-    uint8_t has_default;    /* 0 = "don't touch" */
     uint8_t used;
     uint8_t sent_valid;
     uint8_t res;            /* 0 or 1..PROJ_LANE_RES_COUNT, see above */
     uint16_t addr;
     uint16_t count;
-    float def;
     float sent;             /* last value emitted (cleared on load) */
     proj_lane_event_t ev[PROJ_LANE_EVENTS];
 } proj_lane_t;
@@ -212,8 +207,13 @@ typedef struct proj_project_s {
 
 /* Bumped by every automation-lane edit (add/remove/event/clear/thin/touch).
  * The audio-side automation window watches it and refills on change. */
-extern volatile uint32_t proj_autom_rev;
+extern _Atomic uint32_t proj_autom_rev;
 extern _Atomic uint32_t proj_autom_busy_mask;
+/* Out-of-line atomic revision/busy helpers for control-context automation
+ * edits (avoid duplicating ldrex/strex loops across flash call sites). */
+void proj_autom_bump(void);
+uint32_t proj_autom_busy_enter(const void *ptr);
+void proj_autom_busy_leave(uint32_t mask);
 
 /* Two project buffers (SDRAM): the active one and the background-load one.
  * A setlist project switch loads into the back buffer and swaps pointers at
@@ -239,6 +239,13 @@ int proj_bg_done(void);
 int proj_bg_try_swap(uint32_t tick);    /* swaps only when done and tick%bar==0 */
 int proj_bg_try_swap_block(uint32_t prev_tick, uint32_t cur_tick);
 int proj_bg_try_swap_now(void);         /* swaps immediately when done */
+/* Main-context CUE finish helpers: take the staged MODS chunk pointer (still
+ * inside the caller's source buffer) and restore any staged P2RK rack chunk. */
+const void *proj_bg_take_mods(size_t *len_out);
+int proj_bg_has_rack(void);
+int proj_bg_apply_rack(void);
+int proj_bg_last_had_fx(void);
+int proj_bg_last_had_trkfx(void);
 
 /* Tracks / patterns. */
 proj_track_t *proj_track(proj_project_t *p, int track);

@@ -213,7 +213,7 @@ int main(void)
     CHECK(has(&dl, "DEST", NULL) && has(&dl, "RES", NULL) &&
           has(&dl, "BYPASS", NULL) && has(&dl, "LENGTH", NULL),
           "every value has a label");
-    CHECK(has_box(&dl, 12, 208), "the selected value box is white");
+    CHECK(has_box(&dl, 12, 204), "the selected value box is white");
     {
         static const char *const vals[5] = {
             "L03", "WAVE POS", "1/32", "OFF", "4 BARS"
@@ -222,8 +222,10 @@ int main(void)
         CHECK(count_onink(&dl, vals, 5) == 1,
               "exactly one value cell is inverted");
     }
-    CHECK(has(&dl, "PREV", NULL) && has(&dl, "PLAY", NULL) &&
-          has(&dl, "NEXT", NULL), "bottom keys are PREV/PLAY/NEXT");
+    /* bt_footer() owns PREV/PLAY/NEXT at y>=220; bt_render_autom() keeps
+     * its inverted label box strictly above it (ui-5). */
+    CHECK(has_box(&dl, 12, 219) && !has_box(&dl, 12, 223),
+          "selected label box stays above bt_footer (y<220)");
     CHECK(!has_hint(&dl), "no old hint text or destination index");
 
     render(&dl, -1, 1);

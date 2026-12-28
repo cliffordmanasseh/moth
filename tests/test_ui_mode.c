@@ -505,6 +505,58 @@ int main(int argc, char **argv)
         validate_and_dump(&dl, t, shots, "06_k2_knob_map", fb);
     }
 
+    /* pages-8: lowercase scale names in ui_mode_choice()/ui_mode_hero() must
+     * render non-empty uppercased hero text with valid glyphs (never blank). */
+    {
+        static const char *const scales[3] = { "major", "chromatic", "dorian b2" };
+        const char *err = NULL;
+        int found = 0;
+
+        ui_dl_init(&dl);
+        ui_frame_begin(&dl, t);
+        ui_mode_choice(&dl, t, "SCALE", scales, 3, 1);
+        for (int j = 0; j < dl.count; j++) {
+            const gfx_cmd_t *g = &dl.commands[j];
+            if (g->type == GFX_CMD_TEXT &&
+                strcmp(g->data.text.text, "CHROMATIC") == 0)
+                found = 1;
+        }
+        check(found, "pages-8: lowercase scale 'chromatic' renders uppercased hero");
+        check(ui_dl_validate_glyphs(&dl, &err),
+              err ? err : "pages-8: uppercased hero glyphs valid");
+    }
+
+    /* pages-15: MIX solo cap is emitted AFTER the vertical bar rect so the bar
+     * fill does not overpaint it. */
+    {
+        bt_mix_view_t v;
+        int bar_idx = -1, cap_idx = -1;
+
+        memset(&v, 0, sizeof v);
+        v.context = "T02";
+        v.level_val = "-6.0";
+        v.level_unit = "dB";
+        v.level_lbl = "LEVEL";
+        v.bar_h[0] = 64;
+        v.selected_track = 1;
+        v.solo_mask = 1u;
+        ui_dl_init(&dl);
+        bt_render_mix(&dl, t, &v);
+        for (int j = 0; j < dl.count; j++) {
+            const gfx_cmd_t *g = &dl.commands[j];
+            if (g->type != GFX_CMD_RECT) continue;
+            if (g->data.rect.x0 == 16 && g->data.rect.x1 == 28 &&
+                g->data.rect.y0 == 140 && g->data.rect.y1 == 204)
+                bar_idx = j;
+            if (g->data.rect.x0 == 16 && g->data.rect.x1 == 28 &&
+                g->data.rect.y0 == 140 && g->data.rect.y1 == 143 &&
+                g->role == UI_ROLE_INK)
+                cap_idx = j;
+        }
+        check(bar_idx >= 0 && cap_idx > bar_idx,
+              "pages-15: MIX solo cap is drawn after the bar fill");
+    }
+
     printf("test_ui_mode: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

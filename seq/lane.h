@@ -110,6 +110,54 @@ typedef struct {
 #define SEQ_LANE_FLAG_LINK   0x08u
 #define SEQ_LANE_LINK_SHIFT  4
 #define SEQ_LANE_LINK_MASK   0x70u
+/* Extended 13-bit note length (1..8192 in 1/32-step units, 1/32 ST..16 BARS):
+ * stored as (len32 - 1) across action[7:3] (high 5 bits) and length[7:0]
+ * (low 8 bits).  When clear (all v0.5.5 files), length uses the legacy
+ * 3..200% / 201..255 multi-step encoding verbatim. */
+#define SEQ_LANE_FLAG_EXTLEN 0x80u
+#define SEQ_LANE_ACT_MASK    0x07u
+#define SEQ_LANE_LENHI_SHIFT 3
+#define SEQ_LANE_LEN32_MIN   1
+#define SEQ_LANE_LEN32_MAX   8192
+#define SEQ_LANE_LEN32_DEF   24      /* 3/4 ST (matches legacy 75%) */
+
+/* Per-step glide split range (non-sample tracks):
+ *   0       = OFF
+ *   1..100  = 10..1000 ms (10 ms units, legacy v0.5.5 range)
+ *   101..113 = 13 tempo-synced divisions (1/4 ST .. 4 BARS) */
+#define SEQ_GLIDE_MS_MAX     100
+#define SEQ_GLIDE_SYNC_BASE  101
+#define SEQ_GLIDE_SYNC_COUNT 13
+#define SEQ_GLIDE_MAX        (SEQ_GLIDE_SYNC_BASE + SEQ_GLIDE_SYNC_COUNT - 1)
+
+static inline int seq_lane_action(const seq_lane_step_t *s)
+{
+    return s ? (int)(s->action & SEQ_LANE_ACT_MASK) : SEQ_LANE_ACT_PLAY;
+}
+
+static inline void seq_lane_set_action(seq_lane_step_t *s, int act)
+{
+    if (!s) return;
+    if (act < 0) act = 0;
+    if (act >= SEQ_LANE_ACT_COUNT) act = SEQ_LANE_ACT_COUNT - 1;
+    s->action = (uint8_t)((s->action & (uint8_t)~SEQ_LANE_ACT_MASK) |
+                          ((uint8_t)act & SEQ_LANE_ACT_MASK));
+}
+
+int seq_lane_length_32(const seq_lane_step_t *s);
+void seq_lane_set_length_32(seq_lane_step_t *s, int len32);
+uint32_t seq_lane_length_ticks(const seq_lane_step_t *s, uint32_t step_ticks);
+int seq_lane_is_tie(const seq_lane_step_t *s);
+
+static inline int seq_lane_glide_is_sync(int glide)
+{
+    return glide >= SEQ_GLIDE_SYNC_BASE && glide <= SEQ_GLIDE_MAX;
+}
+
+const char *seq_lane_glide_sync_name(int glide);
+uint32_t seq_lane_glide_ticks(int glide, uint32_t step_ticks);
+uint16_t seq_lane_glide_ms(int glide, uint32_t step_ticks, uint32_t bpm_milli);
+int seq_lane_glide_scale(int glide, int factor);
 
 /* The lane a step glides from through a link, or -1. */
 static inline int seq_lane_link_src(const seq_lane_step_t *s)

@@ -9,8 +9,10 @@
 
 #include <string.h>
 
+#include "model/session.h"
 #include "seq/gen_unified.h"
 #include "seq/lane.h"
+#include "seq/rng.h"
 #include "seq/seq.h"
 #include "seq/stepseq.h"
 
@@ -68,21 +70,35 @@ static int lanes_have_on(const seq_lane_pattern_t *pat)
 }
 
 /* The core's R-NOTE set is an absolute semitone mask; the project scale mask
- * is relative to its root, so rotate it once at bind. */
+ * is relative to its root, so rotate it once per block. */
 static uint16_t rotated_scale(const seq_t *s)
 {
     uint16_t mask = s ? s->scale.mask : 0u;
-    uint16_t out = 0u;
-    int root, i;
+    uint32_t m, r, out;
 
     if (!mask) return 0x0AB5u;      /* C major, the core's default */
-    root = s ? (int)s->scale.root % 12 : 0;
-    for (i = 0; i < 12; i++) {
-        int rel = (i - root + 12) % 12;
+    r = s->scale.root;
+    if (r >= 12u) r %= 12u;
+    m = (uint32_t)(mask & 0x0FFFu);
+    out = ((m << r) | (m >> (12u - r))) & 0x0FFFu;
+    return out ? (uint16_t)out : mask;
+}
 
-        if (mask & (uint16_t)(1u << rel)) out |= (uint16_t)(1u << i);
+/* Convert a global transport tick to a track's clip-relative tick so launched
+ * clips, song pattern transitions, and mid-clip unmutes align to
+ * (tick - clip_start) instead of the global clock. */
+static uint32_t clip_rel_tick(const proj_project_t *proj, int track,
+                              uint32_t tick)
+{
+    const ses_t *ses = proj_get_session();
+
+    if (ses && ses->live.attached && ses->live.p == proj &&
+        track >= 0 && track < SES_TRACKS) {
+        uint32_t origin = ses->tr.clip_start[track];
+
+        if (origin <= tick) return tick - origin;
     }
-    return out ? out : mask;
+    return tick;
 }
 
 /* --------------------------------------------------------------- emit ----- */
@@ -103,16 +119,17 @@ static void lane_emit(void *user, const seq_event_t *ev)
  * a rebind. */
 static void bind_track(step_play_t *sp, seq_la_t *la,
                        const proj_project_t *proj, int track, uint32_t tick,
-                       int transport)
+                       int transport, uint16_t proj_scale)
 {
     const seq_lane_pattern_t *pat = active_lanes(proj, track);
     /* R-NOTE picks from the project scale, or any semitone on a CHROM
      * track. */
     uint16_t mask = (proj && track >= 0 && track < PROJ_TRACKS &&
                      proj->track[track].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC)
-        ? 0x0FFFu : rotated_scale(la ? &la->seq : NULL);
+        ? 0x0FFFu : proj_scale;
 
     if (!sp || !la || !pat) return;
+    seq_stepseq_set_bpm_milli(&sp->ss[track], la->seq.bpm_milli);
     if (sp->bound[track] && sp->pat[track] == pat) {
         if (sp->scale_mask[track] != mask) {
             sp->ss[track].scale_mask = mask ? mask : 0x0AB5u;
@@ -120,6 +137,8 @@ static void bind_track(step_play_t *sp, seq_la_t *la,
         }
         if (sp->seed[track] != pat->seed) {
             sp->ss[track].seed = pat->seed;
+            sp->ss[track].rng_key =
+                seq_rng_key(pat->seed, sp->ss[track].track, 0u, 0u);
             sp->seed[track] = pat->seed;
         }
         return;
@@ -136,6 +155,7 @@ static void bind_track(step_play_t *sp, seq_la_t *la,
         cfg.scale_mask = mask;
         cfg.seed = pat->seed;
         seq_stepseq_bind(&sp->ss[track], pat, &cfg);
+        seq_stepseq_set_bpm_milli(&sp->ss[track], la->seq.bpm_milli);
     }
     sp->pat[track] = pat;
     sp->seed[track] = pat->seed;
@@ -144,7 +164,8 @@ static void bind_track(step_play_t *sp, seq_la_t *la,
     sp->last_tick[track] = tick;
     if (transport && sp->has_lane[track] &&
         !la->seq.track[track].cfg.mute) {
-        seq_stepseq_start(&sp->ss[track], tick, lane_emit, sp);
+        seq_stepseq_start(&sp->ss[track], clip_rel_tick(proj, track, tick),
+                          lane_emit, sp);
         sp->running[track] = 1;
     }
 }
@@ -155,10 +176,15 @@ void step_play_start(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
                      uint32_t block)
 {
     uint32_t tick;
+    uint16_t proj_scale;
     int t;
 
     if (!sp || !la) return;
-    tick = seq_la_block_tick(la, block);
+    /* Use the control-owned sequencer clock directly: reading tick_at_block
+     * for the live audio block races with audio DMA ISR preemption and with
+     * pre-reset snapshots, skipping step 0 whenever the block tick > 0. */
+    tick = la->seq.tick;
+    proj_scale = rotated_scale(&la->seq);
     sp->emit_la = la;
     sp->emit_block = block;
     sp->transport = 1;
@@ -166,13 +192,14 @@ void step_play_start(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
     for (t = 0; t < STEP_PLAY_TRACKS; t++) {
         sp->has_lane[t] = (uint8_t)lanes_have_on(active_lanes(proj, t));
         sp->check[t] = 0;
-        bind_track(sp, la, proj, t, tick, 1);
+        bind_track(sp, la, proj, t, tick, 1, proj_scale);
         /* bind_track() returns early when already bound to the active pattern
          * (e.g. after boot idle scan or STOP -> PLAY); start the lane clock
          * here at tick 0 so step 0 is never skipped. */
         if (!sp->running[t] && sp->has_lane[t] &&
             !la->seq.track[t].cfg.mute) {
-            seq_stepseq_start(&sp->ss[t], tick, lane_emit, sp);
+            seq_stepseq_start(&sp->ss[t], clip_rel_tick(proj, t, tick),
+                              lane_emit, sp);
             sp->running[t] = 1;
         }
         sp->last_tick[t] = tick;
@@ -217,13 +244,22 @@ int step_play_has_lane(const step_play_t *sp, int track)
     return sp->has_lane[track] != 0;
 }
 
+int step_play_track_step(const step_play_t *sp, int track)
+{
+    if (!sp || track < 0 || track >= STEP_PLAY_TRACKS) return -1;
+    if (!sp->running[track]) return -1;
+    return seq_stepseq_step(&sp->ss[track]);
+}
+
 void step_play_run(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
                    uint32_t block, uint32_t tick)
 {
+    uint16_t proj_scale;
     int rescan_trk = -1;
     int t;
 
     if (!sp || !la) return;
+    proj_scale = rotated_scale(&la->seq);
     sp->emit_la = la;
     sp->emit_block = block;
     sp->transport = (la->seq.running && sp->armed) ? 1u : 0u;
@@ -250,7 +286,8 @@ void step_play_run(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
             continue;
         }
         /* Bind first: the pattern pointer can change on a clip launch. */
-        bind_track(sp, la, proj, t, tick, sp->transport && sp->has_lane[t]);
+        bind_track(sp, la, proj, t, tick, sp->transport && sp->has_lane[t],
+                   proj_scale);
 
         if (!sp->transport) {
             if (sp->running[t]) {
@@ -269,13 +306,16 @@ void step_play_run(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
             continue;
         }
         if (!sp->running[t]) {
-            seq_stepseq_start(&sp->ss[t], tick, lane_emit, sp);
+            seq_stepseq_start(&sp->ss[t], clip_rel_tick(proj, t, tick),
+                              lane_emit, sp);
             sp->running[t] = 1;
             sp->last_tick[t] = tick;
-            continue;
         }
         {
-            int32_t d = (int32_t)(tick - sp->last_tick[t]);
+            /* seq_stepseq_advance() processes the half-open interval
+             * [ss->tick, ss->tick + d); advancing to tick + 1 fires events
+             * due at `tick` on the first block at `tick` (0-tick lag). */
+            int32_t d = (int32_t)((tick + 1u) - sp->last_tick[t]);
 
             if (d <= 0) continue;
             if (d > (int32_t)STEP_PLAY_MAX_JUMP) d = (int32_t)STEP_PLAY_MAX_JUMP;

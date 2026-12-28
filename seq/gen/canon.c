@@ -90,12 +90,12 @@ static int canon_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_canon = {
-    "canon", "CANON", "DELAY", "Delayed & transposed self-melody",
+    "CANON",
     {
         canon_ugen_params[0], canon_ugen_params[1], canon_ugen_params[2],
         canon_ugen_params[3], canon_ugen_params[4], canon_ugen_params[5],
         canon_ugen_params[6]
     },
-    canon_fill, NULL
+    canon_fill
 };
 

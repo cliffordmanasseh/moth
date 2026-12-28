@@ -1148,6 +1148,394 @@ static void test_liquid_shadow_tables(void)
           "GRAIN SZ change syncs class_r_pow_alpha");
 }
 
+/* Regressions for fx-9, race-9, fx-18(part 3): heavy shadow isolation,
+ * reset_gen survival across batched edits, MOD D/W & P1/P2 on heavy inserts,
+ * release_audio_slot ownership guard, and deferred pool buffer zeroing. */
+static void test_heavy_insert_sync_and_mod(void)
+{
+    fx_t fx;
+    float bus_a[FX_BLOCK_FRAMES], bus_b[FX_BLOCK_FRAMES];
+
+    fx_track_control_init();
+    fx_init(&fx);
+    CHECK(fx_track_control_set(0, FX_PARAM_TRK_INS_TYPE,
+                               (float)FX_INS_LIQUID) == FX_CMD_OK,
+          "track 0 loads LIQUID");
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P1, 80.0f);
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P3, 100.0f);
+    fx_track_audio_sync(&fx);
+    const fx_liquid_t *liq = fx_insert_test_liquid(fx.trk_ins[0].pool_slot);
+    CHECK(liq != NULL && liq->params.follow == 1.0f,
+          "LIQUID audio follow starts at 1.0f");
+
+    /* Drive LIQUID to spawn active resonators. */
+    for (int blk = 0; blk < 64; blk++) {
+        for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+            bus_a[i] = 0.7f * sine_at(330.0f, (uint32_t)(blk * FX_BLOCK_FRAMES + i));
+        fx_insert_process_track(&fx.trk_ins[0], bus_a, FX_BLOCK_FRAMES);
+    }
+
+    /* Control edit P1=0% BEFORE audio_sync must NOT mutate live audio follow! */
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P1, 0.0f);
+    CHECK(liq->params.follow == 1.0f,
+          "control prepare does not clobber live LIQUID params.follow");
+    fx_track_audio_sync(&fx);
+    CHECK(liq->params.follow == 1.0f,
+          "after audio_sync LIQUID params.follow remains 1.0f");
+
+    /* MOD INSERT D/W works on LIQUID (mix_mod = -1.0 -> bit-exact dry bypass). */
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P1, 80.0f);
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P3, 100.0f);
+    fx_track_audio_sync(&fx);
+    for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+        bus_a[i] = bus_b[i] = 0.5f * sine_at(440.0f, (uint32_t)i);
+    fx_insert_mod_mix(&fx, 0, -1.0f);
+    fx_insert_process_track(&fx.trk_ins[0], bus_a, FX_BLOCK_FRAMES);
+    CHECK(memcmp(bus_a, bus_b, sizeof bus_a) == 0,
+          "LIQUID honors MOD INSERT D/W mix=-1 (bit-exact bypass)");
+    fx_insert_mod_clear(&fx, 0);
+
+    /* Batched switch LIQUID -> OFF -> LIQUID + P1 edit before audio_sync must
+     * still trigger reset_runtime via monotonic reset_gen! */
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_OFF);
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_LIQUID);
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P1, 50.0f);
+    fx_track_audio_sync(&fx);
+    {
+        int active_res = 0;
+        for (int k = 0; k < FX_LIQUID_NUM_RESONATORS; k++)
+            if (liq->res[k].active) active_res++;
+        CHECK(active_res == 0 && liq->births_total == 0u,
+              "reset_gen triggers LIQUID runtime reset even after batched param edit");
+    }
+
+    /* Heavy slot handoff in same PendSV pass (t1 releases slot 0, t0 claims slot 0)
+     * must not clobber s_heavy_free[0] when audio_sync loops t=0..15. */
+    fx_track_control_init();
+    fx_init(&fx);
+    CHECK(fx_track_control_set(1, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_LIQUID) == 0,
+          "t1 takes heavy slot 0");
+    CHECK(fx_track_control_set(2, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_SHATTER) == 0,
+          "t2 takes heavy slot 1");
+    fx_track_audio_sync(&fx);
+    CHECK(fx_track_control_set(1, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_OFF) == 0,
+          "t1 releases heavy slot 0");
+    CHECK(fx_track_control_set(0, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_LIQUID) == 0,
+          "t0 immediately claims heavy slot 0");
+    fx_track_audio_sync(&fx);
+    CHECK(fx_track_control_set(3, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_SHATTER) == FX_CMD_POOL_FULL,
+          "heavy pool stays 2/2 after t1->t0 slot handoff in same sync");
+
+    /* SHATTER MOD D/W bypass + SHARDS capped at eco=1 (<=8 shards). */
+    fx_track_control_init();
+    fx_init(&fx);
+    CHECK(fx_track_control_set(0, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_SHATTER) == 0,
+          "load SHATTER");
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P6, 8.0f);
+    fx_track_audio_sync(&fx);
+    for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+        bus_a[i] = bus_b[i] = 0.5f * sine_at(440.0f, (uint32_t)i);
+    fx_insert_mod_mix(&fx, 0, -1.0f);
+    fx_insert_process_track(&fx.trk_ins[0], bus_a, FX_BLOCK_FRAMES);
+    CHECK(memcmp(bus_a, bus_b, sizeof bus_a) == 0,
+          "SHATTER honors MOD INSERT D/W mix=-1 (bit-exact bypass)");
+
+    /* Deferred pool clear (race-9): when t1 releases SLAP and t0 claims the
+     * same slot before audio_sync, t1's live audio stays intact until sync,
+     * and t0 starts from a clean zeroed buffer after sync. */
+    fx_track_control_init();
+    fx_init(&fx);
+    for (int t = 1; t <= FX_INS_SLAP_POOL_SLOTS; t++)
+        CHECK(fx_track_control_set(t, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_SLAP) == 0,
+              "fill SLAP pool on tracks 1..4");
+    (void)fx_track_control_set(1, FX_PARAM_TRK_INS_P1, 5.0f);
+    (void)fx_track_control_set(1, FX_PARAM_TRK_INS_P2, 80.0f);
+    (void)fx_track_control_set(1, FX_PARAM_TRK_INS_P3, 100.0f);
+    fx_track_audio_sync(&fx);
+    for (int blk = 0; blk < 16; blk++) {
+        for (int i = 0; i < FX_BLOCK_FRAMES; i++) bus_a[i] = 0.8f;
+        fx_insert_process_track(&fx.trk_ins[1], bus_a, FX_BLOCK_FRAMES);
+    }
+    /* Move track 1's slot to track 0 in control BEFORE audio_sync. */
+    CHECK(fx_track_control_set(1, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_OFF) == 0,
+          "t1 releases SLAP slot in control");
+    CHECK(fx_track_control_set(0, FX_PARAM_TRK_INS_TYPE, (float)FX_INS_SLAP) == 0,
+          "t0 claims t1's retiring SLAP slot");
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P1, 5.0f);
+    (void)fx_track_control_set(0, FX_PARAM_TRK_INS_P3, 100.0f);
+    /* Before audio_sync, t1's active buffer has NOT been wiped! */
+    memset(bus_a, 0, sizeof bus_a);
+    fx_insert_process_track(&fx.trk_ins[1], bus_a, FX_BLOCK_FRAMES);
+    {
+        float pk = 0.0f;
+        for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+            if (fabsf(bus_a[i]) > pk) pk = fabsf(bus_a[i]);
+        CHECK(pk > 0.1f, "retiring SLAP buffer not wiped by PendSV before audio_sync");
+    }
+    /* After audio_sync, t0 receives a cleanly zeroed SLAP buffer. */
+    fx_track_audio_sync(&fx);
+    memset(bus_a, 0, sizeof bus_a);
+    fx_insert_process_track(&fx.trk_ins[0], bus_a, FX_BLOCK_FRAMES);
+    {
+        float pk = 0.0f;
+        for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+            if (fabsf(bus_a[i]) > pk) pk = fabsf(bus_a[i]);
+        CHECK(pk < 1e-6f, "deferred clear zeroes SLAP buffer cleanly in audio_sync");
+    }
+}
+
+/* Regressions for fx-10 (RESO), fx-11 (DROPOUT), fx-12 (RINGMOD),
+ * fx-13 (RECTIFIER), fx-14 (FREQSHIFT), fx-5 (OVERDRIVE -12dB), fx-20 (LIQUID sync). */
+static void test_insert_bugfixes(void)
+{
+    /* fx-10: RESO damp direction & FREEZE sustain (run sequentially because
+     * prepare() resets the global RESO pool to slot 0). */
+    {
+        float p_bright[FX_INS_PARAM_MAX] = { 220.0f, 92.0f, 100.0f, 0.0f, 0.0f, 0.0f, 50.0f };
+        float p_dark[FX_INS_PARAM_MAX]   = { 220.0f, 92.0f, 100.0f, 100.0f, 0.0f, 0.0f, 50.0f };
+        float p_frz[FX_INS_PARAM_MAX]    = { 220.0f, 50.0f, 100.0f, 50.0f, 1.0f, 0.0f, 50.0f };
+        fx_t f;
+        fx_track_insert_t *ins;
+        float eb = 0.0f, ed = 0.0f, pf = 0.0f;
+
+        ins = prepare(&f, FX_INS_RESO, p_bright);
+        for (int blk = 0; blk < 160; blk++) {
+            float b[FX_BLOCK_FRAMES];
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+                b[i] = (blk < 8) ? 0.5f * sine_at(220.0f, (uint32_t)(blk * FX_BLOCK_FRAMES + i)) : 0.0f;
+            fx_insert_process_track(ins, b, FX_BLOCK_FRAMES);
+            if (blk >= 140)
+                for (int i = 0; i < FX_BLOCK_FRAMES; i++) eb += b[i] * b[i];
+        }
+        ins = prepare(&f, FX_INS_RESO, p_dark);
+        for (int blk = 0; blk < 160; blk++) {
+            float b[FX_BLOCK_FRAMES];
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+                b[i] = (blk < 8) ? 0.5f * sine_at(220.0f, (uint32_t)(blk * FX_BLOCK_FRAMES + i)) : 0.0f;
+            fx_insert_process_track(ins, b, FX_BLOCK_FRAMES);
+            if (blk >= 140)
+                for (int i = 0; i < FX_BLOCK_FRAMES; i++) ed += b[i] * b[i];
+        }
+        ins = prepare(&f, FX_INS_RESO, p_frz);
+        for (int blk = 0; blk < 160; blk++) {
+            float b[FX_BLOCK_FRAMES];
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+                b[i] = (blk < 8) ? 0.5f * sine_at(220.0f, (uint32_t)(blk * FX_BLOCK_FRAMES + i)) : 0.0f;
+            fx_insert_process_track(ins, b, FX_BLOCK_FRAMES);
+            if (blk >= 140)
+                for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+                    if (fabsf(b[i]) > pf) pf = fabsf(b[i]);
+        }
+        CHECK(eb > ed * 5.0f, "RESO DAMP=0% is brighter/longer than DAMP=100%");
+        CHECK(pf > 0.25f, "RESO FREEZE sustains 220 Hz instead of 14 Hz LPF kill");
+    }
+
+    /* fx-11: DROPOUT gain transition is smooth (no 0.9955 1-sample click). */
+    {
+        float p[FX_INS_PARAM_MAX] = { 20.0f, 20.0f, 100.0f, 0.0f, 100.0f, 0.0f };
+        fx_t fx;
+        fx_track_insert_t *ins = prepare(&fx, FX_INS_DROPOUT, p);
+        float prev = 1.0f, max_step = 0.0f, min_v = 1.0f;
+        for (int blk = 0; blk < 256; blk++) {
+            float bus[FX_BLOCK_FRAMES];
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++) bus[i] = 1.0f;
+            fx_insert_process_track(ins, bus, FX_BLOCK_FRAMES);
+            if (blk < 2) { prev = bus[FX_BLOCK_FRAMES - 1]; continue; }
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+                float d = fabsf(bus[i] - prev);
+                if (d > max_step) max_step = d;
+                if (bus[i] < min_v) min_v = bus[i];
+                prev = bus[i];
+            }
+        }
+        CHECK(min_v < 0.05f, "DROPOUT reaches floor");
+        CHECK(max_step < 0.03f, "DROPOUT ramps smoothly without 1-sample cliff click");
+    }
+
+    /* fx-12: RINGMOD SUB=100% SQR oscillates symmetrically at f/2 (not +1 DC). */
+    {
+        float p[FX_INS_PARAM_MAX] = { 440.0f, 2.0f, 0.0f, 100.0f, 100.0f, 18000.0f };
+        fx_t fx;
+        fx_track_insert_t *ins = prepare(&fx, FX_INS_RINGMOD, p);
+        float lo = 1.0f, hi = -1.0f;
+        int zc = 0;
+        float prev = 0.0f;
+        for (int blk = 0; blk < 128; blk++) {
+            float bus[FX_BLOCK_FRAMES];
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++) bus[i] = 1.0f;
+            fx_insert_process_track(ins, bus, FX_BLOCK_FRAMES);
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+                if (bus[i] < lo) lo = bus[i];
+                if (bus[i] > hi) hi = bus[i];
+                if (prev <= 0.0f && bus[i] > 0.0f) zc++;
+                prev = bus[i];
+            }
+        }
+        float hz = (float)zc * FX_SAMPLE_RATE / (float)(128 * FX_BLOCK_FRAMES);
+        CHECK(lo < -0.5f && hi > 0.5f, "RINGMOD SQR sub-octave crosses zero symmetrically");
+        CHECK(NEAR(hz, 220.0f, 15.0f), "RINGMOD SUB runs at f/2 (220 Hz for 440 Hz)");
+    }
+
+    /* fx-13: RECTIFIER SUB=100% divides frequency by 2 (440 Hz -> 220 Hz). */
+    {
+        float p[FX_INS_PARAM_MAX] = { 0.0f, 100.0f, 0.0f, 18000.0f, 100.0f, -60.0f };
+        fx_t fx;
+        fx_track_insert_t *ins = prepare(&fx, FX_INS_RECTIFIER, p);
+        int zc = 0;
+        float prev = 0.0f;
+        for (int blk = 0; blk < 256; blk++) {
+            float bus[FX_BLOCK_FRAMES];
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+                bus[i] = 0.6f * sine_at(440.0f, (uint32_t)(blk * FX_BLOCK_FRAMES + i));
+            fx_insert_process_track(ins, bus, FX_BLOCK_FRAMES);
+            if (blk >= 64) {
+                for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+                    if (prev <= 0.0f && bus[i] > 0.0f) zc++;
+                    prev = bus[i];
+                }
+            }
+        }
+        float hz = (float)zc * FX_SAMPLE_RATE / (float)(192 * FX_BLOCK_FRAMES);
+        CHECK(NEAR(hz, 220.0f, 15.0f), "RECTIFIER SUB OCT divides 440 Hz to 220 Hz");
+    }
+
+    /* fx-14: FREQSHIFT negative feedback differs from positive feedback. */
+    {
+        float pp[FX_INS_PARAM_MAX] = { 80.0f, 0.0f, 80.0f, 0.0f, 100.0f, 0.0f };
+        float pn[FX_INS_PARAM_MAX] = { 80.0f, 0.0f, -80.0f, 0.0f, 100.0f, 0.0f };
+        fx_t fp, fn;
+        fx_track_insert_t *ip = prepare(&fp, FX_INS_FREQSHIFT, pp);
+        fx_track_insert_t *in_ = prepare(&fn, FX_INS_FREQSHIFT, pn);
+        float max_diff = 0.0f;
+        for (int blk = 0; blk < 32; blk++) {
+            float bp[FX_BLOCK_FRAMES], bn[FX_BLOCK_FRAMES];
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+                float x = 0.5f * sine_at(220.0f, (uint32_t)(blk * FX_BLOCK_FRAMES + i));
+                bp[i] = bn[i] = x;
+            }
+            fx_insert_process_track(ip, bp, FX_BLOCK_FRAMES);
+            fx_insert_process_track(in_, bn, FX_BLOCK_FRAMES);
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+                float d = fabsf(bp[i] - bn[i]);
+                if (d > max_diff) max_diff = d;
+            }
+        }
+        CHECK(max_diff > 0.05f, "FREQSHIFT +80% and -80% feedback produce distinct output");
+    }
+
+    /* fx-5: OVERDRIVE OUT GAIN supports -12 dB attenuation. */
+    {
+        float p0[FX_INS_PARAM_MAX]   = { 50.0f, 0.0f, 0.0f, 9000.0f, 100.0f, 60.0f, 0.0f };
+        float pm12[FX_INS_PARAM_MAX] = { 50.0f, 0.0f, 0.0f, 9000.0f, 100.0f, 60.0f, -12.0f };
+        fx_t f0, fm;
+        fx_track_insert_t *i0 = prepare(&f0, FX_INS_OVERDRIVE, p0);
+        fx_track_insert_t *im = prepare(&fm, FX_INS_OVERDRIVE, pm12);
+        float e0 = 0.0f, em = 0.0f;
+        for (int blk = 0; blk < 32; blk++) {
+            float b0[FX_BLOCK_FRAMES], bm[FX_BLOCK_FRAMES];
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+                b0[i] = bm[i] = 0.5f * sine_at(330.0f, (uint32_t)(blk * FX_BLOCK_FRAMES + i));
+            fx_insert_process_track(i0, b0, FX_BLOCK_FRAMES);
+            fx_insert_process_track(im, bm, FX_BLOCK_FRAMES);
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+                e0 += b0[i] * b0[i];
+                em += bm[i] * bm[i];
+            }
+        }
+        CHECK(em < e0 * 0.1f, "OVERDRIVE OUT GAIN -12 dB attenuates output");
+    }
+
+    /* fx-20: fx_liquid single-precision tempo_sync phase runs cleanly over 10s
+     * including swing, BPM change, and freeze. */
+    {
+        static fx_liquid_t liq;
+        float in_l[FX_BLOCK_FRAMES], in_r[FX_BLOCK_FRAMES];
+        float out_l[FX_BLOCK_FRAMES], out_r[FX_BLOCK_FRAMES];
+        uint32_t spawned = 0;
+
+        fx_liquid_init(&liq, FX_SAMPLE_RATE, 0x13579BDFu);
+        liq.params.mode = FX_LIQ_MODE_RESONATE;
+        liq.params.source = FX_LIQ_SRC_INPUT;
+        liq.params.tempo_sync = 1;
+        liq.params.bpm = 120.0f;
+        liq.params.births_per_beat = 4.0f;
+        liq.params.swing = 0.3f;
+        liq.params.xi = 0.9f;
+        liq.params.follow = 1.0f;
+        liq.params.mix = 1.0f;
+        for (int blk = 0; blk < 14000; blk++) { /* ~10 seconds */
+            if (blk == 7000) liq.params.bpm = 180.0f;
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+                in_l[i] = in_r[i] = 0.5f * sine_at(440.0f, (uint32_t)(blk * FX_BLOCK_FRAMES + i));
+            fx_liquid_process(&liq, in_l, in_r, out_l, out_r, FX_BLOCK_FRAMES);
+            CHECK(finite_block(out_l, FX_BLOCK_FRAMES), "tempo_sync liquid stays finite");
+        }
+        spawned = liq.births_total;
+        CHECK(spawned > 50u, "tempo_sync single-precision phase triggers bubbles across 10s");
+    }
+
+    /* fx-3: stateful insert tails (SLAP 180 ms) and ducker release ring
+     * cleanly across zero-input tail blocks and sleep once silent. */
+    {
+        float sp[FX_INS_PARAM_MAX] = { 180.0f, 80.0f, 50.0f, 12000.0f, 20.0f, 18000.0f, 0.0f };
+        fx_t f;
+        fx_track_insert_t *ins = prepare(&f, FX_INS_SLAP, sp);
+        uint32_t hold = (ins->period + FX_BLOCK_FRAMES - 1u) / FX_BLOCK_FRAMES + 2u;
+        uint32_t left = hold;
+        float echo_peak = 0.0f;
+        int blk_sleep = -1;
+
+        /* Drive a short 1-block impulse, then feed silence until sleep.
+         * At 180 ms and fb=80%, decaying below 1e-5 takes ~10 s (~14k blocks). */
+        for (int blk = 0; blk < 20000; blk++) {
+            float bus[FX_BLOCK_FRAMES] = { 0 };
+            float pk = 0.0f;
+
+            if (blk == 0) {
+                for (int i = 0; i < FX_BLOCK_FRAMES; i++)
+                    bus[i] = 0.5f * sine_at(440.0f, (uint32_t)i);
+            }
+            fx_insert_process_track(ins, bus, FX_BLOCK_FRAMES);
+            for (int i = 0; i < FX_BLOCK_FRAMES; i++) {
+                float a = fabsf(bus[i]);
+                if (a > pk) pk = a;
+            }
+            if (blk == 0) {
+                left = hold;
+            } else {
+                if (blk >= 200 && pk > echo_peak) echo_peak = pk;
+                if (pk > 1.0e-5f) left = hold;
+                else if (left) left--;
+                if (left == 0u) { blk_sleep = blk; break; }
+            }
+        }
+        CHECK(echo_peak > 0.05f, "fx-3: 180 ms SLAP echo rings across silent gap");
+        CHECK(blk_sleep > 300 && blk_sleep < 20000,
+              "fx-3: 180 ms SLAP tail sleeps cleanly once silent");
+    }
+    {
+        fx_track_comp_t comp;
+        int active_blocks = 0;
+        int slept = 0;
+
+        fx_track_comp_init(&comp);
+        fx_track_duck_prepare(&comp, 1u, 0u, 1.0f, 80.0f);
+        fx_track_duck_trigger(&comp, 0u);
+        for (int blk = 0; blk < 2000; blk++) {
+            float bus[FX_BLOCK_FRAMES] = { 0 };
+            fx_track_duck_process_sc(&comp, bus, NULL, FX_BLOCK_FRAMES);
+            active_blocks++;
+            if (comp.trigger_state == 0u && comp.trigger_env <= 1.0e-5f &&
+                comp.trigger_offset < 0) {
+                slept = 1;
+                break;
+            }
+        }
+        CHECK(slept == 1 && active_blocks > 5 && active_blocks < 2000,
+              "fx-3: ducker release finishes cleanly and sleeps");
+    }
+}
+
 int main(void)
 {
     test_extremes();
@@ -1167,6 +1555,8 @@ int main(void)
     test_budget_guard();
     test_determinism();
     test_liquid_shadow_tables();
+    test_heavy_insert_sync_and_mod();
+    test_insert_bugfixes();
 
     printf("test_fx_inserts: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -20,6 +20,11 @@ int engine_persist_read_engn(engine_t *e, const void *data, size_t size);
 /* Load a single-track patch into track. */
 int engine_patch_load(engine_t *e, int track, const void *buf, size_t len);
 
+/* Build the project container chunks without computing the trailing CRC32 so
+ * callers can release realtime locks before calling seq_persist_finish(w_out).
+ * Returns the chunk payload byte count (> 0) or 0 on failure. */
+size_t project_file_build(const engine_t *e, const proj_project_t *p,
+                          void *buf, size_t cap, seq_persist_writer_t *w_out);
 /* Save the whole project; returns the byte count, 0 on failure. */
 size_t project_file_save(const engine_t *e, const proj_project_t *p,
                          void *buf, size_t cap);

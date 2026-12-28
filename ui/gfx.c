@@ -162,7 +162,7 @@ size_t ui_dl_eve_entries(const ui_dl_t *dl) {
                 const char *s = cmd->data.text.text;
                 size_t len = s ? strlen(s) : 0;
 
-                entries += 4 + (len + 4u) / 4u;
+                entries += 4 + len;
                 break;
             }
             case GFX_CMD_BITMAP:
@@ -172,7 +172,7 @@ size_t ui_dl_eve_entries(const ui_dl_t *dl) {
                 const char *s = cmd->data.text_handle.text;
                 size_t len = s ? strlen(s) : 0;
 
-                entries += 4 + (len + 4u) / 4u;
+                entries += 4 + len;
                 break;
             }
             default:

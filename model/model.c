@@ -220,16 +220,23 @@ static int mods_add_chunk(seq_persist_writer_t *w)
 
 /* ------------------------------------------------------- project file ---- */
 
+size_t project_file_build(const engine_t *e, const proj_project_t *p,
+                          void *buf, size_t cap, seq_persist_writer_t *w_out)
+{
+    if (!p || !buf || !w_out) return 0;
+    seq_persist_writer_init(w_out, buf, cap);
+    if (mods_add_chunk(w_out) != 0) return 0;
+    if (e && engine_persist_add_engn(w_out, e) != 0) return 0;
+    if (proj_add_chunks(w_out, p) != 0) return 0;
+    return w_out->failed ? 0 : w_out->len;
+}
+
 size_t project_file_save(const engine_t *e, const proj_project_t *p,
                          void *buf, size_t cap)
 {
     seq_persist_writer_t w;
 
-    if (!p || !buf) return 0;
-    seq_persist_writer_init(&w, buf, cap);
-    if (mods_add_chunk(&w) != 0) return 0;
-    if (e && engine_persist_add_engn(&w, e) != 0) return 0;
-    if (proj_add_chunks(&w, p) != 0) return 0;
+    if (project_file_build(e, p, buf, cap, &w) == 0) return 0;
     return seq_persist_finish(&w);
 }
 

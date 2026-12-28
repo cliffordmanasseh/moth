@@ -28,7 +28,7 @@ static float lane_value_at(const proj_lane_t *lane, uint16_t *cursor,
     while (idx + 1 < lane->count && lane->ev[idx + 1].tick <= tick) idx++;
 
     if (lane->count == 0) {
-        v = lane->has_default ? lane->def : NAN;
+        v = NAN;                        /* no events: nothing to send */
     } else if (tick <= lane->ev[0].tick) {
         v = lane->ev[0].value;
     } else if (idx >= lane->count - 1) {
@@ -67,7 +67,7 @@ int autom_eval_track(autom_state_t *a, int track, proj_pattern_t *pat,
         uint32_t lt = st->last_tick;
         uint8_t seen, prev_seen;
 
-        if (!(pat->lane_mask & (uint16_t)(1u << i)) || lane->mute)
+        if (!(pat->lane_mask & (uint16_t)(1u << i)))
             continue;
         if (autom_bypassed(track, lane->kind, lane->addr)) {
             lane->sent_valid = 0;   /* re-engaged: send the current value */
@@ -153,16 +153,14 @@ AUTOM_BYPASS_OPT int autom_bypass_set(int track, int kind, uint16_t addr, int on
         if (autom_bypass_key[track][i] != key) continue;
         if (on) return 0;
         autom_bypass_used[track] &= (uint16_t)~(1u << i);
-        atomic_signal_fence(memory_order_release);
-        proj_autom_rev++;
+        proj_autom_bump();
         return 1;
     }
     if (!on) return 0;
     if (free_i < 0) return -1;      /* 16 destinations already taken */
     autom_bypass_key[track][free_i] = key;
     autom_bypass_used[track] |= (uint16_t)(1u << free_i);
-    atomic_signal_fence(memory_order_release);
-    proj_autom_rev++;
+    proj_autom_bump();
     return 1;
 }
 
@@ -181,25 +179,23 @@ AUTOM_BYPASS_OPT int autom_bypassed(int track, int kind, uint16_t addr)
     return 0;
 }
 
-void autom_bypass_clear_all(void)
+AUTOM_BYPASS_OPT void autom_bypass_clear_all(void)
 {
     int t;
 
     for (t = 0; t < AUTOM_TRACKS; t++) autom_bypass_used[t] = 0u;
-    atomic_signal_fence(memory_order_release);
-    proj_autom_rev++;
+    proj_autom_bump();
 }
 
-int autom_touch(proj_lane_t *lane, uint32_t tick, float value,
-                uint32_t window_start)
+AUTOM_BYPASS_OPT int autom_touch(proj_lane_t *lane, uint32_t tick, float value,
+                                 uint32_t window_start)
 {
+    uint32_t mask;
     uint16_t w = 0;
-    int i;
+    int i, rc;
 
     if (!lane || !lane->used) return -1;
-    if (lane->count == 0) {
-        lane->has_default = 0;
-    }
+    mask = proj_autom_busy_enter(lane);
 
     /* Events inside the touched window (window_start, tick] are replaced
      * by the new touch.  The start is exclusive: it is the previous touch of
@@ -221,8 +217,9 @@ int autom_touch(proj_lane_t *lane, uint32_t tick, float value,
         if (!inside) lane->ev[w++] = lane->ev[i];
     }
     lane->count = w;
-    proj_autom_rev++;
-    return proj_lane_event_add(lane, (uint16_t)tick, value);
+    rc = proj_lane_event_add(lane, (uint16_t)tick, value);
+    proj_autom_busy_leave(mask);
+    return rc;
 }
 
 /* ------------------------------------------------- SRAM event window ------ */
@@ -245,7 +242,7 @@ AUTOM_RAMFUNC static void win_lane_reset(autom_win_lane_t *wl, const proj_lane_t
     wl->next_tick = 0xFFFFu;
     if (l->count == 0) {
         wl->cur_tick = 0;
-        wl->cur_val = autom_q15(l->has_default ? l->def : 0.0f);
+        wl->cur_val = autom_q15(0.0f);
         wl->next_val = wl->cur_val;
         wl->idx = 0;
         return;
@@ -262,6 +259,7 @@ AUTOM_RAMFUNC static void win_lane_reset(autom_win_lane_t *wl, const proj_lane_t
     }
 }
 
+AUTOM_BYPASS_OPT __attribute__((noinline))
 static void win_refill_track(autom_win_t *w, int t, proj_pattern_t *pat)
 {
     autom_win_track_t *wt = &w->track[t];
@@ -279,11 +277,11 @@ static void win_refill_track(autom_win_t *w, int t, proj_pattern_t *pat)
         proj_lane_t *l = &pat->lane[i];
         autom_win_lane_t *wl;
 
-        if (!l->used || l->mute) continue;
+        if (!l->used) continue;
         /* A bypassed destination leaves the window (proj_autom_rev refills
          * it), so the audio path does not send it while the knob holds it. */
         if (autom_bypassed(t, l->kind, l->addr)) continue;
-        if (l->count == 0 && !l->has_default) continue;
+        if (l->count == 0) continue;    /* no events: nothing to send */
         wl = &w->lane[t][n];
         memset(wl, 0, sizeof *wl);
         win_lane_reset(wl, l);
@@ -300,6 +298,7 @@ void autom_win_reset(autom_win_t *w)
 }
 
 /* LANE PITCH addresses (step lanes 0..7) the track's window plays now. */
+AUTOM_BYPASS_OPT __attribute__((noinline))
 static uint8_t win_lane_pitch_mask(const autom_win_t *w, int t)
 {
     const autom_win_track_t *wt = &w->track[t];
@@ -316,6 +315,30 @@ static uint8_t win_lane_pitch_mask(const autom_win_t *w, int t)
     return m;
 }
 
+AUTOM_BYPASS_OPT __attribute__((noinline))
+static void win_refill_and_release(autom_win_t *w, int t, proj_pattern_t *pat,
+                                   autom_emit_fn emit, void *user)
+{
+    uint8_t lp_gone = win_lane_pitch_mask(w, t);
+    unsigned a;
+
+    atomic_signal_fence(memory_order_acquire);
+    win_refill_track(w, t, pat);
+    /* A LANE PITCH lane that left (deleted, emptied, retargeted, another
+     * pattern) has no knob to hold its bend: put the lane back in tune. */
+    lp_gone &= (uint8_t)~win_lane_pitch_mask(w, t);
+    for (a = 0; lp_gone && a < 8u; a++) {
+        if (!(lp_gone & (1u << a))) continue;
+        lp_gone &= (uint8_t)~(1u << a);
+        if (emit) emit(user, t, PROJ_DEST_LANE_PITCH, (uint16_t)a, 0.5f);
+    }
+    if (w->track[t].lane_mask)
+        w->active_mask |= (uint16_t)(1u << (unsigned)t);
+    else
+        w->active_mask &= (uint16_t)~(1u << (unsigned)t);
+}
+
+__attribute__((noinline))
 static int win_track_eval(autom_win_t *w, int t, proj_pattern_t *pat,
                           uint32_t tick, autom_emit_fn emit, void *user)
 {
@@ -326,25 +349,8 @@ static int win_track_eval(autom_win_t *w, int t, proj_pattern_t *pat,
     if (atomic_load_explicit(&proj_autom_busy_mask, memory_order_acquire) &
         (1u << (unsigned)t))
         return 0;
-    if (wt->pat != pat || wt->rev != proj_autom_rev) {
-        uint8_t lp_gone = win_lane_pitch_mask(w, t);
-        unsigned a;
-
-        atomic_signal_fence(memory_order_acquire);
-        win_refill_track(w, t, pat);
-        /* A LANE PITCH lane that left (deleted, muted, retargeted, another
-         * pattern) has no knob to hold its bend: put the lane back in tune. */
-        lp_gone &= (uint8_t)~win_lane_pitch_mask(w, t);
-        for (a = 0; lp_gone && a < 8u; a++) {
-            if (!(lp_gone & (1u << a))) continue;
-            lp_gone &= (uint8_t)~(1u << a);
-            if (emit) emit(user, t, PROJ_DEST_LANE_PITCH, (uint16_t)a, 0.5f);
-        }
-        if (wt->lane_mask)
-            w->active_mask |= (uint16_t)(1u << (unsigned)t);
-        else
-            w->active_mask &= (uint16_t)~(1u << (unsigned)t);
-    }
+    if (wt->pat != pat || wt->rev != proj_autom_rev)
+        win_refill_and_release(w, t, pat, emit, user);
     plen = wt->pat_length;
     if (!wt->lane_mask || !pat || !plen) return 0;
     lt = tick % plen;
@@ -450,7 +456,7 @@ static uint32_t rng_next(uint32_t *s)
     return *s;
 }
 
-int autom_generate(proj_lane_t *lane, uint32_t length, int repeats,
+AUTOM_BYPASS_OPT int autom_generate(proj_lane_t *lane, uint32_t length, int repeats,
                    float lo, float hi, int shape, uint32_t seed)
 {
     uint32_t s = seed ? seed : 0x9E3779B9u;

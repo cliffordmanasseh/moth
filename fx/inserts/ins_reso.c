@@ -27,10 +27,11 @@ void fx_ins_reso_prepare(fx_track_insert_t *ins, const float *p, int n)
     int ch;
 
     ins->p[0] = fb;
-    ins->p[1] = 0.02f + 0.98f * ins_clampf(ins_pv(p, n, 3, 50.0f) * 0.01f, 0.0f, 1.0f);
+    /* damp 0% -> alpha 1.0 (bright/undamped), 100% -> alpha 0.02 (dark) */
+    ins->p[1] = 1.0f - 0.98f * ins_clampf(ins_pv(p, n, 3, 50.0f) * 0.01f, 0.0f, 1.0f);
     if (ins_pv(p, n, 4, 0.0f) >= 0.5f) {
-        ins->p[0] = 0.995f;         /* Freeze */
-        ins->p[1] = 0.002f;
+        ins->p[0] = 0.9995f;        /* Freeze: near-lossless hold */
+        ins->p[1] = 1.0f;           /* Undamped: preserve frozen timbre */
     }
     if (ds < 16u) ds = 16u;
     if (ds >= FX_INS_RESO_BUF_FRAMES) ds = FX_INS_RESO_BUF_FRAMES - 1u;

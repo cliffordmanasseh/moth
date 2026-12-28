@@ -73,19 +73,27 @@ void fx_ins_prepare_liquid_params(fx_liquid_params_t *lp, const float *p, int n)
 
 void fx_ins_liquid_prepare(fx_track_insert_t *ins, const float *p, int n)
 {
+    /* Store P1/P2/mix in ins->p[] without touching live fx_ins_heavy_liq[]
+     * (control prepare must never race with the audio thread). */
+    ins->p[0] = 0.35f + 0.65f * ins_clampf(ins_pv(p, n, 0, 50.0f) * 0.01f,
+                                           0.0f, 1.0f);
+    ins->p[1] = 6.0f + 90.0f * ins_clampf(ins_pv(p, n, 1, 40.0f) * 0.01f,
+                                          0.0f, 1.0f);
     ins->mix = ins_clampf(ins_pv(p, n, 2, 50.0f) * 0.01f, 0.0f, 1.0f);
-    if (ins->pool_slot >= 0 && ins->pool_slot < FX_INS_HEAVY_MAX) {
-        fx_ins_heavy_liq[ins->pool_slot].params.follow =
-            ins_clampf(ins_pv(p, n, 0, 50.0f) * 0.01f, 0.0f, 1.0f);
-        fx_ins_heavy_liq[ins->pool_slot].params.mix = ins->mix;
-    }
 }
 
 void fx_ins_liquid_process(fx_track_insert_t *ins, float *restrict bus,
                            uint32_t frames, float mix, float dry_g)
 {
-    (void)mix;
+    fx_liquid_t *liq;
+
     (void)dry_g;
-    if (ins->pool_slot < 0 || ins->pool_slot >= FX_INS_HEAVY_MAX) return;
-    fx_liquid_process_mono(&fx_ins_heavy_liq[ins->pool_slot], bus, bus, frames);
+    if (mix <= 0.0f || ins->pool_slot < 0 ||
+        ins->pool_slot >= FX_INS_HEAVY_MAX)
+        return;
+    liq = &fx_ins_heavy_liq[ins->pool_slot];
+    liq->params.xi = ins->p[0];
+    liq->params.rate = ins->p[1];
+    liq->params.mix = mix;
+    fx_liquid_process_mono(liq, bus, bus, frames);
 }

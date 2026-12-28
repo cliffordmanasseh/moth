@@ -9,10 +9,14 @@
 #include "model/session.h"
 #include "engine/engine.h"
 #include "engine/dsp_filter.h"
+#include "engine/engines/fm.h"
+#include "engine/engines/wavetable.h"
+#include "engine/engines/sample.h"
 #include "fx/fx.h"
 #include "fx/fx_params.h"
 #include "seq/lane.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include "ui/ui_fmt.h"
 #include <string.h>
@@ -587,17 +591,42 @@ enum {
     U3_UNDO_GLOBAL = 2
 };
 
+/* User-editable subset of engine_track_t.  Live audio-ISR fields (active,
+ * render_active, filt.comb.line/dirty, filt_held, filt_key_notes, mod_on,
+ * params_eff, mod_volume/pan, gain ramps) are NEVER copied back on undo. */
+typedef struct {
+    uint8_t valid;
+    uint8_t type;
+    uint8_t polyphony;
+    uint8_t polyphony_base;
+    float volume;
+    float pan;
+    float params[ENGINE_MAX_PARAMS];
+} u3_eng_track_snap_t;
+
 typedef struct {
     uint8_t meta[offsetof(proj_track_t, pattern)];
-    engine_track_t eng;
+    u3_eng_track_snap_t eng;
     seq_track_cfg_t cfg;
-    mod_pin_t mod[MOD_PINS_PER_TRACK];
-    fx_track_sends_t sends;
+    /* The whole per-track MOD setup (pins, LFOs, ENVs, STEP, RAND): a
+     * preset load imports all of it, so its undo must restore all of it. */
+    mod_track_preset_t mod;
+    /* Base send levels only; audio-ISR-owned *_mod fields stay live. */
+    float send_a;
+    float send_b;
+    float send_c;
+    uint8_t post_fader;
+    uint8_t send_pad[3];
     /* The FILTER page values live on the project, not on the track; include
      * them so a FILTER RANDOMIZE (or any filter edit) is undoable too. */
     proj_filter_t filter;
-    uint8_t extra[96];
+    uint8_t extra[COMPOSER_UNDO_TRACK_EXTRA_MAX];
 } u3_track_state_t;
+
+/* A track snapshot shares the slot union with a pattern; it must not make
+ * the undo ring (project SDRAM) any larger. */
+_Static_assert(sizeof(u3_track_state_t) <= sizeof(proj_pattern_t),
+               "track undo state fits in the pattern-sized undo slot");
 
 typedef struct {
     uint16_t version;
@@ -659,34 +688,86 @@ static composer_undo_extra_get_fn s_u3_extra_get;
 static composer_undo_extra_set_fn s_u3_extra_set;
 static size_t s_u3_extra_size;
 
+/* Exclusion between main loop and PendSV (0xF0) for the undo ring.
+ * On MK66, BASEPRI_MAX=0xF0 masks only PendSV while leaving audio DMA (0x60),
+ * SysTick (0x20), UART4 (0x40), USB (0x70) and PORTE (0x80) unmasked, and
+ * restoring the previous BASEPRI is nesting-safe inside app_sd.c's mask.
+ * On host/sim, an atomic spinlock enables concurrent multi-thread tests. */
+#if defined(__arm__) && !defined(SIM_BUILD)
+static inline uint32_t u3_undo_lock(void)
+{
+    uint32_t prev;
+
+    __asm volatile("mrs %0, basepri" : "=r"(prev) :: "memory");
+    __asm volatile("msr basepri_max, %0" :: "r"(0xF0u) : "memory");
+    __asm volatile("dsb 0xf" ::: "memory");
+    return prev;
+}
+
+static inline void u3_undo_unlock(uint32_t prev)
+{
+    __asm volatile("msr basepri, %0" :: "r"(prev) : "memory");
+    __asm volatile("dsb 0xf" ::: "memory");
+}
+#else
+static atomic_flag s_u3_undo_flag = ATOMIC_FLAG_INIT;
+
+static inline uint32_t u3_undo_lock(void)
+{
+    while (atomic_flag_test_and_set_explicit(&s_u3_undo_flag,
+                                             memory_order_acquire)) {
+    }
+    return 0u;
+}
+
+static inline void u3_undo_unlock(uint32_t prev)
+{
+    (void)prev;
+    atomic_flag_clear_explicit(&s_u3_undo_flag, memory_order_release);
+}
+#endif
+
 void composer_undo_attach(struct engine *eng, seq_t *seq, struct fx *fx)
 {
+    uint32_t lk = u3_undo_lock();
+
     s_u3_engine = eng;
     s_u3_seq = seq;
     s_u3_fx = fx;
+    u3_undo_unlock(lk);
 }
 
 
 void composer_undo_set_fx_io(composer_undo_fx_get_fn get,
                              composer_undo_fx_set_fn set)
 {
+    uint32_t lk = u3_undo_lock();
+
     s_u3_fx_get = get;
     s_u3_fx_set = set;
+    u3_undo_unlock(lk);
 }
 
 void composer_undo_set_clock(uint32_t (*now_ms)(void))
 {
+    uint32_t lk = u3_undo_lock();
+
     s_u3_now = now_ms;
+    u3_undo_unlock(lk);
 }
 
 void composer_undo_set_track_extra(composer_undo_extra_get_fn get,
                                    composer_undo_extra_set_fn set,
                                    size_t size)
 {
+    uint32_t lk = u3_undo_lock();
+
+    /* A blob that does not fit is not snapshotted at all: a clamped size
+     * made the app's get/set refuse it, so nothing was ever restored. */
     s_u3_extra_get = get;
     s_u3_extra_set = set;
-    s_u3_extra_size = size <= sizeof(((u3_track_state_t *)0)->extra)
-                          ? size : sizeof(((u3_track_state_t *)0)->extra);
+    s_u3_extra_size = size <= sizeof(((u3_track_state_t *)0)->extra) ? size : 0u;
+    u3_undo_unlock(lk);
 }
 
 static uint32_t u3_now_ms(void)
@@ -828,20 +909,25 @@ static int u3_should_coalesce(uint8_t kind, int track, uint32_t group_id)
 
 void composer_undo_init(void)
 {
+    uint32_t lk = u3_undo_lock();
+
     memset(&g_u3_undo, 0, sizeof g_u3_undo);
     memset(&s_u3_swap_tmp, 0, sizeof s_u3_swap_tmp);
     memset(s_u3_page_used, 0, sizeof s_u3_page_used);
+    u3_undo_unlock(lk);
 }
 
 void composer_undo_push(int track, int pat_idx, const proj_pattern_t *before,
                         uint32_t group_id, const char *label)
 {
     composer_undo_slot_t *slot;
+    uint32_t lk;
 
     if (!before || track < 0 || track >= PROJ_TRACKS ||
         pat_idx < 0 || pat_idx >= PROJ_PATTERNS) {
         return;
     }
+    lk = u3_undo_lock();
     ses_undo_clear();
     if (group_id != 0u) {
         for (int i = 0; i < (int)g_u3_undo.undo_len; i++) {
@@ -850,6 +936,7 @@ void composer_undo_push(int track, int pat_idx, const proj_pattern_t *before,
             if (s->used && s->kind == U3_UNDO_PATTERN &&
                 s->group_id == group_id && (int)s->track == track &&
                 (int)s->pat_idx == pat_idx) {
+                u3_undo_unlock(lk);
                 return;
             }
         }
@@ -866,23 +953,63 @@ void composer_undo_push(int track, int pat_idx, const proj_pattern_t *before,
     u3_copy_label(slot->label, sizeof slot->label, label);
     u3_capture_pat_cells(before, &slot->d.pat,
                          slot->extra_idx, &slot->extra_pages);
+    u3_undo_unlock(lk);
+}
+
+static uint8_t u3_engine_track_type(const engine_track_t *et)
+{
+    uint8_t etype = et->type;
+
+    if (et->vt && et->vt != engine_type(etype)) {
+        int ntypes = engine_type_count();
+
+        for (int ti = 0; ti < ntypes; ti++) {
+            if (engine_type(ti) == et->vt) {
+                etype = (uint8_t)ti;
+                break;
+            }
+        }
+    }
+    return etype;
 }
 
 static void u3_capture_track(u3_track_state_t *st, proj_project_t *proj,
                              int track)
 {
+    proj_track_t *meta;
+
     memset(st, 0, sizeof *st);
     if (!proj || track < 0 || track >= PROJ_TRACKS) return;
     memcpy(st->meta, &proj->track[track], sizeof st->meta);
+    meta = (proj_track_t *)(void *)st->meta;
+    if (meta->engine == (uint8_t)ENGINE_ID_FM)
+        (void)fm_env_export(track, meta->env_ext, PROJ_ENV_BYTES);
+    else if (meta->engine == (uint8_t)ENGINE_ID_WAVETABLE)
+        (void)wt_env_export(track, meta->env_ext, PROJ_ENV_BYTES);
+    else if (meta->engine == (uint8_t)ENGINE_ID_SAMPLE)
+        (void)smp_env_export(track, meta->env_ext, PROJ_ENV_BYTES);
     st->filter = proj->filter[track];
-    if (s_u3_engine)
-        st->eng = s_u3_engine->tracks[track];
+    if (s_u3_engine) {
+        const engine_track_t *et = &s_u3_engine->tracks[track];
+
+        st->eng.valid = 1u;
+        st->eng.type = u3_engine_track_type(et);
+        st->eng.polyphony = et->polyphony;
+        st->eng.polyphony_base = et->polyphony_base;
+        st->eng.volume = et->volume_target;
+        st->eng.pan = et->pan_target;
+        memcpy(st->eng.params, et->params_target, sizeof st->eng.params);
+    }
     if (s_u3_seq) {
         st->cfg = s_u3_seq->track[track].cfg;
-        (void)mod_pins_copy(track, st->mod);
+        (void)mod_track_export(track, &st->mod);
     }
-    if (s_u3_fx)
-        st->sends = s_u3_fx->trk_sends[track];
+    if (s_u3_fx) {
+        st->send_a = s_u3_fx->trk_sends[track].send_a;
+        st->send_b = s_u3_fx->trk_sends[track].send_b;
+        st->send_c = s_u3_fx->trk_sends[track].send_c;
+        st->post_fader = s_u3_fx->trk_sends[track].post_fader;
+    }
     if (s_u3_extra_get && s_u3_extra_size)
         s_u3_extra_get(track, st->extra, s_u3_extra_size);
 }
@@ -891,10 +1018,15 @@ void composer_undo_push_track(int track, uint32_t group_id, const char *label)
 {
     proj_project_t *proj = proj_get();
     composer_undo_slot_t *slot;
+    uint32_t lk;
 
     if (!proj || track < 0 || track >= PROJ_TRACKS) return;
+    lk = u3_undo_lock();
     ses_undo_clear();
-    if (u3_should_coalesce(U3_UNDO_TRACK, track, group_id)) return;
+    if (u3_should_coalesce(U3_UNDO_TRACK, track, group_id)) {
+        u3_undo_unlock(lk);
+        return;
+    }
     slot = u3_alloc_slot();
     memset(slot, 0, sizeof *slot);
     slot->used = 1u;
@@ -905,6 +1037,7 @@ void composer_undo_push_track(int track, uint32_t group_id, const char *label)
     slot->stamp_ms = u3_now_ms();
     u3_copy_label(slot->label, sizeof slot->label, label);
     u3_capture_track(&slot->d.track, proj, track);
+    u3_undo_unlock(lk);
 }
 
 static void u3_capture_global(u3_global_state_t *g, proj_project_t *p)
@@ -933,10 +1066,15 @@ void composer_undo_push_global(uint32_t group_id, const char *label)
 {
     proj_project_t *proj = proj_get();
     composer_undo_slot_t *slot;
+    uint32_t lk;
 
     if (!proj) return;
+    lk = u3_undo_lock();
     ses_undo_clear();
-    if (u3_should_coalesce(U3_UNDO_GLOBAL, -1, group_id)) return;
+    if (u3_should_coalesce(U3_UNDO_GLOBAL, -1, group_id)) {
+        u3_undo_unlock(lk);
+        return;
+    }
     slot = u3_alloc_slot();
     memset(slot, 0, sizeof *slot);
     slot->used = 1u;
@@ -947,6 +1085,7 @@ void composer_undo_push_global(uint32_t group_id, const char *label)
     slot->stamp_ms = u3_now_ms();
     u3_copy_label(slot->label, sizeof slot->label, label);
     u3_capture_global(&slot->d.global, proj);
+    u3_undo_unlock(lk);
 }
 
 static void u3_restore_track_state(const u3_track_state_t *st,
@@ -955,28 +1094,52 @@ static void u3_restore_track_state(const u3_track_state_t *st,
     if (!proj || track < 0 || track >= PROJ_TRACKS) return;
     memcpy(&proj->track[track], st->meta, sizeof st->meta);
     proj->filter[track] = st->filter;
-    if (s_u3_engine) {
-        /* The comb line belongs to the live comb, not to the snapshot: an
-         * engine switch may have handed the snapshot's line to the prepared
-         * spare (dsp_comb2_reset), so writing it back would make two combs
-         * share one line.  Keep the live line and its written state. */
-        dsp_comb2_t *live = &s_u3_engine->tracks[track].filt.comb;
-        float *line = live->line;
-        uint8_t dirty = live->dirty;
+    if (proj->track[track].engine == (uint8_t)ENGINE_ID_FM)
+        (void)fm_env_import(track, proj->track[track].env_ext, PROJ_ENV_BYTES);
+    else if (proj->track[track].engine == (uint8_t)ENGINE_ID_WAVETABLE)
+        (void)wt_env_import(track, proj->track[track].env_ext, PROJ_ENV_BYTES);
+    else if (proj->track[track].engine == (uint8_t)ENGINE_ID_SAMPLE)
+        (void)smp_env_import(track, proj->track[track].env_ext, PROJ_ENV_BYTES);
+    if (s_u3_engine && st->eng.valid) {
+        engine_track_t *et = &s_u3_engine->tracks[track];
+        uint8_t cur_type = u3_engine_track_type(et);
+        uint8_t base = st->eng.polyphony_base ? st->eng.polyphony_base : 8u;
+        uint8_t poly = st->eng.polyphony ? st->eng.polyphony : base;
 
-        s_u3_engine->tracks[track] = st->eng;
-        live->line = line;
-        live->dirty = dirty;
-        engine_flush_params(s_u3_engine);
+        if (st->eng.type != cur_type)
+            engine_set_type(s_u3_engine, track, (int)st->eng.type);
+        if (base > ENGINE_MAX_VOICES) base = ENGINE_MAX_VOICES;
+        if (poly > ENGINE_MAX_VOICES) poly = ENGINE_MAX_VOICES;
+        et->polyphony_base = base;
+        et->polyphony = poly;
+        et->volume_target = st->eng.volume;
+        et->volume = st->eng.volume;
+        et->pan_target = st->eng.pan;
+        et->pan = st->eng.pan;
+        s_u3_engine->gain_dirty[track] = 1u;
+        memcpy(et->params_target, st->eng.params, sizeof et->params_target);
+        memcpy(et->params, st->eng.params, sizeof et->params);
+        et->param_dirty_mask = 0ull;
+        et->param_epoch++;
+        if (et->type == ENGINE_ID_FM)
+            fm_bind_track_slot(et->params, et->params_target, track);
+        if (et->vt && et->vt->track_prepare)
+            et->vt->track_prepare(et->track_state, et->params,
+                                  s_u3_engine->sample_rate);
+        s_u3_engine->params_dirty[track] = 0u;
         engine_filter_apply(s_u3_engine, track, proj->filter[track].v);
     }
-    if (s_u3_fx)
-        s_u3_fx->trk_sends[track] = st->sends;
+    if (s_u3_fx) {
+        s_u3_fx->trk_sends[track].send_a = st->send_a;
+        s_u3_fx->trk_sends[track].send_b = st->send_b;
+        s_u3_fx->trk_sends[track].send_c = st->send_c;
+        s_u3_fx->trk_sends[track].post_fader = st->post_fader;
+    }
     if (s_u3_extra_set && s_u3_extra_size)
         s_u3_extra_set(track, st->extra, s_u3_extra_size);
     if (s_u3_seq) {
         s_u3_seq->track[track].cfg = st->cfg;
-        (void)mod_pins_restore(track, st->mod);
+        (void)mod_track_import(track, &st->mod);
     }
 }
 
@@ -1033,7 +1196,12 @@ static void u3_swap_slot(composer_undo_slot_t *slot, proj_project_t *proj)
         u3_capture_pat_cells(live, &s_u3_swap_tmp.pat,
                              cur_extra_idx, &cur_extra_pages);
 
-        /* Restore metadata onto live, preserving its seq/lane.c pool grant. */
+        /* Restore metadata onto live, preserving its seq/lane.c pool grant.
+         * Mark the track's automation busy while rewriting live lanes so the
+         * audio DMA ISR skips reading torn lane events. */
+        atomic_fetch_or_explicit(&proj_autom_busy_mask,
+                                 1u << (unsigned)slot->track,
+                                 memory_order_release);
         live_pages = live->lanes.pages;
         live_base = live->lanes.page_base;
         live_grant = live->lanes.grant;
@@ -1041,10 +1209,13 @@ static void u3_swap_slot(composer_undo_slot_t *slot, proj_project_t *proj)
         live->lanes.pages = live_pages;
         live->lanes.page_base = live_base;
         live->lanes.grant = live_grant;
+        atomic_fetch_and_explicit(&proj_autom_busy_mask,
+                                  ~(1u << (unsigned)slot->track),
+                                  memory_order_release);
 
         if (ses_attached) {
             if (want_steps != cur_steps) {
-                proj_autom_rev++;
+                proj_autom_bump();
                 ses_live_sync(ses);
                 {
                     int a = (int)proj->track[slot->track].active;
@@ -1086,19 +1257,15 @@ static void u3_swap_slot(composer_undo_slot_t *slot, proj_project_t *proj)
         for (int p = 0; p < SEQ_LANE_MAX_PAGES - 1; p++)
             slot->extra_idx[p] = cur_extra_idx[p];
 
-        proj_autom_rev++;
+        proj_autom_bump();
     } else if (slot->kind == U3_UNDO_TRACK) {
-        u3_track_state_t cur;
-
-        u3_capture_track(&cur, proj, slot->track);
+        u3_capture_track(&s_u3_swap_tmp.track, proj, slot->track);
         u3_restore_track_state(&slot->d.track, proj, slot->track);
-        slot->d.track = cur;
+        slot->d.track = s_u3_swap_tmp.track;
     } else if (slot->kind == U3_UNDO_GLOBAL) {
-        u3_global_state_t cur;
-
-        u3_capture_global(&cur, proj);
+        u3_capture_global(&s_u3_swap_tmp.global, proj);
         u3_restore_global_state(&slot->d.global, proj);
-        slot->d.global = cur;
+        slot->d.global = s_u3_swap_tmp.global;
     }
 }
 
@@ -1107,8 +1274,14 @@ int composer_undo_apply(proj_project_t *proj, int *out_track,
 {
     int top;
     uint32_t gid;
+    uint32_t lk;
 
-    if (!proj || g_u3_undo.undo_len == 0u) return 0;
+    if (!proj) return 0;
+    lk = u3_undo_lock();
+    if (g_u3_undo.undo_len == 0u) {
+        u3_undo_unlock(lk);
+        return 0;
+    }
     top = u3_slot_top();
     gid = g_u3_undo.slots[top].group_id;
     if (out_track) *out_track = (int)g_u3_undo.slots[top].track;
@@ -1125,6 +1298,7 @@ int composer_undo_apply(proj_project_t *proj, int *out_track,
     } while (gid != 0u && g_u3_undo.undo_len > 0u &&
              g_u3_undo.slots[u3_slot_top()].group_id == gid);
 
+    u3_undo_unlock(lk);
     return 1;
 }
 
@@ -1133,8 +1307,14 @@ int composer_redo_apply(proj_project_t *proj, int *out_track,
 {
     int first;
     uint32_t gid;
+    uint32_t lk;
 
-    if (!proj || g_u3_undo.redo_len == 0u) return 0;
+    if (!proj) return 0;
+    lk = u3_undo_lock();
+    if (g_u3_undo.redo_len == 0u) {
+        u3_undo_unlock(lk);
+        return 0;
+    }
     first = ((int)g_u3_undo.ring_start + (int)g_u3_undo.undo_len) &
             (COMPOSER_UNDO_CAP - 1);
     gid = g_u3_undo.slots[first].group_id;
@@ -1155,17 +1335,26 @@ int composer_redo_apply(proj_project_t *proj, int *out_track,
                               (int)g_u3_undo.undo_len) &
                              (COMPOSER_UNDO_CAP - 1)].group_id == gid);
 
+    u3_undo_unlock(lk);
     return 1;
 }
 
 int composer_undo_count(void)
 {
-    return (int)g_u3_undo.undo_len;
+    uint32_t lk = u3_undo_lock();
+    int n = (int)g_u3_undo.undo_len;
+
+    u3_undo_unlock(lk);
+    return n;
 }
 
 int composer_redo_count(void)
 {
-    return (int)g_u3_undo.redo_len;
+    uint32_t lk = u3_undo_lock();
+    int n = (int)g_u3_undo.redo_len;
+
+    u3_undo_unlock(lk);
+    return n;
 }
 
 uint32_t composer_rec_quantise_grid_ticks(uint8_t rec_quantise)
@@ -1225,13 +1414,16 @@ static uint32_t rec_lane_ticks(const proj_pattern_t *pat)
     return t > 0u ? t : (uint32_t)PROJ_STEP_TICKS;
 }
 
-static uint8_t rec_lane_len_pct(uint32_t dur, uint32_t step_ticks)
+static void rec_lane_set_len(seq_lane_step_t *lc, uint32_t dur,
+                             uint32_t step_ticks)
 {
-    int pct = (int)((dur * 100u + step_ticks / 2u) / step_ticks);
+    uint32_t len32;
 
-    if (pct < 10) pct = 10;
-    if (pct > 200) pct = 200;
-    return (uint8_t)pct;
+    if (!lc || step_ticks == 0u) return;
+    len32 = (dur * 32u + step_ticks / 2u) / step_ticks;
+    if (len32 < 3u) len32 = 3u;
+    if (len32 > (uint32_t)SEQ_LANE_LEN32_MAX) len32 = (uint32_t)SEQ_LANE_LEN32_MAX;
+    seq_lane_set_length_32(lc, (int)len32);
 }
 
 void composer_rec_replace_sweep(proj_pattern_t *pat, uint32_t from_tick,
@@ -1268,20 +1460,48 @@ int composer_rec_live_note_on(const composer_ui_state_t *st, proj_pattern_t *pat
                               uint8_t pitch, uint8_t vel,
                               uint32_t *out_note_tick)
 {
-    uint32_t pat_len, qtick, grid, dur;
+    uint32_t pat_len, qtick, grid, dur, ticks;
     int8_t micro = 0;
 
     if (!st || !pat || pitch > 127u) return -1;
     pat_len = pat->length > 0u ? pat->length : (16u * PROJ_STEP_TICKS);
-    composer_rec_quantise_tick(rel_tick, pat_len, st->rec_quantise,
-                               &qtick, &micro);
-
+    ticks = rec_lane_ticks(pat);
     grid = composer_rec_quantise_grid_ticks(st->rec_quantise);
-    dur = grid > 0u ? grid : (uint32_t)PROJ_STEP_TICKS;
-    {
-        uint32_t ticks = rec_lane_ticks(pat);
-        uint32_t step_u = (qtick + ticks / 2u) / ticks;
+    if (grid > 0u) {
+        composer_rec_quantise_tick(rel_tick, pat_len, st->rec_quantise,
+                                   &qtick, &micro);
+        dur = grid;
+    } else {
+        /* REC_QUANT_OFF: snap to the pattern's own zoom step ticks so 1/8
+         * and 1/4 zoom compute accurate micro-nudge (midi-5). */
+        uint32_t rt = rel_tick % pat_len;
+        uint32_t step_idx = (rt + ticks / 2u) / ticks;
+        uint32_t step_tick = step_idx * ticks;
+        int32_t m = (int32_t)rt - (int32_t)step_tick;
+        int32_t half = (int32_t)(ticks / 2u);
 
+        if (step_tick >= pat_len) step_tick %= pat_len;
+        if (m < -half) m = -half;
+        if (m > half) m = half;
+        if (m < -127) m = -127;
+        if (m > 127) m = 127;
+        qtick = step_tick;
+        micro = (int8_t)m;
+        dur = ticks;
+    }
+    {
+        uint32_t max_steps = pat->lanes.steps > 0u
+                             ? (uint32_t)pat->lanes.steps : 1u;
+        uint32_t step_u = (qtick + ticks / 2u) / ticks;
+        int32_t rel_qtick = (int32_t)qtick;
+
+        /* Outside looper mode, wrap loop-end quantised ticks onto step 0
+         * with negative nudge instead of corrupting a N-step pattern into
+         * N+1 steps (midi-5). */
+        if (!st->rec_looper_active && step_u >= max_steps) {
+            step_u %= max_steps;
+            rel_qtick -= (int32_t)pat_len;
+        }
         if (step_u < SEQ_LANE_MAX_STEPS) {
             int step_i = (int)step_u;
             int lp = (int)pitch;
@@ -1289,7 +1509,7 @@ int composer_rec_live_note_on(const composer_ui_state_t *st, proj_pattern_t *pat
 
             if (lp < SEQ_LANE_NOTE_MIN) lp = SEQ_LANE_NOTE_MIN;
             if (lp > SEQ_LANE_NOTE_MAX) lp = SEQ_LANE_NOTE_MAX;
-            if (step_i >= (int)pat->lanes.steps)
+            if (st->rec_looper_active && step_i >= (int)pat->lanes.steps)
                 (void)seq_lane_pattern_resize(&pat->lanes, step_i + 1);
             if (step_i < (int)pat->lanes.steps) {
                 for (l = 0; l < SEQ_LANE_COUNT; l++) {
@@ -1315,14 +1535,14 @@ int composer_rec_live_note_on(const composer_ui_state_t *st, proj_pattern_t *pat
                     seq_lane_step_t *lc =
                         seq_lane_cell(&pat->lanes, lane, step_i);
                     if (lc) {
-                        int nudge_val = ((int)qtick - step_i * (int)ticks +
+                        int nudge_val = (rel_qtick - step_i * (int)ticks +
                                          (int)micro) * 100 / (int)ticks;
                         seq_lane_defaults(lc);
                         lc->flags = SEQ_LANE_FLAG_ON;
                         lc->note = (uint8_t)lp;
                         lc->velocity = (vel > 0u)
                             ? (vel > 127u ? 127u : vel) : 100u;
-                        lc->length = rec_lane_len_pct(dur, ticks);
+                        rec_lane_set_len(lc, dur, ticks);
                         if (nudge_val < -50) nudge_val = -50;
                         if (nudge_val > 50) nudge_val = 50;
                         lc->nudge = (int8_t)nudge_val;
@@ -1352,6 +1572,8 @@ int composer_rec_live_note_off(proj_pattern_t *pat, uint32_t start_note_tick,
         uint32_t ticks = rec_lane_ticks(pat);
         uint32_t step_u = (start_note_tick + ticks / 2u) / ticks;
 
+        if (pat->lanes.steps > 0u && step_u >= (uint32_t)pat->lanes.steps)
+            step_u %= (uint32_t)pat->lanes.steps;
         if (step_u < (uint32_t)pat->lanes.steps &&
             step_u < SEQ_LANE_MAX_STEPS) {
             int lp = (int)pitch;
@@ -1364,7 +1586,7 @@ int composer_rec_live_note_off(proj_pattern_t *pat, uint32_t start_note_tick,
                     seq_lane_cell(&pat->lanes, l, (int)step_u);
                 if (lc && (lc->flags & SEQ_LANE_FLAG_ON) &&
                     (int)lc->note == lp) {
-                    lc->length = rec_lane_len_pct(dur, ticks);
+                    rec_lane_set_len(lc, dur, ticks);
                     found = 1;
                     break;
                 }
@@ -1473,7 +1695,7 @@ static void autom_lane_erase_range(proj_lane_t *lane, uint16_t t0, uint16_t t1)
     }
     if (w != (int)lane->count) {
         lane->count = (uint16_t)w;
-        proj_autom_rev++;
+        proj_autom_bump();
     }
 }
 
@@ -1826,12 +2048,6 @@ void composer_autom_format_val(int track_type, int kind, uint16_t addr,
     }
 }
 
-proj_lane_t *composer_autom_menu_lane(composer_ui_state_t *st,
-                                      proj_pattern_t *pat)
-{
-    return composer_autom_ensure_lane(st, pat);
-}
-
 static const proj_lane_t *autom_sel_lane(const composer_ui_state_t *st,
                                          const proj_pattern_t *pat)
 {
@@ -1886,7 +2102,7 @@ int composer_autom_res_step(proj_lane_t *lane, uint32_t pat_len, int delta)
     if (r > PROJ_LANE_RES_COUNT) r = PROJ_LANE_RES_COUNT;
     if ((uint8_t)r != lane->res) {
         lane->res = (uint8_t)r;
-        proj_autom_rev++;
+        proj_autom_bump();
     }
     return r;
 }
@@ -1921,15 +2137,10 @@ proj_lane_t *composer_autom_ensure_lane(composer_ui_state_t *st,
     lane->kind = (uint8_t)kind;
     lane->addr = addr;
     lane->res = PROJ_LANE_RES_DEFAULT;
-    if (kind == PROJ_DEST_LANE_PITCH) {
-        /* Holds "no change" until the first event. */
-        lane->has_default = 1u;
-        lane->def = 0.5f;
-    }
     (void)proj_lane_res_fit(lane, pat->length);
     pat->lane_mask |= (uint16_t)(1u << slot);
     pat->used = 1;
-    proj_autom_rev++;
+    proj_autom_bump();
     return lane;
 }
 
@@ -2096,35 +2307,6 @@ int composer_autom_draw_ramp(composer_ui_state_t *st, proj_pattern_t *pat,
     return wrote;
 }
 
-int composer_autom_fine_adjust(composer_ui_state_t *st, proj_pattern_t *pat,
-                               int col, float norm_val)
-{
-    int st_ticks, r;
-    uint32_t t0, t1, pat_len;
-    float v = clamp01(norm_val);
-    proj_lane_t *lane;
-
-    if (!st || !pat || col < 0 || col > 15) return -1;
-    if (!composer_autom_ensure_lane(st, pat)) return -1;
-    st_ticks = composer_autom_col_ticks(st, pat);
-    pat_len = pat->length > 0u ? pat->length : (16u * PROJ_STEP_TICKS);
-    t0 = (uint32_t)(st->page * 16 + col) * (uint32_t)st_ticks;
-    if (t0 >= pat_len || t0 > 0xFFFFu) return -1;
-    t1 = t0 + (uint32_t)st_ticks;
-    if (t1 > 0xFFFFu) t1 = 0xFFFFu;
-
-    lane = composer_autom_ensure_lane(st, pat);
-    if (!lane) return -1;
-    autom_lane_erase_range(lane, (uint16_t)t0, (uint16_t)t1);
-    if (proj_lane_event_add(lane, (uint16_t)t0, v) != 0) return -1;
-
-    r = composer_autom_value_row((int)lane->kind, v);
-    st->autom_held_row = (int8_t)r;
-    pat->used = 1;
-    composer_autom_sync_view(st, pat, 0u);
-    return 0;
-}
-
 int composer_autom_lane_delete_all_patterns(proj_project_t *proj, int track,
                                             int lane_idx)
 {
@@ -2171,11 +2353,9 @@ int composer_autom_lane_paste(proj_lane_t *dst, const proj_lane_t *clipboard)
     dst->count = clipboard->count;
     dst->res = clipboard->res;
     /* The caller clamps res to the destination pattern (proj_lane_res_fit). */
-    dst->has_default = clipboard->has_default;
-    dst->def = clipboard->def;
     memcpy(dst->ev, clipboard->ev, sizeof dst->ev);
     dst->used = 1;
-    proj_autom_rev++;
+    proj_autom_bump();
     return 0;
 }
 
@@ -2212,13 +2392,15 @@ static void render_step_leds(const composer_ui_state_t *st,
             int on = (pad & 0x0Fu) != 0u;
             int lock = (pad & STEP_PAD_LOCKED) != 0u ||
                        (!piano && ((st->step_lock_mask[r] >> c) & 1u));
-            int selected = (st->step_held_row == r && st->step_held_col == c);
+            int selected = ((pad & STEP_PAD_SELECTED) != 0u) ||
+                           (st->step_held_row == r && st->step_held_col == c);
             int play_col = (c == st->step_playhead_col);
 
             if (rf & STEP_ROW_DEAD) {
                 set_rgb(rgb[r][c], 0, 0, 0);
             } else if (selected) {
-                set_rgb(rgb[r][c], 64, 64, 64);
+                if (play_col) set_rgb(rgb[r][c], 64, 24, 24);
+                else set_rgb(rgb[r][c], 64, 64, 64);
             } else if (on && play_col) {
                 set_rgb(rgb[r][c], 64, 64, 64);
             } else if (on) {
@@ -2388,10 +2570,9 @@ int composer_nav_row_count(const composer_ui_state_t *st, int track_type)
         return 15;
     }
     if (st->mode == UI_MODE_AUTOM) {
-        if (st->autom_menu_open == 1) return AUTOM_MENU_COUNT;
         return 5;
     }
-    if (st->mode == UI_MODE_MIX) return 4;   /* VOL, PAN, SEND A, SEND B */
+    if (st->mode == UI_MODE_MIX) return 5;   /* VOL, PAN, SEND A, SEND B, SEND FADER */
     if (st->mode == UI_MODE_SESSION || st->mode == UI_MODE_SONG) return 15;
     return 1;
 }
@@ -2404,11 +2585,6 @@ composer_item_kind_t composer_nav_item_kind(const composer_ui_state_t *st,
         COMPOSER_ITEM_NUMBER, COMPOSER_ITEM_BOOL,     /* RES, BYPASS */
         COMPOSER_ITEM_NUMBER
     };
-    static const composer_item_kind_t autom_menu_k[AUTOM_MENU_COUNT] = {
-        COMPOSER_ITEM_BOOL,   COMPOSER_ITEM_ACTION,
-        COMPOSER_ITEM_ACTION, COMPOSER_ITEM_ACTION, COMPOSER_ITEM_ACTION,
-        COMPOSER_ITEM_BOOL,   COMPOSER_ITEM_BOOL
-    };
 
     (void)track_type;
     if (hl < 0) return COMPOSER_ITEM_NUMBER;
@@ -2419,16 +2595,11 @@ composer_item_kind_t composer_nav_item_kind(const composer_ui_state_t *st,
         return COMPOSER_ITEM_NUMBER;
     }
     if (st->mode == UI_MODE_AUTOM) {
-        if (st->autom_menu_open == 1) {
-            return hl < AUTOM_MENU_COUNT ? autom_menu_k[hl]
-                                         : COMPOSER_ITEM_NUMBER;
-        }
         return hl < 5 ? autom_main_k[hl] : COMPOSER_ITEM_NUMBER;
     }
     if (st->mode == UI_MODE_MIX) {
-        /* Three numeric cells: SEND A, SEND B, PAN.  Mute and solo are the
-         * two MIX keys, not encoder rows. */
-        return COMPOSER_ITEM_NUMBER;
+        /* VOL, PAN, SEND A, SEND B are numeric; SEND FADER (PRE/POST) is bool. */
+        return hl == 4 ? COMPOSER_ITEM_BOOL : COMPOSER_ITEM_NUMBER;
     }
     if (st->mode == UI_MODE_SESSION || st->mode == UI_MODE_SONG) {
         return COMPOSER_ITEM_NUMBER;
@@ -2496,13 +2667,6 @@ int composer_ui_cmd_sink(void *user, int op, int a, int b, int c_flag,
         }
         break;
     }
-    case UI_CMD_SAMPLE_EDIT:
-        if (a < 0 || a >= PROJ_TRACKS || b < 0) return -1;
-        cmd.type = CMD_SAMPLE_EDIT;
-        cmd.scope = (uint8_t)a;
-        cmd.a = (uint16_t)b;
-        cmd.b = (uint16_t)(c_flag < 0 ? 0 : c_flag);
-        break;
     case UI_CMD_TEMPO_NUDGE:
         cmd.type = CMD_TEMPO_NUDGE;
         cmd.value = value;

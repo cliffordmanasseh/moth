@@ -405,7 +405,7 @@ static void test_persistence(void)
     CHECK(n > 0, "project saves");
     proj_init(q);
     CHECK(proj_load(q, g_buf, (size_t)n) == 2, "project loads");
-    CHECK(q->version == 13, "v13 project header");
+    CHECK(q->version == 14, "v14 project header");
     CHECK(q->tempo == 131.0f, "header round-trips");
     CHECK(q->track[3].ugen.source == 9, "source round-trips");
     CHECK(q->track[3].ugen.armed == 12, "armed source round-trips");
@@ -742,6 +742,108 @@ static void test_call_cond_canon_voices(void)
     seq_lane_pattern_release(&pat->lanes);
 }
 
+static void test_physics_models_and_life_torus(void)
+{
+    int model, trig;
+
+    /* seq-16: PHYSICS emits notes for all 3 models x 3 TRIG modes at default
+     * GRAVITY=60 (both 16-step and 32-step patterns). */
+    for (model = 0; model <= 2; model++) {
+        for (trig = 0; trig <= 2; trig++) {
+            seq_ugen_job_t job;
+            int steps;
+
+            for (steps = 16; steps <= 32; steps += 16) {
+                memset(&job, 0, sizeof job);
+                seq_lane_pattern_release(&g_pat[0]);
+                memset(&g_pat[0], 0, sizeof g_pat[0]);
+                g_pat[0].steps = (uint16_t)steps;
+                g_pat[0].zoom = SEQ_LANE_ZOOM_16;
+                g_pat[0].pages = 1;
+                g_pat[0].page_base = -1;
+                seq_ugen_defaults(&job.st);
+                job.st.source = 15; /* PHYSICS */
+                job.st.voices = 3;
+                job.st.seed = 42u;
+                seq_ugen_default_algo(15, job.st.algo);
+                job.st.algo[0] = (float)model;
+                job.st.algo[6] = (float)trig;
+                job.pat = &g_pat[0];
+                (void)seq_ugen_fill_job(&job);
+                {
+                    char msg[96];
+                    int cnt = count_on(&g_pat[0], 3, steps);
+                    snprintf(msg, sizeof msg,
+                             "PHYSICS m=%d trig=%d steps=%d emits notes (%d)",
+                             model, trig, steps, cnt);
+                    CHECK(cnt > 0, msg);
+                }
+                seq_lane_pattern_release(&g_pat[0]);
+            }
+        }
+    }
+
+    /* seq-16: LIFE 3-voice TORUS must remain bit-identical after an 8-voice
+     * LIFE fill dirties rows 3..7 of s_scratch.board[0..1]. */
+    (void)fill_gen(8, 3, 48, 42u, &g_pat[0], 0);
+    (void)fill_gen(8, 8, 48, 907u, &g_pat[1], 0);
+    (void)fill_gen(8, 3, 48, 42u, &g_pat[1], 0);
+    CHECK(same_grid(&g_pat[0], &g_pat[1], 3, 48),
+          "LIFE 3-voice TORUS deterministic after 8-voice fill");
+    seq_lane_pattern_release(&g_pat[0]);
+    seq_lane_pattern_release(&g_pat[1]);
+}
+
+static void test_ants_long_and_evap(void)
+{
+    seq_ugen_job_t job;
+    int n0, n1;
+
+    /* seq-19: ANTS at max size (colony=8, voices=8, steps=256) stays valid
+     * and deterministic. */
+    memset(&job, 0, sizeof job);
+    seq_lane_pattern_release(&g_pat[0]);
+    memset(&g_pat[0], 0, sizeof g_pat[0]);
+    g_pat[0].steps = SEQ_LANE_MAX_STEPS;
+    g_pat[0].zoom = SEQ_LANE_ZOOM_16;
+    g_pat[0].pages = 1;
+    g_pat[0].page_base = -1;
+    seq_ugen_defaults(&job.st);
+    job.st.source = 1; /* ANTS */
+    job.st.voices = 8;
+    job.st.seed = 421u;
+    seq_ugen_default_algo(1, job.st.algo);
+    job.st.algo[0] = 8.0f; /* COLONY = 8 */
+    job.pat = &g_pat[0];
+    n0 = seq_ugen_fill_job(&job);
+    CHECK(n0 > 0 && count_on(&g_pat[0], 8, SEQ_LANE_MAX_STEPS) > 0,
+          "ANTS max colony/voices/steps emits notes");
+
+    seq_lane_pattern_release(&g_pat[1]);
+    memset(&g_pat[1], 0, sizeof g_pat[1]);
+    g_pat[1].steps = SEQ_LANE_MAX_STEPS;
+    g_pat[1].zoom = SEQ_LANE_ZOOM_16;
+    g_pat[1].pages = 1;
+    g_pat[1].page_base = -1;
+    job.pat = &g_pat[1];
+    n1 = seq_ugen_fill_job(&job);
+    CHECK(n0 == n1 && same_grid(&g_pat[0], &g_pat[1], 8, SEQ_LANE_MAX_STEPS),
+          "ANTS max size is deterministic");
+
+    /* EVAP knob variation still works across colonies. */
+    job.st.algo[1] = 0.0f;
+    (void)seq_ugen_fill_job(&job);
+    CHECK(count_on(&g_pat[1], 8, SEQ_LANE_MAX_STEPS) > 0,
+          "ANTS with EVAP=0 emits notes");
+    job.st.algo[1] = 100.0f;
+    (void)seq_ugen_fill_job(&job);
+    CHECK(count_on(&g_pat[1], 8, SEQ_LANE_MAX_STEPS) > 0,
+          "ANTS with EVAP=100 emits notes");
+
+    seq_lane_pattern_release(&g_pat[0]);
+    seq_lane_pattern_release(&g_pat[1]);
+}
+
 int main(void)
 {
     memset(&g_a, 0, sizeof g_a);
@@ -763,6 +865,8 @@ int main(void)
     test_invariants();
     test_gen_to_gen_switch_defaults();
     test_call_cond_canon_voices();
+    test_physics_models_and_life_torus();
+    test_ants_long_and_evap();
 
     printf("unified gen: %d checks, %d failures\n", s_checks, s_fail);
     return s_fail ? 1 : 0;

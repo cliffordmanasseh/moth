@@ -77,77 +77,107 @@ void fx_ins_formant_ref(float vowel, float shift, float *f1, float *f2,
 
 void fx_ins_formant_prepare(fx_track_insert_t *ins, const float *p, int n)
 {
+    float res = ins_clampf(ins_pv(p, n, 2, 60.0f) * 0.01f, 0.0f, 1.0f);
+    float drive = ins_clampf(ins_pv(p, n, 5, 20.0f) * 0.01f, 0.0f, 1.0f);
+    float dg = 1.0f + 9.0f * drive;
+
     ins->p[0] = ins_clampf(ins_pv(p, n, 0, 0.0f), 0.0f, 4.0f);
     ins->p[1] = ins_clampf(ins_pv(p, n, 1, 100.0f) * 0.01f, 0.5f, 2.0f);
-    ins->p[2] = ins_clampf(ins_pv(p, n, 2, 60.0f) * 0.01f, 0.0f, 1.0f);
+    ins->p[2] = 1.0f / (0.7f + 7.3f * res);   /* k = 1 / Q (hoisted vdiv) */
     ins->p[3] = ins_clampf(ins_pv(p, n, 3, 0.0f) * 0.01f, 0.0f, 1.0f);
-    ins->p[4] = ins_clampf(ins_pv(p, n, 5, 20.0f) * 0.01f, 0.0f, 1.0f);
+    ins->p[4] = dg;
     ins->p[5] = ins_onepole(30.0f);
+    ins->p[6] = 1.0f / dg;                    /* dgi (hoisted vdiv) */
 }
 
 void fx_ins_formant_process(fx_track_insert_t *ins, float *restrict bus,
                             uint32_t frames, float mix, float dry_g)
 {
-    float f[3], g[3];
+    fx_ins_formant_state_t *st = &ins->tiny.formant;
     float vowel = ins->p[0];
-    float shift = ins->p[1];
-    float res = ins->p[2];
-    float gamma = ins->p[3];
-    float drive = ins->p[4];
-    float ea = ins->p[5];
-    float env = ins->tiny.formant.env;
-    float k = 1.0f / (0.7f + 7.3f * res);
-    float a1[3], a2[3], a3[3];
-    float sum = 0.0f;
-    float dg = 1.0f + 9.0f * drive;
-    float dgi = 1.0f / dg;
+    const float shift = ins->p[1];
+    const float k = ins->p[2];
+    const float gamma = ins->p[3];
+    const float dg = ins->p[4];
+    const float ea = ins->p[5];
+    const float dgi = ins->p[6];
+    float env = st->env;
+    float a1[3], a2[3], g2[3], gn[3];
 
     /* Envelope -> vowel uses the previous block's follower, so the
-     * coefficients are block-rate (cheap) but still track. */
-    vowel = ins_clampf(vowel + gamma * 2.0f * env, 0.0f, 4.0f);
-    fx_ins_formant_ref(vowel, shift, &f[0], &f[1], &f[2],
-                       &g[0], &g[1], &g[2]);
-    for (int b = 0; b < 3; b++) {
-        float gt = dsp_lut_tanpi(f[b] * (1.0f / FX_SAMPLE_RATE));
+     * coefficients are block-rate and cached when (vowel, shift, k) are
+     * unchanged (skipping formant_ref, 3x tanpi and 4x vdiv every block when
+     * env->vowel == 0 or idle). */
+    if (gamma > 0.0f)
+        vowel = ins_clampf(vowel + gamma * 2.0f * env, 0.0f, 4.0f);
+    if (st->last_k != k || st->last_vowel != vowel || st->last_shift != shift) {
+        float f[3], g[3];
+        float sum = 0.0f;
 
-        a1[b] = 1.0f / (1.0f + gt * (gt + k));
-        a2[b] = gt * a1[b];
-        a3[b] = gt * a2[b];
-        sum += g[b];
-    }
-    if (sum < 1.0e-6f) sum = 1.0f;
-    {
-        float nrm = k / sum;
-        float i1[3], i2[3];
-
+        fx_ins_formant_ref(vowel, shift, &f[0], &f[1], &f[2],
+                           &g[0], &g[1], &g[2]);
         for (int b = 0; b < 3; b++) {
-            i1[b] = ins->tiny.formant.ic1[b];
-            i2[b] = ins->tiny.formant.ic2[b];
+            float gt = dsp_lut_tanpi(f[b] * (1.0f / FX_SAMPLE_RATE));
+
+            st->a1[b] = 1.0f / (1.0f + gt * (gt + k));
+            st->a2[b] = gt * st->a1[b];
+            st->g2[b] = 2.0f * gt;
+            sum += g[b];
         }
+        if (sum < 1.0e-6f) sum = 1.0f;
+        {
+            float nrm = k / sum;
+
+            st->gn_base[0] = g[0] * nrm;
+            st->gn_base[1] = g[1] * nrm;
+            st->gn_base[2] = g[2] * nrm;
+        }
+        st->last_vowel = vowel;
+        st->last_shift = shift;
+        st->last_k = k;
+    }
+    for (int b = 0; b < 3; b++) {
+        a1[b] = st->a1[b];
+        a2[b] = st->a2[b];
+        g2[b] = st->g2[b];
+        gn[b] = st->gn_base[b] * mix;
+    }
+    {
+        float i1_0 = st->ic1[0], i2_0 = st->ic2[0];
+        float i1_1 = st->ic1[1], i2_1 = st->ic2[1];
+        float i1_2 = st->ic1[2], i2_2 = st->ic2[2];
+
+        /* Algebraic SVF identity: since a2 = gt*a1 and a3 = gt*a2,
+         * 2*v2 - i2 == i2 + (2*gt)*v1, cutting 6 muls + 6 adds per sample. */
         for (uint32_t i = 0; i < frames; i++) {
-            float x = ins_tanh_lut(bus[i] * dg) * dgi;
-            float acc = 0.0f;
+            float dry = bus[i];
+            float x = ins_tanh_lut(dry * dg) * dgi;
 
-            for (int b = 0; b < 3; b++) {
-                float v3 = x - i2[b];
-                float v1 = a1[b] * i1[b] + a2[b] * v3;
-                float v2 = i2[b] + a2[b] * i1[b] + a3[b] * v3;
+            float v1_0 = a1[0] * i1_0 + a2[0] * (x - i2_0);
+            i1_0 = 2.0f * v1_0 - i1_0;
+            i2_0 += g2[0] * v1_0;
 
-                i1[b] = 2.0f * v1 - i1[b];
-                i2[b] = 2.0f * v2 - i2[b];
-                acc += g[b] * v1;
-            }
-            acc *= nrm;
-            bus[i] = dry_g * bus[i] + mix * acc;
-            {
-                float ax = bus[i] < 0.0f ? -bus[i] : bus[i];
+            float v1_1 = a1[1] * i1_1 + a2[1] * (x - i2_1);
+            i1_1 = 2.0f * v1_1 - i1_1;
+            i2_1 += g2[1] * v1_1;
+
+            float v1_2 = a1[2] * i1_2 + a2[2] * (x - i2_2);
+            i1_2 = 2.0f * v1_2 - i1_2;
+            i2_2 += g2[2] * v1_2;
+
+            float out = dry_g * dry + gn[0] * v1_0 + gn[1] * v1_1 + gn[2] * v1_2;
+            bus[i] = out;
+            if (gamma > 0.0f) {
+                float ax = out < 0.0f ? -out : out;
                 env += ea * (ax - env);
             }
         }
-        for (int b = 0; b < 3; b++) {
-            ins->tiny.formant.ic1[b] = fx_flush_denormal(i1[b]);
-            ins->tiny.formant.ic2[b] = fx_flush_denormal(i2[b]);
-        }
+        st->ic1[0] = fx_flush_denormal(i1_0);
+        st->ic2[0] = fx_flush_denormal(i2_0);
+        st->ic1[1] = fx_flush_denormal(i1_1);
+        st->ic2[1] = fx_flush_denormal(i2_1);
+        st->ic1[2] = fx_flush_denormal(i1_2);
+        st->ic2[2] = fx_flush_denormal(i2_2);
     }
-    ins->tiny.formant.env = fx_flush_denormal(env);
+    st->env = fx_flush_denormal(env);
 }

@@ -38,35 +38,28 @@ static seq_ugen_bus_t s_bus SEQ_UGEN_SDRAM;
 /* Per-track SCALE: lock to the project scale (SETTINGS) or chromatic. */
 static const char *const s_scale_lock_names[2] = { "LOCK", "CHROM" };
 static const seq_ugen_param_t s_scale_param = {
-    "SCALE", "SCAL", SEQ_UGEN_ENUM, 0.0f, 1.0f, 0.0f, s_scale_lock_names, 2
+    "SCALE", "SCAL", s_scale_lock_names, 0, 1, 0, SEQ_UGEN_ENUM, 2
 };
 static const seq_ugen_param_t s_voices_param = {
-    "VOICES", "VOIC", SEQ_UGEN_I8, 1.0f, 8.0f, 3.0f, NULL, 0
+    "VOICES", "VOIC", NULL, 1, 8, 3, SEQ_UGEN_I8, 0
 };
 static const seq_ugen_param_t s_seed_param = {
-    "SEED", "SEED", SEQ_UGEN_I8, 0.0f, (float)SEQ_UGEN_SEED_MAX, 1.0f, NULL, 0
+    "SEED", "SEED", NULL, 0, SEQ_UGEN_SEED_MAX, 1, SEQ_UGEN_I8, 0
 };
 static const seq_ugen_param_t s_oct_param = {
-    "OCT RANGE", "OCT", SEQ_UGEN_I8, (float)SEQ_UGEN_OCT_MIN,
-    (float)SEQ_UGEN_OCT_MAX, 2.0f, NULL, 0
+    "OCT RANGE", "OCT", NULL, SEQ_UGEN_OCT_MIN, SEQ_UGEN_OCT_MAX, 2,
+    SEQ_UGEN_I8, 0
 };
 
 /* STEP (source 0): the Algo row is not used; the descriptors keep the UI's
  * 7-knob row well-defined. */
 static const seq_ugen_param_t s_no_param = {
-    "N/A", "--", SEQ_UGEN_I8, 0.0f, 0.0f, 0.0f, NULL, 0
+    "N/A", "--", NULL, 0, 0, 0, SEQ_UGEN_I8, 0
 };
 
-static const seq_ugen_gen_t s_step_gen = {
-    "step", "STEP", "MANUAL", "8-lane poly step sequencer",
-    { s_no_param, s_no_param, s_no_param, s_no_param, s_no_param, s_no_param,
-      s_no_param },
-    NULL, NULL
-};
-
-/* The spec's carousel order (source 1..17). */
+/* The spec's carousel order (source 1..17; source 0 = STEP). */
 static const seq_ugen_gen_t *const s_gen[SEQ_UGEN_COUNT] = {
-    &s_step_gen,
+    NULL,
     &seq_ugen_ants,
     &seq_ugen_arp,
     &seq_ugen_call,
@@ -114,16 +107,21 @@ const seq_ugen_gen_t *seq_ugen_gen(int source)
 
 const char *seq_ugen_source_name(int source)
 {
-    const seq_ugen_gen_t *g = seq_ugen_gen(source);
+    const seq_ugen_gen_t *g;
 
+    if (source == 0) return "STEP";
+    g = seq_ugen_gen(source);
     return g ? g->name : "?";
 }
 
 const seq_ugen_param_t *seq_ugen_param(int source, int idx)
 {
-    const seq_ugen_gen_t *g = seq_ugen_gen(source);
+    const seq_ugen_gen_t *g;
 
-    if (!g || idx < 0 || idx >= SEQ_UGEN_PARAMS) return NULL;
+    if (idx < 0 || idx >= SEQ_UGEN_PARAMS) return NULL;
+    if (source == 0) return &s_no_param;
+    g = seq_ugen_gen(source);
+    if (!g) return NULL;
     return &g->param[idx];
 }
 

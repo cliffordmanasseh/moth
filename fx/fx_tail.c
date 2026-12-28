@@ -82,14 +82,22 @@ static void reset_state(fx_t *fx)
     memset(&fx->delay.fb_lp_r, 0, sizeof fx->delay.fb_lp_r);
     fx->delay.lfo_c = 1.0f;
     fx->delay.lfo_s = 0.0f;
+    fx->delay.prev_l = 0.0f;
+    fx->delay.prev_r = 0.0f;
 
     fx->reverb.idx_predelay = 0u;
-    fx->reverb.idx_diff1 = fx->reverb.idx_diff2 = 0u;
-    fx->reverb.idx_diff3 = fx->reverb.idx_diff4 = 0u;
+    fx->reverb.idx_diff1 = 0u;
+    fx->reverb.idx_diff3 = 0u;
+#if !PLAY
+    fx->reverb.idx_diff2 = 0u;
+    fx->reverb.idx_diff4 = 0u;
+#endif
     fx->reverb.idx_line0 = fx->reverb.idx_line1 = 0u;
     fx->reverb.idx_line2 = fx->reverb.idx_line3 = 0u;
     fx->reverb.lowcut_l.s = 0.0f;
+#if !PLAY
     fx->reverb.lowcut_r.s = 0.0f;
+#endif
     fx->reverb.damp0 = 0.0f;
     fx->reverb.damp1 = 0.0f;
     fx->reverb.damp2 = 0.0f;
@@ -97,7 +105,9 @@ static void reset_state(fx_t *fx)
     fx->reverb.lfo_c = 1.0f;
     fx->reverb.lfo_s = 0.0f;
     memset(fx->reverb.fir_dec_l, 0, sizeof fx->reverb.fir_dec_l);
+#if !PLAY
     memset(fx->reverb.fir_dec_r, 0, sizeof fx->reverb.fir_dec_r);
+#endif
     memset(fx->reverb.fir_int_l, 0, sizeof fx->reverb.fir_int_l);
     memset(fx->reverb.fir_int_r, 0, sizeof fx->reverb.fir_int_r);
     fx->reverb.fir_dec_idx = 0u;
@@ -106,6 +116,9 @@ static void reset_state(fx_t *fx)
     fx->del_awake = 0u;
     fx->rev_silent = 0u;
     fx->del_silent = 0u;
+    fx->rev_duck.trig = 0u;
+    fx->rev_duck.env = 0.0f;
+    fx->rev_duck.gain = 1.0f;
     memset(fx->rev_out_l, 0, sizeof fx->rev_out_l);
     memset(fx->rev_out_r, 0, sizeof fx->rev_out_r);
     memset(fx->del_out_l, 0, sizeof fx->del_out_l);
@@ -124,7 +137,9 @@ void fx_tail_gate(fx_t *fx)
         t->active = 1u;
         t->fade_len = req;
         t->fade_pos = 0u;
-        t->flushing = 1u;
+        /* Delay buffer flush until the fade completes so active reads are
+         * never zeroed mid-fade (clickless CUT). */
+        t->flushing = 0u;
         t->flush_pos = 0u;
         t->flush_total = total_bytes(fx);
     }
@@ -145,19 +160,28 @@ void fx_tail_block(fx_t *fx, uint32_t frames)
     t = &fx->tail;
     if (!t->active) return;
 
-    /* 1. Linear fade of the two return buses.  The reverb and delay have
-     * already run this block, so the gain applies to exactly what is mixed. */
-    for (i = 0; i < frames; i++) {
-        float g = 0.0f;
+    /* 1. Linear fade of the two return buses.  While fade_pos < fade_len,
+     * reverb and delay still run this block so the fade applies smoothly;
+     * once fade_pos reaches fade_len we arm flushing so subsequent blocks
+     * skip reverb/delay and cannot re-dirty cleared lines. */
+    if (t->fade_pos < t->fade_len) {
+        for (i = 0; i < frames; i++) {
+            float g = 0.0f;
 
-        if (t->fade_pos < t->fade_len) {
-            g = 1.0f - ((float)t->fade_pos / (float)t->fade_len);
-            t->fade_pos++;
+            if (t->fade_pos < t->fade_len) {
+                g = 1.0f - ((float)t->fade_pos / (float)t->fade_len);
+                t->fade_pos++;
+            }
+            fx->rev_out_l[i] *= g;
+            fx->rev_out_r[i] *= g;
+            fx->del_out_l[i] *= g;
+            fx->del_out_r[i] *= g;
         }
-        fx->rev_out_l[i] *= g;
-        fx->rev_out_r[i] *= g;
-        fx->del_out_l[i] *= g;
-        fx->del_out_r[i] *= g;
+        if (t->fade_pos >= t->fade_len) {
+            t->flushing = 1u;
+        }
+    } else if (!t->flushing && t->flush_pos < t->flush_total) {
+        t->flushing = 1u;
     }
 
     /* 2. Flush the lines in bounded chunks: one chunk per block, so the

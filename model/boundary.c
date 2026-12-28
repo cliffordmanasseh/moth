@@ -10,6 +10,7 @@
 
 #include "model/boundary.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 #include "model/session.h"
@@ -56,6 +57,43 @@ static ses_undo_rec_t s_undo SES_UNDO_SDRAM;
 static uint8_t s_undo_silent;
 static uint8_t s_undo_armed;
 
+/* Mutual exclusion between main loop (ses_undo_apply/arm/clear) and PendSV
+ * (undo_capture_* inside CMD_SES_*).  On MK66, BASEPRI_MAX=0xF0 masks only
+ * PendSV while leaving audio DMA (0x60) unmasked; nesting-safe. */
+#if defined(__arm__) && !defined(SIM_BUILD)
+static inline uint32_t ses_undo_lock(void)
+{
+    uint32_t prev;
+
+    __asm volatile("mrs %0, basepri" : "=r"(prev) :: "memory");
+    __asm volatile("msr basepri_max, %0" :: "r"(0xF0u) : "memory");
+    __asm volatile("dsb 0xf" ::: "memory");
+    return prev;
+}
+
+static inline void ses_undo_unlock(uint32_t prev)
+{
+    __asm volatile("msr basepri, %0" :: "r"(prev) : "memory");
+    __asm volatile("dsb 0xf" ::: "memory");
+}
+#else
+static atomic_flag s_ses_undo_flag = ATOMIC_FLAG_INIT;
+
+static inline uint32_t ses_undo_lock(void)
+{
+    while (atomic_flag_test_and_set_explicit(&s_ses_undo_flag,
+                                             memory_order_acquire)) {
+    }
+    return 0u;
+}
+
+static inline void ses_undo_unlock(uint32_t prev)
+{
+    (void)prev;
+    atomic_flag_clear_explicit(&s_ses_undo_flag, memory_order_release);
+}
+#endif
+
 static ses_bank_t *live_bank(ses_t *s);
 
 static void sync_and_publish(ses_t *s)
@@ -68,10 +106,14 @@ static void undo_capture_clip(ses_bank_t *b, int track, int column)
 {
     int clip = ses_clip_index(track, column);
     ses_clip_t src;
+    uint32_t lk;
 
-    if (s_undo_silent || !s_undo_armed) return;
-    if (clip < 0 || clip >= SES_CLIPS) return;
-    if (!b->clip[clip].used) return;
+    if (s_undo_silent) return;
+    lk = ses_undo_lock();
+    if (!s_undo_armed || clip < 0 || clip >= SES_CLIPS || !b->clip[clip].used) {
+        ses_undo_unlock(lk);
+        return;
+    }
     memset(&s_undo, 0, sizeof s_undo);
     src = b->clip[clip];
     s_undo.valid = 1u;
@@ -96,12 +138,19 @@ static void undo_capture_clip(ses_bank_t *b, int track, int column)
         s_undo.has_auto = 1u;
     }
     s_undo_armed = 0u;
+    ses_undo_unlock(lk);
 }
 
 static void undo_capture_pattern(ses_bank_t *b, int pat)
 {
-    if (s_undo_silent || !s_undo_armed) return;
-    if (pat < 0 || pat >= SES_PATTERNS || !b->pat[pat].used) return;
+    uint32_t lk;
+
+    if (s_undo_silent) return;
+    lk = ses_undo_lock();
+    if (!s_undo_armed || pat < 0 || pat >= SES_PATTERNS || !b->pat[pat].used) {
+        ses_undo_unlock(lk);
+        return;
+    }
     memset(&s_undo, 0, sizeof s_undo);
     s_undo.valid = 1u;
     s_undo.kind = SES_UNDO_PATTERN;
@@ -109,13 +158,20 @@ static void undo_capture_pattern(ses_bank_t *b, int pat)
     s_undo.index = (int16_t)pat;
     s_undo.pat = b->pat[pat];
     s_undo_armed = 0u;
+    ses_undo_unlock(lk);
 }
 
 static void undo_capture_slot(ses_bank_t *b, int slot)
 {
-    if (s_undo_silent || !s_undo_armed) return;
-    if (slot < 0 || slot >= SES_SLOTS) return;
-    if (b->slot[slot].pat < 0) return;
+    uint32_t lk;
+
+    if (s_undo_silent) return;
+    lk = ses_undo_lock();
+    if (!s_undo_armed || slot < 0 || slot >= SES_SLOTS ||
+        b->slot[slot].pat < 0) {
+        ses_undo_unlock(lk);
+        return;
+    }
     memset(&s_undo, 0, sizeof s_undo);
     s_undo.valid = 1u;
     s_undo.kind = SES_UNDO_SLOT;
@@ -123,29 +179,44 @@ static void undo_capture_slot(ses_bank_t *b, int slot)
     s_undo.index = (int16_t)slot;
     s_undo.slot = b->slot[slot];
     s_undo_armed = 0u;
+    ses_undo_unlock(lk);
 }
 
 void ses_undo_clear(void)
 {
+    uint32_t lk = ses_undo_lock();
+
     memset(&s_undo, 0, sizeof s_undo);
     s_undo_armed = 0u;
+    ses_undo_unlock(lk);
 }
 
 void ses_undo_arm(void)
 {
+    uint32_t lk = ses_undo_lock();
+
     s_undo_armed = 1u;
+    ses_undo_unlock(lk);
 }
 
 int ses_undo_can_undo(const ses_t *s)
 {
+    uint32_t lk = ses_undo_lock();
+    int r = s_undo.valid && s_undo.phase == 0u;
+
     (void)s;
-    return s_undo.valid && s_undo.phase == 0u;
+    ses_undo_unlock(lk);
+    return r;
 }
 
 int ses_undo_can_redo(const ses_t *s)
 {
+    uint32_t lk = ses_undo_lock();
+    int r = s_undo.valid && s_undo.phase == 1u;
+
     (void)s;
-    return s_undo.valid && s_undo.phase == 1u;
+    ses_undo_unlock(lk);
+    return r;
 }
 
 static int undo_restore_clip(ses_t *s, ses_bank_t *b)
@@ -195,15 +266,30 @@ static int undo_restore_clip(ses_t *s, ses_bank_t *b)
 int ses_undo_apply(ses_t *s, int redo)
 {
     ses_bank_t *b;
+    uint32_t lk;
 
-    if (!s || !s_undo.valid) return SES_ERR_EMPTY;
-    if (!redo && s_undo.phase != 0u) return SES_ERR_STATE;
-    if (redo && s_undo.phase != 1u) return SES_ERR_STATE;
+    if (!s) return SES_ERR_EMPTY;
+    lk = ses_undo_lock();
+    if (!s_undo.valid) {
+        ses_undo_unlock(lk);
+        return SES_ERR_EMPTY;
+    }
+    if (!redo && s_undo.phase != 0u) {
+        ses_undo_unlock(lk);
+        return SES_ERR_STATE;
+    }
+    if (redo && s_undo.phase != 1u) {
+        ses_undo_unlock(lk);
+        return SES_ERR_STATE;
+    }
     b = live_bank(s);
     if (!redo) {
         switch (s_undo.kind) {
         case SES_UNDO_CLIP:
-            if (undo_restore_clip(s, b) != SES_OK) return SES_ERR_FULL;
+            if (undo_restore_clip(s, b) != SES_OK) {
+                ses_undo_unlock(lk);
+                return SES_ERR_FULL;
+            }
             break;
         case SES_UNDO_PATTERN:
             ses_pattern_copy(&b->pat[s_undo.index], &s_undo.pat);
@@ -217,9 +303,11 @@ int ses_undo_apply(ses_t *s, int redo)
             ses_view_publish(s);
             break;
         default:
+            ses_undo_unlock(lk);
             return SES_ERR_ARG;
         }
         s_undo.phase = 1u;
+        ses_undo_unlock(lk);
         return SES_OK;
     }
     /* Redo repeats the original delete without capturing it again. */
@@ -236,10 +324,12 @@ int ses_undo_apply(ses_t *s, int redo)
         break;
     default:
         s_undo_silent = 0u;
+        ses_undo_unlock(lk);
         return SES_ERR_ARG;
     }
     s_undo_silent = 0u;
     s_undo.phase = 0u;
+    ses_undo_unlock(lk);
     return SES_OK;
 }
 
@@ -293,6 +383,13 @@ void ses_set_hooks(ses_t *s, const ses_hooks_t *hooks, void *user)
     (void)s;
     s_hooks.hooks = hooks;
     s_hooks.user = user;
+}
+
+void ses_get_hooks(const ses_t *s, const ses_hooks_t **hooks, void **user)
+{
+    (void)s;
+    if (hooks) *hooks = s_hooks.hooks;
+    if (user) *user = s_hooks.user;
 }
 
 void ses_hooks_reset(ses_t *s)
@@ -403,16 +500,23 @@ static void repeat_pattern(ses_t *s, uint32_t at)
     request_xfade(s, xfade);
 }
 
-static int next_filled_slot(const ses_bank_t *b, int from)
+static int next_filled_slot_in(const ses_bank_t *b, int from, int to)
 {
     int i;
 
-    for (i = from; i < SES_SLOTS; i++) {
+    if (from < 0) from = 0;
+    if (to >= SES_SLOTS) to = SES_SLOTS - 1;
+    for (i = from; i <= to; i++) {
         int pat = b->slot[i].pat;
 
         if (pat >= 0 && pat < SES_PATTERNS) return i;
     }
     return SES_NONE;
+}
+
+static int next_filled_slot(const ses_bank_t *b, int from)
+{
+    return next_filled_slot_in(b, from, SES_SLOTS - 1);
 }
 
 /* Enter timeline slot `slot` at tick `at`.  Empty slots are skipped
@@ -460,6 +564,8 @@ static void apply_clip(ses_t *s, int track, int clip, uint32_t at)
         s->tr.queued[track] = SES_NONE;
         s->tr.stop_queued[track] = 0u;
         clear_track(s, track, at);
+        b->live_dirty = 1u;
+        b->rev++;
         emit(s, SES_EV_CLIP_STOP);
         return;
     }
@@ -472,6 +578,8 @@ static void apply_clip(ses_t *s, int track, int clip, uint32_t at)
     s->tr.queued[track] = SES_NONE;
     s->tr.stop_queued[track] = 0u;
     b->live[track] = (int16_t)clip;
+    b->live_dirty = 1u;
+    b->rev++;
     emit(s, SES_EV_CLIP_SWAP);
     bind_track(s, track, ses_clip_index(track, clip));
 }
@@ -560,15 +668,19 @@ static void timeline_advance(ses_t *s, uint32_t at)
         return;
     }
     if (s->tr.play_mode == SES_PLAY_LOOP) {
-        if (slot >= (int)s->tr.loop_end)
-            next = (int)s->tr.loop_start;
-        if (next >= SES_SLOTS || next_filled_slot(b, next) == SES_NONE) {
-            int first = next_filled_slot(b, (int)s->tr.loop_start);
+        int ls = (int)s->tr.loop_start;
+        int le = (int)s->tr.loop_end;
 
-            if (first == SES_NONE && s->tr.loop_start > 0u)
-                first = next_filled_slot(b, 0);
-            if (first != SES_NONE)
-                next = first;
+        if (le >= SES_SLOTS) le = SES_SLOTS - 1;
+        if (ls > le) ls = le;
+        if (slot >= le) next = ls;
+        next = next_filled_slot_in(b, next, le);
+        if (next == SES_NONE)
+            next = next_filled_slot_in(b, ls, le);
+        if (next == SES_NONE) {
+            s->tr.running = 0u;
+            emit(s, SES_EV_SONG_END);
+            return;
         }
     }
     if (next >= SES_SLOTS) {
@@ -675,19 +787,29 @@ int ses_transport_start(ses_t *s, uint32_t tick)
 {
     ses_bank_t *b;
     int slot;
+    int rc;
 
     if (!s) return SES_ERR_ARG;
     b = live_bank(s);
-    slot = (s->tr.play_mode == SES_PLAY_LOOP) ? (int)s->tr.loop_start : 0;
+    if (s->tr.play_mode == SES_PLAY_LOOP) {
+        int found = next_filled_slot_in(b, (int)s->tr.loop_start,
+                                        (int)s->tr.loop_end);
+
+        slot = (found != SES_NONE) ? found : (int)s->tr.cue_slot;
+    } else {
+        slot = 0;
+        if (b->slot[slot].pat < 0) slot = s->tr.cue_slot;
+    }
     s->tr.running = 1u;
     s->tr.started = 1u;
     s->tr.tick = tick;
     s->tr.next_bar = tick + SES_BAR_TICKS;
     s->tr.queued_pat = SES_NONE;
     s->tr.slot_rep_done = 0u;
-    if (b->slot[slot].pat < 0) slot = s->tr.cue_slot;
+    rc = activate_slot(s, slot, tick);
+    if (s->live.attached) ses_live_sync(s);
     ses_view_publish(s);
-    return activate_slot(s, slot, tick);
+    return rc;
 }
 
 void ses_transport_stop(ses_t *s, uint32_t tick)
@@ -698,11 +820,32 @@ void ses_transport_stop(ses_t *s, uint32_t tick)
     ses_view_publish(s);
 }
 
+void ses_transport_locate(ses_t *s, uint32_t tick)
+{
+    ses_transport_t *tr;
+    int t;
+
+    if (!s) return;
+    tr = &s->tr;
+    tr->tick = tick;
+    tr->next_bar = ((tick / SES_BAR_TICKS) + 1u) * SES_BAR_TICKS;
+    tr->pat_start = tick;
+    if (tr->pat_idx >= 0 && tr->pat_idx < SES_PATTERNS)
+        tr->pat_len = ses_pattern_ticks(live_bank(s),
+                                        &live_bank(s)->pat[tr->pat_idx]);
+    for (t = 0; t < SES_TRACKS; t++) {
+        tr->clip_start[t] = tick;
+        tr->resting[t] = 0u;
+    }
+    if (s->live.attached) ses_live_sync(s);
+    ses_view_publish(s);
+}
+
 void ses_transport_tick(ses_t *s, uint32_t tick)
 {
     ses_transport_t *tr;
-    uint32_t prev_tick;
-    int guard, t;
+    uint32_t prev_tick, dt;
+    int guard, t, boundary_fired = 0;
 
     if (!s) return;
     tr = &s->tr;
@@ -712,24 +855,28 @@ void ses_transport_tick(ses_t *s, uint32_t tick)
     }
     prev_tick = tr->tick;
     tr->tick = tick;
-    /* Tempo ramp: linear over the stated one-bar window. */
-    if (tr->ramp_len > 0u) {
+    dt = (tick >= prev_tick && (tick - prev_tick) < 0x80000000u)
+         ? (tick - prev_tick) : 0u;
+    /* Tempo ramp: linear over the stated one-bar window in 96-PPQN ticks
+     * (never per PendSV invocation). */
+    if (tr->ramp_len > 0u && dt > 0u) {
+        tr->ramp_pos += dt;
         if (tr->ramp_pos < tr->ramp_len) {
-            tr->ramp_pos++;
             s->bpm = tr->bpm_from +
                      (tr->bpm_to - tr->bpm_from) *
                      ((float)tr->ramp_pos / (float)tr->ramp_len);
         } else {
+            tr->ramp_pos = tr->ramp_len;
             s->bpm = tr->bpm_to;
             tr->ramp_len = 0u;
         }
     }
-    /* Crossfade display clock: at most one control tick of frames is
-     * consumed, derived from the master BPM (44100 * 60 / (bpm * 96)). */
-    if (tr->xfade_frames > 0u) {
+    /* Crossfade display clock: advance proportionally to elapsed ticks. */
+    if (tr->xfade_frames > 0u && dt > 0u) {
         float per = 44100.0f * 60.0f / (s->bpm * 96.0f);
-        uint32_t step = (uint32_t)(per > 0.0f ? per : 1.0f);
+        uint32_t step = (uint32_t)((per > 0.0f ? per : 1.0f) * (float)dt);
 
+        if (step == 0u) step = 1u;
         tr->xfade_frames = (tr->xfade_frames > step)
                            ? tr->xfade_frames - step : 0u;
     }
@@ -739,7 +886,8 @@ void ses_transport_tick(ses_t *s, uint32_t tick)
                        s->live.autom_rev_seen != proj_autom_rev);
 
         if (s->live.attached && changed) ses_live_sync(s);
-        if (changed || tr->ramp_len > 0u || tr->xfade_frames > 0u) {
+        if (changed || (dt > 0u && (tr->ramp_len > 0u ||
+                                    tr->xfade_frames > 0u))) {
             ses_view_publish(s);
         }
         return;
@@ -748,6 +896,7 @@ void ses_transport_tick(ses_t *s, uint32_t tick)
     if (tr->arm == SES_ARM_ARMED &&
         (tr->swap_quant == SES_QUANT_NOW || tr->swap_quant == SES_QUANT_INST)) {
         deck_handoff(s, tick);
+        boundary_fired = 1;
     }
 
     for (guard = 0; guard < 4096; guard++) {
@@ -760,9 +909,11 @@ void ses_transport_tick(ses_t *s, uint32_t tick)
             if (tick < tr->next_bar) break;
             bar_boundary(s, tr->next_bar);
             tr->next_bar += SES_BAR_TICKS;
+            boundary_fired = 1;
         } else {
             if (tick < pat_end) break;
             pattern_boundary(s, pat_end);
+            boundary_fired = 1;
         }
         if (!tr->running) break;
     }
@@ -774,32 +925,44 @@ void ses_transport_tick(ses_t *s, uint32_t tick)
             tr->pat_len = ses_pattern_ticks(live_bank(s),
                                             &live_bank(s)->pat[tr->pat_idx]);
         }
+        boundary_fired = 1;
     }
     /* Per-track clip phase: LOOP wraps modulo its length, STOP rests until
      * the next pattern boundary. */
     for (t = 0; t < SES_TRACKS; t++) {
         int clip = tr->playing[t];
         uint32_t len;
+        uint8_t was_resting = tr->resting[t];
 
         if (clip == SES_NONE) {
             tr->resting[t] = 0u;
-            continue;
-        }
-        len = ses_clip_ticks(live_bank_const(s), clip);
-        if (!len) continue;
-        if (tick - tr->clip_start[t] >= len) {
-            if (live_bank_const(s)->clip[clip].end_mode == SES_CLIP_STOP)
-                tr->resting[t] = 1u;
-            else
-                tr->resting[t] = 0u;
         } else {
-            tr->resting[t] = 0u;
+            len = ses_clip_ticks(live_bank_const(s), clip);
+            if (len) {
+                if (tick - tr->clip_start[t] >= len) {
+                    if (live_bank_const(s)->clip[clip].end_mode == SES_CLIP_STOP)
+                        tr->resting[t] = 1u;
+                    else
+                        tr->resting[t] = 0u;
+                } else {
+                    tr->resting[t] = 0u;
+                }
+            }
         }
+        if (tr->resting[t] != was_resting) boundary_fired = 1;
     }
     /* Publish the next block's live clip shape to the lane player, then the
-     * UI snapshot. */
-    ses_live_sync(s);
-    ses_view_publish(s);
+     * UI snapshot.  Skip redundant 344 Hz SDRAM walks when nothing changed. */
+    {
+        const ses_bank_t *b = live_bank_const(s);
+
+        if (boundary_fired || tick != prev_tick ||
+            s->last_pub_rev != b->rev ||
+            s->live.autom_rev_seen != proj_autom_rev) {
+            ses_live_sync(s);
+            ses_view_publish(s);
+        }
+    }
 }
 
 /* ---- command sink ------------------------------------------------------- */
@@ -826,9 +989,6 @@ int ses_cmd_clip_launch(ses_t *s, int track, int column, int now)
     b = live_bank(s);
     clip = ses_clip_index(track, column);
     if (!b->clip[clip].used) return SES_ERR_EMPTY;
-    b->live[track] = (int16_t)column;
-    b->live_dirty = 1u;
-    b->rev++;
     if (now || !s->tr.running || s->tr.swap_quant == SES_QUANT_INST ||
         s->tr.swap_quant == SES_QUANT_NOW) {
         apply_clip(s, track, column, now_tick(s));
@@ -839,6 +999,7 @@ int ses_cmd_clip_launch(ses_t *s, int track, int column, int now)
     s->tr.stop_queued[track] = 0u;
     s->tr.queued_quant[track] = (s->tr.swap_quant == SES_QUANT_PAT)
                                ? SES_QUANT_PAT : SES_QUANT_BAR;
+    b->rev++;
     ses_view_publish(s);
     return SES_OK;
 }
@@ -850,9 +1011,6 @@ int ses_cmd_clip_stop(ses_t *s, int track, int now)
     if (!s || !ses_ready(s)) return SES_ERR_ARG;
     if (track < 0 || track >= SES_TRACKS) return SES_ERR_ARG;
     b = live_bank(s);
-    b->live[track] = SES_NONE;
-    b->live_dirty = 1u;
-    b->rev++;
     if (now || !s->tr.running || s->tr.swap_quant == SES_QUANT_INST ||
         s->tr.swap_quant == SES_QUANT_NOW) {
         apply_clip(s, track, SES_NONE, now_tick(s));
@@ -863,6 +1021,7 @@ int ses_cmd_clip_stop(ses_t *s, int track, int now)
     s->tr.stop_queued[track] = 1u;
     s->tr.queued_quant[track] = (s->tr.swap_quant == SES_QUANT_PAT)
                                ? SES_QUANT_PAT : SES_QUANT_BAR;
+    b->rev++;
     ses_view_publish(s);
     return SES_OK;
 }
@@ -885,7 +1044,7 @@ int ses_cmd_clip_delete(ses_t *s, int track, int column)
         s->tr.resting[track] = 0u;
     }
     if (s->tr.queued[track] == column) s->tr.queued[track] = SES_NONE;
-    b->live[track] = SES_NONE;
+    if (b->live[track] == column) b->live[track] = SES_NONE;
     /* Every pattern that pointed at it loses the pointer. */
     for (p = 0; p < SES_PATTERNS; p++)
         if (b->pat[p].clip[track] == column) b->pat[p].clip[track] = SES_NONE;

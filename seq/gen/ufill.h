@@ -87,11 +87,11 @@ float u_energy(const seq_ufill_t *f, int step);
 /* Compact initializers for the 7-knob matrix.  UP = a numeric knob (its
  * `type` says how it is formatted), UPE = an enum with a name table. */
 #define UP(n, s, t, lo, hi, d) \
-    { n, s, (t), (lo), (hi), (d), NULL, 0 }
+    { n, s, NULL, (int16_t)(lo), (int16_t)(hi), (int16_t)(d), (uint8_t)(t), 0 }
 #define UPE(n, s, names, d) \
-    { n, s, SEQ_UGEN_ENUM, 0.0f, \
-      (float)(sizeof(names) / sizeof((names)[0]) - 1), (d), names, \
-      (uint8_t)(sizeof(names) / sizeof((names)[0])) }
+    { n, s, names, 0, \
+      (int16_t)(sizeof(names) / sizeof((names)[0]) - 1), (int16_t)(d), \
+      SEQ_UGEN_ENUM, (uint8_t)(sizeof(names) / sizeof((names)[0])) }
 
 /* Publish a normalised 0..1 curve to the Conductor bus.  `mask` is the four
  * group bits (Target Mask).  Called by the Conductor fill. */

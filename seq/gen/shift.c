@@ -64,12 +64,12 @@ static int shift_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_shift = {
-    "shift", "SHIFT", "ROTATE", "Pattern that rotates each bar",
+    "SHIFT",
     {
         shift_ugen_params[0], shift_ugen_params[1], shift_ugen_params[2],
         shift_ugen_params[3], shift_ugen_params[4], shift_ugen_params[5],
         shift_ugen_params[6]
     },
-    shift_fill, NULL
+    shift_fill
 };
 

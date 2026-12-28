@@ -62,7 +62,6 @@ typedef enum {
     CMD_SES_ARM,            /* a = deck 0/1 to hand over, b = 1 disarm      */
     CMD_SES_FOCUS,          /* scope = focused track (view echo)           */
     CMD_SES_CLIP_NEW,       /* scope = track, a = empty clip, b = 1 now     */
-    CMD_SAMPLE_EDIT,        /* scope = track, a = op, b = arg               */
     /* Performance/edit commands (backend wrappers; UI may use them). */
     CMD_TAP_TEMPO,          /* pad = now_ms, a = 1 resets the tap history   */
     CMD_TEMPO_NUDGE,        /* value = signed BPM delta (clamped 20..300)   */

@@ -37,11 +37,14 @@ static int s_job_tail;
 static int s_busy;              /* one sample_lib load in flight          */
 static int s_busy_slot;
 static int s_busy_eco;
+static uint8_t s_busy_replace;
 static char s_busy_path[RACK_PATH_LEN];
 static uint8_t s_busy_gen;
 static uint8_t s_restore;
 static uint8_t s_gen;       /* project load restore queue in flight   */
 static engine_t *s_engine;
+static rack_param_fn s_param_sink;
+static void *s_param_user;
 
 static void rack_base_name(const char *path, char *out, size_t cap)
 {
@@ -186,6 +189,18 @@ int rack_replace(int slot, const char *path)
     return rack_enqueue(path, 1, slot, 0);
 }
 
+/* Compact queued append slot indices down when an earlier append fails so
+ * the dense rack never develops a hole. */
+static void rack_shift_append_jobs(int failed_slot)
+{
+    int i;
+
+    for (i = s_job_head; i < s_job_tail; i++) {
+        if (!s_jobs[i].replace && (int)s_jobs[i].slot > failed_slot)
+            s_jobs[i].slot--;
+    }
+}
+
 static void rack_finish_job(void)
 {
     int slot = s_busy_slot;
@@ -203,6 +218,8 @@ static void rack_finish_job(void)
         } else if (slot < s_count) {
             /* Missing/undecodable file: do not retry forever on boot. */
             s_slots[slot].loaded = 2;
+        } else if (!s_busy_replace) {
+            rack_shift_append_jobs(slot);
         }
     }
     s_busy = 0;
@@ -211,6 +228,12 @@ static void rack_finish_job(void)
 void rack_bind_engine(engine_t *e)
 {
     s_engine = e;
+}
+
+void rack_set_param_sink(rack_param_fn fn, void *user)
+{
+    s_param_sink = fn;
+    s_param_user = user;
 }
 
 void rack_poll(void)
@@ -234,14 +257,22 @@ void rack_poll(void)
         rc = sample_lib_load_name(name, j->slot);
         if (rc == -2) return;      /* busy: try again next poll */
         if (rc != 0) {
+            int slot = j->slot;
+            int rep = j->replace;
+
             s_job_head++;
             if (s_job_head == s_job_tail) s_job_head = s_job_tail = 0;
+            if (rep && slot < s_count)
+                s_slots[slot].loaded = 2;
+            else if (!rep)
+                rack_shift_append_jobs(slot);
             return;
         }
         s_busy = 1;
         s_busy_gen = s_gen;
         s_busy_slot = j->slot;
         s_busy_eco = j->eco;
+        s_busy_replace = j->replace;
         strncpy(s_busy_path, j->path, sizeof s_busy_path - 1u);
         s_busy_path[sizeof s_busy_path - 1u] = '\0';
         s_job_head++;
@@ -256,15 +287,21 @@ int rack_unload(int slot)
     if (slot < 0 || slot >= s_count) return -1;
     (void)proj_remap_sample_refs(slot);
     (void)sample_pool_remove(slot);
+    sample_lib_slot_removed(slot);
     s_job_head = s_job_tail = 0;
-    if (s_engine) {
+    if (s_param_sink || s_engine) {
         proj_project_t *p = proj_get();
         int t;
 
         for (t = 0; p && t < PROJ_TRACKS; t++) {
-            if (p->track[t].type == (uint8_t)engine_type_find("sample"))
-                engine_param(s_engine, t, SMP_PARAM_SAMPLE,
-                             p->track[t].param[SMP_PARAM_SAMPLE]);
+            if (p->track[t].type == (uint8_t)engine_type_find("sample")) {
+                float val = p->track[t].param[SMP_PARAM_SAMPLE];
+
+                if (s_param_sink)
+                    s_param_sink(s_param_user, t, SMP_PARAM_SAMPLE, val);
+                else
+                    engine_param(s_engine, t, SMP_PARAM_SAMPLE, val);
+            }
         }
     }
     for (i = slot; i < s_count - 1; i++) s_slots[i] = s_slots[i + 1];
@@ -299,7 +336,7 @@ int rack_set_eco(int slot, int eco)
     if (!m->eco) return 0;
     strncpy(path, m->path, sizeof path - 1);
     path[sizeof path - 1] = '\0';
-    s_slots[slot].eco = 0;
+    /* Leave m->eco = 1 until the full-rate reload actually completes. */
     return rack_enqueue(path, 1, slot, 0);
 }
 
@@ -317,6 +354,37 @@ int rack_restore_pending(void)
     return s_restore || s_busy || s_job_head != s_job_tail;
 }
 
+static void rack_prepare_dir_for_path(const char *path)
+{
+    const char *slash;
+    char dir[SAMPLE_LIB_DIR];
+    size_t dlen;
+
+    if (!path) return;
+    slash = strrchr(path, '/');
+    if (slash && slash > path) {
+        if (strncmp(path, "SAMPLES/", 8) == 0) {
+            dlen = (size_t)(slash - path);
+            if (dlen >= sizeof dir) dlen = sizeof dir - 1u;
+            memcpy(dir, path, dlen);
+            dir[dlen] = '\0';
+        } else {
+            size_t sub = (size_t)(slash - path);
+
+            memcpy(dir, "SAMPLES/", 8);
+            if (8u + sub >= sizeof dir) sub = sizeof dir - 9u;
+            memcpy(dir + 8, path, sub);
+            dir[8u + sub] = '\0';
+        }
+    } else {
+        memcpy(dir, "SAMPLES", 8);
+    }
+    if (strcmp(sample_lib_dir(), dir) != 0 || sample_lib_count() == 0) {
+        sample_lib_set_dir(dir);
+        (void)sample_lib_scan();
+    }
+}
+
 void rack_restore_service(void)
 {
     int i;
@@ -329,15 +397,26 @@ void rack_restore_service(void)
     for (i = 0; i < s_count; i++) {
         if (!s_slots[i].loaded) {
             int eco = s_slots[i].eco;
+            char name[RACK_NAME_LEN];
 
-            s_slots[i].eco = 0;
-            (void)rack_enqueue(s_slots[i].path, 1, i, eco);
-            s_slots[i].eco = (uint8_t)eco;
+            rack_prepare_dir_for_path(s_slots[i].path);
+            rack_base_name(s_slots[i].path, name, sizeof name);
+            if (sample_lib_find(name) < 0 ||
+                rack_enqueue(s_slots[i].path, 1, i, eco) < 0) {
+                /* Missing file or queue error: mark failed so we advance
+                 * instead of looping forever on this slot. */
+                s_slots[i].loaded = 2;
+                continue;
+            }
             break;
         }
     }
     if (i == s_count) {
         s_restore = 0;
+        if (strcmp(sample_lib_dir(), "SAMPLES") != 0) {
+            sample_lib_set_dir("SAMPLES");
+            (void)sample_lib_scan();
+        }
         return;
     }
     rack_poll();

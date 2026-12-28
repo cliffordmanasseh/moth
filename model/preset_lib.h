@@ -5,10 +5,11 @@
  *
  * 128 slots per engine (slots 0..63 = Factory, 64..127 = User), cached in
  * SDRAM_APP on the board so live browsing/auditioning never hits SD I/O.
- * Persisted as three packed bank files on SD:
- *   PRESETS/WT.BNK
- *   PRESETS/FM.BNK
- *   PRESETS/DRUM.BNK
+ * Persisted as three packed bank files in the SD card's root
+ * (preset_lib_bank_path):
+ *   PRESET_W.BNK  wavetable
+ *   PRESET_F.BNK  FM
+ *   PRESET_D.BNK  drums
  *
  * Plain C11, no libplay dependency; host tests supply a fake FS vtable.
  */
@@ -73,9 +74,37 @@ int preset_lib_bank_for_engine(int engine_id);
 int preset_lib_engine_for_bank(int bank);
 const char *preset_lib_bank_path(int bank);
 
+#define PRESET_LIB_ERR_NOT_LOADED (-2)
+
 int preset_lib_load_bank(int bank);
 void preset_lib_load_all(void);
+/* 1 when the bank's RAM copy is the card's bank: it loaded cleanly (or the
+ * factory generator stored its factory slots).  Only such a bank is saved. */
+int preset_lib_bank_loaded(int bank);
+/* Write the bank file.  PRESET_LIB_ERR_NOT_LOADED when the bank never loaded
+ * (missing, unreadable or foreign file): saving it would replace the card's
+ * factory presets with empty slots.  -1 on a bad bank or a failed write. */
 int preset_lib_save_bank(int bank);
+
+/* Deferred bank write (the UI never writes the 80 KB bank itself).  A user
+ * store/rename/clear calls preset_lib_request_save(); the main loop then
+ * takes the bank with preset_lib_save_pending()/preset_lib_save_snapshot(),
+ * writes the snapshot to the card in small atomic steps and reports with
+ * preset_lib_save_finish().  Requests made before the write starts
+ * coalesce into one write.  preset_lib_save_service() is the same job done
+ * in one call through the FS hooks (host tools and tests). */
+enum {
+    PRESET_SAVE_IDLE = 0,
+    PRESET_SAVE_PENDING,        /* requested or being written */
+    PRESET_SAVE_DONE,           /* the last request is on the card */
+    PRESET_SAVE_ERR             /* the last write failed; RAM is unsaved */
+};
+int preset_lib_request_save(int bank);
+int preset_lib_save_pending(void);
+int preset_lib_save_snapshot(int bank, const void **buf, uint32_t *len);
+void preset_lib_save_finish(int bank, int rc);
+int preset_lib_save_state(int bank);
+int preset_lib_save_service(void);
 
 const preset_record_t *preset_lib_get(int bank, int slot);
 int preset_lib_slot_used(int bank, int slot);

@@ -27,6 +27,7 @@ UI_SIZE float u1_clamp01(float x)
 
 UI_SIZE float u1_knob_current_norm(int knob, int shift);
 UI_SIZE void u1_refresh_knob_catch(void);
+UI_SIZE static void u1_knob_slots_invalidate(void);
 
 /* Push one track's volume (and an all-notes-off when it is silent). */
 UI_SIZE static void u1_push_track_audible(int t, int audible)
@@ -127,6 +128,7 @@ UI_SIZE void u1_release_all_held_pads(void)
     }
     g_u1.autom_held_row = -1;
     g_u1.autom_held_col = -1;
+    ui_sound_release_all();
 }
 
 UI_SIZE void u1_sync_project_state(void)
@@ -135,6 +137,7 @@ UI_SIZE void u1_sync_project_state(void)
 
     composer_ui_state_init(&g_u1);
     memset(&g_ui_ctx, 0, sizeof g_ui_ctx);
+    g_ui_ctx.focus_track = -1;
     g_ui_last_proj = p;
     g_u1.track = g_track;
     g_u1.track_type = track_type();
@@ -167,6 +170,8 @@ UI_SIZE void u1_sync_project_state(void)
         g_u2_drum_mute[t] = 0;
 
         if (pt) {
+            if (pt->muted)  g_u1.mix_mute_mask |= (uint16_t)(1u << t);
+            if (pt->soloed) g_u1.mix_solo_mask |= (uint16_t)(1u << t);
             pt->type = g_engine.tracks[t].type;
             pt->engine = g_engine.tracks[t].type;
             /* A track with no stored sound takes the one the engine is
@@ -193,11 +198,14 @@ UI_SIZE void u1_sync_project_state(void)
     if (g_u1.mode == UI_MODE_STEP)
         step_lane_publish(&g_u1, g_track, -1);
     for (int s = 0; s < 2; s++) {
+        u1_knob_mode_slots(s, g_u1_knob_slots);
         for (int k = 0; k < 15; k++) {
-            g_u1_knob_pos[s][k] = u1_knob_current_norm(k, s);
+            g_u1_knob_pos[s][k] = g_u1_knob_slots[k].mapped
+                ? u1_clamp01(g_u1_knob_slots[k].norm) : 0.5f;
             g_u1_knob_caught[s][k] = 1;
         }
     }
+    u1_knob_slots_invalidate();
 }
 
 UI_SIZE void u1_commit_staged_mutes(void)
@@ -253,8 +261,11 @@ UI_SIZE void u3_apply_undo_redo(int is_redo)
     int tr = g_track;
     char lbl[24];
     int ok;
+    uint8_t prev_type[PROJ_TRACKS];
+    uint8_t was_chosen[PROJ_TRACKS];
 
     lbl[0] = '\0';
+    u1_knob_slots_invalidate();
     /* A session CLEAR (CLIPS/PATTERNS/SONG) is a command, not a project
      * edit; restore it first when it is the newest undoable action. */
     if ((!is_redo && ses_undo_can_undo(&g_ses)) ||
@@ -285,6 +296,10 @@ UI_SIZE void u3_apply_undo_redo(int is_redo)
             return;
         }
     }
+    for (int t = 0; t < PROJ_TRACKS; t++) {
+        prev_type[t] = (uint8_t)g_engine.tracks[t].type;
+        was_chosen[t] = ui_sound_engine_chosen(t) ? 1u : 0u;
+    }
     ok = is_redo
         ? composer_redo_apply(proj_get(), &tr, lbl, sizeof lbl)
         : composer_undo_apply(proj_get(), &tr, lbl, sizeof lbl);
@@ -305,7 +320,6 @@ UI_SIZE void u3_apply_undo_redo(int is_redo)
                 float vol = p->track[t].level;
                 float n = vol / MIX_LEVEL_FULL;
                 int tv = (int)(n * 127.0f + 0.5f);
-                int audible;
 
                 if (tv < 0) tv = 0;
                 if (tv > 127) tv = 127;
@@ -315,12 +329,19 @@ UI_SIZE void u3_apply_undo_redo(int is_redo)
                 else g_u1.mix_mute_mask &= (uint16_t)~(1u << t);
                 if (p->track[t].soloed) g_u1.mix_solo_mask |= (uint16_t)(1u << t);
                 else g_u1.mix_solo_mask &= (uint16_t)~(1u << t);
-                /* u1_track_audible() also keeps an unassigned track
-                 * (no engine chosen yet) silent. */
-                audible = u1_track_audible(t);
-                engine_set_volume(&g_engine, t, audible ? vol : 0.0f);
-                seq_set_mute(&g_la.seq, t, audible ? 0 : 1);
             }
+            /* Re-arm ONLY when UNDO/REDO restored a previously-assigned track
+             * whose engine changed (e.g. engine switch disarmed it before a
+             * preset was picked), never silently arming unassigned tracks. */
+            if (tr >= 0 && tr < PROJ_TRACKS && !g_track_armed[tr] &&
+                was_chosen[tr] &&
+                (uint8_t)g_engine.tracks[tr].type != prev_type[tr]) {
+                g_track_armed[tr] = 1u;
+                ui_sound_set_preset_chosen(tr, 1);
+            }
+            /* Route volume via g_cmd and sequencer mutes via CMD_MUTE_AUDIBLE
+             * to PendSV instead of mutating g_la.seq from the main loop. */
+            u1_apply_track_audibility();
         }
     }
     {
@@ -343,8 +364,11 @@ UI_SIZE void u3_apply_undo_redo(int is_redo)
     led_frame_invalidate();
     {
         char detail[40];
-        ui_snprintf(detail, sizeof detail, "T%02u · %.16s",
-                 (unsigned)((tr & 15) + 1), lbl);
+        if (tr >= 0 && tr < 16)
+            ui_snprintf(detail, sizeof detail, "T%02u \xc2\xb7 %.16s",
+                        (unsigned)(tr + 1), lbl);
+        else
+            ui_snprintf(detail, sizeof detail, "GLOBAL \xc2\xb7 %.16s", lbl);
         u3_toast(is_redo ? "REDO" : "UNDO", detail);
         ui_snprintf(g_status, sizeof g_status, "%s %.16s",
                  is_redo ? "REDO" : "UNDO", lbl);
@@ -477,8 +501,8 @@ UI_SIZE void u3_start_transport_or_count_in(void)
     if (g_u1.rec_armed && !g_u1.step_rec_active && g_u1.rec_count_in > 0u) {
         proj_project_t *p = proj_get();
         uint32_t beats_bar = (p && p->ts_num > 0u) ? (uint32_t)p->ts_num : 4u;
-        uint32_t bpm = g_la.seq.bpm_milli / 1000u;
-        uint32_t beat_ms = bpm >= 20u ? (60000u / bpm) : 500u;
+        uint32_t bpm_m = g_la.seq.bpm_milli;
+        uint32_t beat_ms = bpm_m >= 20000u ? ((60000000u + bpm_m / 2u) / bpm_m) : 500u;
         uint32_t clicks;
         int accent = 0;
 
@@ -489,8 +513,11 @@ UI_SIZE void u3_start_transport_or_count_in(void)
         g_playing = 0;
         g_u1.playing = 0;
         g_u1.rec_recording = 0;
-        g_metro_trigger = 1;
+        /* Store accent before trigger with a release fence so audio_cb()
+         * never observes the trigger with the previous beat's stale accent. */
         g_metro_trigger_accent = (uint8_t)accent;
+        atomic_signal_fence(memory_order_release);
+        g_metro_trigger = 1;
         ui_snprintf(g_status, sizeof g_status, "COUNT-IN %u",
                  (unsigned)g_u1.rec_count_in_remaining);
         g_ui_sent_sig = 0;
@@ -510,7 +537,7 @@ UI_SIZE void u3_start_transport_or_count_in(void)
 
 UI_SIZE void u3_tick_count_in(uint32_t now_ms)
 {
-    uint32_t bpm, beat_ms;
+    uint32_t bpm_m, beat_ms;
     int accent = 0;
     int ret;
 
@@ -523,8 +550,8 @@ UI_SIZE void u3_tick_count_in(uint32_t now_ms)
         return;
     }
     if ((int32_t)(now_ms - g_u3_count_in_next_ms) < 0) return;
-    bpm = g_la.seq.bpm_milli / 1000u;
-    beat_ms = bpm >= 20u ? (60000u / bpm) : 500u;
+    bpm_m = g_la.seq.bpm_milli;
+    beat_ms = bpm_m >= 20000u ? ((60000000u + bpm_m / 2u) / bpm_m) : 500u;
     ret = metro_countin_tick(&g_u3_countin, &accent);
     if (ret < 0) return;
     if (ret == 1) {
@@ -532,9 +559,13 @@ UI_SIZE void u3_tick_count_in(uint32_t now_ms)
          * status line counts the beat being clicked too (4,3,2,1). */
         g_u1.rec_count_in_remaining =
             (uint8_t)(g_u3_countin.remaining + 1u);
-        g_metro_trigger = 1;
         g_metro_trigger_accent = (uint8_t)accent;
-        g_u3_count_in_next_ms = now_ms + beat_ms;
+        atomic_signal_fence(memory_order_release);
+        g_metro_trigger = 1;
+        /* Advance from scheduled beat deadline to avoid cumulative poll drift. */
+        g_u3_count_in_next_ms += beat_ms;
+        if ((int32_t)(now_ms - g_u3_count_in_next_ms) >= (int32_t)beat_ms)
+            g_u3_count_in_next_ms = now_ms + beat_ms;
         ui_snprintf(g_status, sizeof g_status, "COUNT-IN %u",
                  (unsigned)g_u1.rec_count_in_remaining);
         g_ui_sent_sig = 0;
@@ -789,8 +820,7 @@ UI_SIZE void u3_record_autom(int tr, int kind, uint16_t addr, float norm_01)
 
         pat = u2_active_pattern(tr);
         lane = pat ? proj_lane_find(pat, kind, addr) : NULL;
-        if (lane && lane->used && (lane->count > 0u || lane->has_default) &&
-            !lane->mute)
+        if (lane && lane->used && lane->count > 0u)
             rc = autom_bypass_set(tr, lane->kind, lane->addr, 1);
         if (rc > 0) {
             u3_toast("AUTOM BYPASS", "AUTOM PAGE: RE-ENABLE");
@@ -811,8 +841,6 @@ UI_SIZE void u3_record_autom(int tr, int kind, uint16_t addr, float norm_01)
     if (!pat || pat->length == 0u) return;
 
     lane = proj_lane_find(pat, kind, addr);
-    if (lane && lane->lock) return;
-
     if (!lane) {
         int added = proj_lane_add(pat, kind, addr);
         if (added < 0) {
@@ -828,7 +856,7 @@ UI_SIZE void u3_record_autom(int tr, int kind, uint16_t addr, float norm_01)
         is_new = 1;
         lane = proj_lane_get(pat, added);
     }
-    if (!lane || lane->lock) return;
+    if (!lane) return;
     lane_idx = (int)(lane - &pat->lane[0]);
     if (lane_idx < 0 || lane_idx >= PROJ_LANES) return;
 
@@ -1071,10 +1099,80 @@ UI_SIZE static int u1_sound_carousel(void)
            u4_active_overlay() == U4_OV_NONE;
 }
 
+/* Cache metadata for g_u1_knob_slots so knob_poll() and ui_popup_build()
+ * avoid redundant 15-slot rebuilds while twisting the same knob on the same
+ * screen.  Public u1_knob_mode_slots() still computes fresh slots every call. */
+static uint32_t s_slots_key;
+static uint32_t s_slots_turn_ms;
+static uint8_t s_slots_valid;
+static uint8_t s_slots_popup_fresh;
+
+UI_SIZE static void u1_knob_slots_invalidate(void)
+{
+    s_slots_valid = 0u;
+    s_slots_popup_fresh = 0u;
+}
+
+#if !defined(__arm__)
+static uint32_t s_slot_rebuilds_test;
+uint32_t u1_knob_slot_rebuilds_test(void);
+void u1_knob_slot_rebuilds_reset_test(void);
+uint32_t u1_knob_slot_rebuilds_test(void) { return s_slot_rebuilds_test; }
+void u1_knob_slot_rebuilds_reset_test(void) { s_slot_rebuilds_test = 0u; }
+#endif
+
+UI_SIZE static uint32_t u1_knob_slots_key(int sh)
+{
+    u4_overlay_t ov = u4_active_overlay();
+    uint32_t k = 2166136261u;
+
+    k = (k ^ (uint32_t)ov) * 16777619u;
+    k = (k ^ (uint32_t)g_u1.mode) * 16777619u;
+    k = (k ^ (uint32_t)g_u1.page) * 16777619u;
+    k = (k ^ (uint32_t)g_track) * 16777619u;
+    k = (k ^ (uint32_t)track_type()) * 16777619u;
+    k = (k ^ (uint32_t)(sh ? 1 : 0)) * 16777619u;
+    if (ov == U4_OV_MASTER) {
+        k = (k ^ (uint32_t)ui_fxpage_level()) * 16777619u;
+        k = (k ^ (uint32_t)ui_fxpage_active_board()) * 16777619u;
+    } else if (ov == U4_OV_MOD) {
+        k = (k ^ (uint32_t)ui_mod_page()) * 16777619u;
+        k = (k ^ (uint32_t)ui_mod_focus_src()) * 16777619u;
+        k = (k ^ (uint32_t)ui_mod_focus_dest()) * 16777619u;
+    } else if (g_u1.mode == UI_MODE_STEP) {
+        k = (k ^ (uint32_t)gen_board_active(g_track)) * 16777619u;
+        k = (k ^ (uint32_t)gen_board_source(g_track)) * 16777619u;
+        k = (k ^ (uint32_t)gen_board_carousel_open()) * 16777619u;
+    } else if (g_u1.mode == UI_MODE_AUTOM) {
+        k = (k ^ (uint32_t)g_u1.autom_lane) * 16777619u;
+        k = (k ^ (uint32_t)g_u1.autom_dest_idx) * 16777619u;
+    } else if (g_u1.mode == UI_MODE_SOUND) {
+        k = (k ^ (uint32_t)ui_sound_choice_open()) * 16777619u;
+        k = (k ^ (uint32_t)ui_sound_engine_chosen(g_track)) * 16777619u;
+    }
+    return k;
+}
+
+UI_SIZE int u1_knob_slots_fresh_for_popup(int shift, uint32_t last_turn_ms)
+{
+    int sh = shift ? 1 : 0;
+    int fresh = s_slots_valid && s_slots_popup_fresh &&
+                s_slots_turn_ms == last_turn_ms &&
+                s_slots_key == u1_knob_slots_key(sh);
+
+    /* Consume after the turn's redraw so a later external change (MIDI CC /
+     * automation) refreshes the popup instead of showing stale cached text. */
+    s_slots_popup_fresh = 0u;
+    return fresh;
+}
+
 UI_SIZE void u1_knob_mode_slots(int shift, ui_knob_slot_t out[15])
 {
     int sh = shift ? 1 : 0;
 
+#if !defined(__arm__)
+    s_slot_rebuilds_test++;
+#endif
     ui_knobs_attach(&s_k2_env);
     u4_sync_ui_ctx(0);
     g_ui_ctx.mode = g_u1.mode;
@@ -1093,23 +1191,59 @@ UI_SIZE void u1_knob_mode_slots(int shift, ui_knob_slot_t out[15])
      * none. */
     if (!u1_core_knobs() && !u1_sound_carousel())
         ui_frame_knob_fill(&g_ui_ctx, sh, out);
-    for (int k = 0; k < 15; k++) {
-        if (out[k].mapped && !g_u1_knob_caught[sh][k]) {
-            out[k].has_ghost = 1u;
-            out[k].ghost_norm = u1_clamp01(g_u1_knob_pos[sh][k]);
-        }
+    if (out == g_u1_knob_slots) {
+        s_slots_key = u1_knob_slots_key(sh);
+        s_slots_valid = 1u;
+        s_slots_popup_fresh = 0u;
     }
 }
 
-/* A screen may have a map function and still own no dials at all (the MOD
- * MATRIX page, the SOUND carousel, SONG page 1).  Those boards are blank:
- * a turn must stay silent and Shift must not open an empty knob map. */
+/* A screen may have a map function (or the frame's fixed K0/K5 pair) and
+ * still own no dial board of its own (MOD MATRIX, SOUND carousel/presets/rack,
+ * SONG ARRANGE, FX carousels, PROJECT, TEXTENTRY, STEP SOURCE carousel, or
+ * open modal pickers).  Those screens have no Shift-hold knob map. */
 UI_SIZE int u1_knob_board_live(void)
 {
-    ui_knob_slot_t slots[15];
+    u4_overlay_t ov = u4_active_overlay();
 
-    u1_knob_mode_slots(0, slots);
-    return u1_knob_slots_live(slots);
+    switch (ov) {
+    case U4_OV_TEXTENTRY:
+    case U4_OV_PROJECT:
+        return 0;
+    case U4_OV_MOD:
+        return ui_mod_page() == UI_MOD_PAGE_KNOBS;
+    case U4_OV_MASTER:
+        return ui_fxpage_level() == 2 &&
+               ui_fxpage_active_board() > UI_FX_BOARD_NONE;
+    default:
+        break;
+    }
+    switch (g_u1.mode) {
+    case UI_MODE_STEP:
+        return !gen_board_carousel_open();
+    case UI_MODE_SONG:
+        return g_u1.page != UI_SONG_PAGE_ARRANGE;
+    case UI_MODE_SOUND:
+        if (g_u1.page <= 0 || ui_sound_choice_open()) return 0;
+        u1_knob_mode_slots(0, g_u1_knob_slots);
+        if (u1_core_knobs()) return u1_knob_slots_live(g_u1_knob_slots);
+        for (int k = 0; k < 15; k++)
+            if (!ui_knob_is_fixed(k) && g_u1_knob_slots[k].mapped) return 1;
+        return 0;
+    case UI_MODE_MIDI:
+    case UI_MODE_SYNC:
+    case UI_MODE_RECSETUP:
+    case UI_MODE_DISPLAY:
+    case UI_MODE_SYSTEM:
+        return !ui_settings_modal_open();
+    case UI_MODE_AUTOM:
+    case UI_MODE_MIX:
+    case UI_MODE_FILTER:
+    case UI_MODE_SESSION:
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 /* UX v2: turning a knob edits in place and the page highlight jumps to that
@@ -1138,7 +1272,8 @@ UI_SIZE static void u1_knob_hl_follow(int knob, int sh)
     }
 }
 
-UI_SIZE int u1_knob_mode_turn(int knob, int delta_steps, int shift)
+UI_SIZE static int u1_knob_mode_turn_ex(int knob, int delta_steps, int shift,
+                                        int do_hl_follow)
 {
     int sh = shift ? 1 : 0;
     int did = 0;
@@ -1156,9 +1291,9 @@ UI_SIZE int u1_knob_mode_turn(int knob, int delta_steps, int shift)
             int screen_owns = 0;
             if (u1_sound_carousel()) return 0;
             if (g_u1.mode == UI_MODE_SOUND && g_ui_ctx.page > 0 && sc.map) {
-                ui_knob_slot_t tmp[15];
-                sc.map(&g_ui_ctx, sh, tmp);
-                screen_owns = tmp[knob].mapped ? 1 : 0;
+                s_slots_valid = 0u;
+                sc.map(&g_ui_ctx, sh, g_u1_knob_slots);
+                screen_owns = g_u1_knob_slots[knob].mapped ? 1 : 0;
             }
             if (!screen_owns)
                 return ui_frame_knob_turn(&g_ui_ctx, knob, delta_steps, sh);
@@ -1171,9 +1306,14 @@ UI_SIZE int u1_knob_mode_turn(int knob, int delta_steps, int shift)
     if (did < 0) return -1;
     if (did && u4_active_overlay() == U4_OV_NONE) {
         if (g_u1.mode == UI_MODE_SOUND) u1_sound_hl_follow(knob, sh);
-        else u1_knob_hl_follow(knob, sh);
+        else if (do_hl_follow) u1_knob_hl_follow(knob, sh);
     }
     return did;
+}
+
+UI_SIZE int u1_knob_mode_turn(int knob, int delta_steps, int shift)
+{
+    return u1_knob_mode_turn_ex(knob, delta_steps, shift, 1);
 }
 
 UI_SIZE float u1_knob_current_norm(int knob, int shift)
@@ -1192,13 +1332,16 @@ UI_SIZE void u1_refresh_knob_catch(void)
     }
 }
 
-UI_SIZE void u1_apply_knob_turn(int knob, int shift, int delta_steps,
-                               int fire_takeover, int is_ghost, float ghost_01)
+UI_SIZE static void u1_apply_knob_turn_ex(int knob, int shift, int delta_steps,
+                                          int fire_takeover, int is_ghost,
+                                          float ghost_01, int preloaded)
 {
     int sh = shift ? 1 : 0;
+    int did = 0;
     const ui_knob_slot_t *sl;
     char ctx[24];
 
+    (void)ghost_01;
     if (knob < 0 || knob >= 15) return;
     /* A knob turned under Shift is a Shift combo: it cancels the full-screen
      * knob map for this hold, exactly like Shift+encoder and Shift+button.
@@ -1212,11 +1355,17 @@ UI_SIZE void u1_apply_knob_turn(int knob, int shift, int delta_steps,
         ui_sound_choice_open())
         fire_takeover = 0;
     if (!is_ghost && delta_steps != 0) {
-        int did = u1_knob_mode_turn(knob, delta_steps, sh);
+        did = u1_knob_mode_turn_ex(knob, delta_steps, sh, 0);
         if (did < 0) return;
         if (did) g_ui_sent_sig = 0;
     }
-    u1_knob_mode_slots(sh, g_u1_knob_slots);
+    if (did != 0 || !preloaded || !s_slots_valid)
+        u1_knob_mode_slots(sh, g_u1_knob_slots);
+    if (did > 0 && u4_active_overlay() == U4_OV_NONE &&
+        g_u1.mode != UI_MODE_SOUND) {
+        int field = g_u1_knob_slots[knob].field;
+        if (field >= 0 && field < u1_nav_count()) g_u1.hl_index = field;
+    }
     /* No live dials on this screen: the turn edits nothing and arms no
      * takeover (an all-blank Shift map is worse than no feedback). */
     if (!u1_knob_slots_live(g_u1_knob_slots)) return;
@@ -1243,21 +1392,34 @@ UI_SIZE void u1_apply_knob_turn(int knob, int shift, int delta_steps,
         return;
     }
 
-    if (is_ghost) {
-        ui_snprintf(ctx, sizeof ctx, "PICKUP %d%%",
-                 (int)(u1_clamp01(ghost_01) * 100.0f + 0.5f));
-    } else {
-        ui_snprintf(ctx, sizeof ctx, "T%02d %s", g_track + 1,
-                 composer_mode_name(g_u1.mode));
-    }
+    /* Push-only action tiles (e.g. SYSTEM RESET / FW UPD) return did == 0
+     * on knob turn: stay silent instead of firing a bogus popup. */
+    if (!is_ghost && delta_steps != 0 && did == 0 &&
+        sl->kind == UI_CELL_ACTION)
+        return;
+
+    ui_snprintf(ctx, sizeof ctx, "T%02d %s", g_track + 1,
+             composer_mode_name(g_u1.mode));
 
     if (fire_takeover) {
         g_u1_hl_knob = (int8_t)knob;
         g_u1_hl_knob_shift = (uint8_t)sh;
+        if (u4_active_overlay() == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+            sl->field >= 0 && sl->field < 15)
+            g_u1.hl_index = sl->field;
         bt_takeover_fire_ghost(sl->label, sl->value, ctx, sl->norm,
-                               is_ghost, ghost_01);
+                               0, 0.0f);
+        s_slots_turn_ms = g_bt_takeover.last_turn_ms;
+        s_slots_popup_fresh = 1u;
         ui_snprintf(g_status, sizeof g_status, "%s %s", sl->label, sl->value);
     }
+}
+
+UI_SIZE void u1_apply_knob_turn(int knob, int shift, int delta_steps,
+                               int fire_takeover, int is_ghost, float ghost_01)
+{
+    u1_apply_knob_turn_ex(knob, shift, delta_steps, fire_takeover,
+                          is_ghost, ghost_01, 0);
 }
 
 /* The clicky screen encoder edits the highlighted cell of the SOUND board.
@@ -1280,6 +1442,8 @@ UI_SIZE void u1_encoder_takeover(int cell)
     g_u1_hl_knob = (int8_t)cell;
     g_u1_hl_knob_shift = 0;
     bt_takeover_fire_ghost(sl->label, sl->value, ctx, sl->norm, 0, 0.0f);
+    s_slots_turn_ms = g_bt_takeover.last_turn_ms;
+    s_slots_popup_fresh = 1u;
     ui_snprintf(g_status, sizeof g_status, "%s %s", sl->label, sl->value);
 }
 
@@ -1412,7 +1576,8 @@ int u1_knob_wake_live_test(composer_knob_wake_t *w, uint32_t now_ms,
  * - Small-span integer continuous params (3..24 steps) run 1:1.
  * - Wide continuous sweeps (0..100%, Hz, ms, etc.) keep velocity acceleration. */
 UI_SIZE static int u1_knob_shape_delta(int knob, int sh,
-                                       const ui_knob_slot_t *sl, int delta)
+                                       const ui_knob_slot_t *sl, int delta,
+                                       int woke_slow)
 {
     static int8_t s_knob_sub[15];
     static uint32_t s_knob_ctx[15];
@@ -1460,6 +1625,15 @@ UI_SIZE static int u1_knob_shape_delta(int knob, int sh,
         items = (span < 1000.0f) ? ((int)(span + 0.5f) + 1) : 1000;
     }
 
+    /* Shift+K3 (LENGTH ±1 ST) and Shift+K4 (GLIDE fine 10 ms / 1 sync stop)
+     * step strictly 1:1 with no acceleration so every stop is reachable. */
+    if (ov == U4_OV_NONE && g_u1.mode == UI_MODE_STEP &&
+        !gen_board_active(g_track) && sh &&
+        (knob == STEP_PARAM_LEN || knob == STEP_PARAM_GLIDE)) {
+        s_knob_sub[knob] = 0;
+        return delta;
+    }
+
     if (is_action) {
         div = 4;
         max_step = 1;
@@ -1476,11 +1650,12 @@ UI_SIZE static int u1_knob_shape_delta(int knob, int sh,
             int m = delta < 0 ? -delta : delta;
 
             s_knob_sub[knob] = 0;
+            if (woke_slow) return delta;
             return (m >= 4) ? ((delta * 3) / 2) : delta;
         }
     } else {
         s_knob_sub[knob] = 0;
-        if (items > 2 && items <= 24) return delta;
+        if (woke_slow || (items > 2 && items <= 24)) return delta;
         {
             int m = delta < 0 ? -delta : delta;
             int sgn = delta < 0 ? -1 : 1;
@@ -1514,12 +1689,14 @@ UI_SIZE void knob_poll(void)
 {
     int i;
     int sh = g_shift ? 1 : 0;
+    int slots_loaded = 0;
     uint32_t now = hal_millis();
 
     for (i = 0; i < 15; i++) {
         int slot = hal_knobs15_slot(i);
         int raw_delta = 0;
         int accepted;
+        int woke_slow;
 
         if (slot < 0) continue;
 #ifdef SIM_BUILD
@@ -1552,26 +1729,45 @@ UI_SIZE void knob_poll(void)
             composer_knob_wake_record(&g_u1_wake_stats, i);
         if (accepted == 0) continue;
 
+        /* Any genuine knob turn under Shift is a Shift combo and cancels the
+         * Shift-hold map immediately — even on carousels, blank cells, or
+         * sub-divided discrete clicks that shape to 0. */
+        if (sh) g_u1_shift_map_block = 1;
+
         /* The STEP page's SOURCE carousel has no knobs; an overlay drawn
          * over it (MASTER FX, MOD, PROJECT) owns them. */
         if (u4_active_overlay() == U4_OV_NONE &&
             g_u1.mode == UI_MODE_STEP && gen_board_carousel_open())
             continue;
-        u1_knob_mode_slots(sh, g_u1_knob_slots);
+        if (!slots_loaded) {
+            int cache_hit = g_bt_takeover.active && g_u1_hl_knob == i &&
+                            (g_u1_hl_knob_shift != 0) == sh &&
+                            s_slots_valid &&
+                            s_slots_key == u1_knob_slots_key(sh);
+            if (!cache_hit)
+                u1_knob_mode_slots(sh, g_u1_knob_slots);
+            slots_loaded = 1;
+        }
         if (!g_u1_knob_slots[i].mapped) {
             /* A knob with nothing on this page edits nothing and shows
              * nothing: its "UNMAPPED" bar popped up empty on its own
-             * whenever a resting knob's single noise step was accepted.
-             * Shift+turn still counts as a combo, so the Shift map stays
-             * closed. */
-            if (sh) g_u1_shift_map_block = 1;
+             * whenever a resting knob's single noise step was accepted. */
             continue;
         }
         g_user_input_ms = now;     /* the autosave quiet window */
-        accepted = u1_knob_shape_delta(i, sh, &g_u1_knob_slots[i], accepted);
-        if (accepted == 0) continue;
+        woke_slow = (g_u1_knob_wake[i].woke != 0u) &&
+                    (raw_delta == 1 || raw_delta == -1);
+        accepted = u1_knob_shape_delta(i, sh, &g_u1_knob_slots[i], accepted,
+                                       woke_slow);
+        if (accepted == 0) {
+            /* Sub-divided discrete click: keep the active knob popup alive
+             * during slow continuous twists so it never expires mid-turn. */
+            if (g_bt_takeover.active && g_u1_hl_knob == i)
+                g_bt_takeover.last_turn_ms = now;
+            continue;
+        }
         g_u1_knob_caught[sh][i] = 1;
-        u1_apply_knob_turn(i, sh, accepted, 1, 0, g_u1_knob_pos[sh][i]);
+        u1_apply_knob_turn_ex(i, sh, accepted, 1, 0, g_u1_knob_pos[sh][i], 1);
         g_u1_knob_pos[sh][i] = g_u1_knob_slots[i].mapped
             ? u1_clamp01(g_u1_knob_slots[i].norm) : 0.5f;
     }

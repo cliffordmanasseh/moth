@@ -39,16 +39,18 @@ static int ants_fill(void *vf)
     int stride = u_val_i(f, 4, 1, 4);
     int food = u_val_i(f, 5, 1, 4);
     int wander = u_pct(f, 6);
-    int lanes = f->lanes, steps = f->steps;
+    int lanes = f->lanes, steps = f->steps, cells;
     float *trail = f->scratch->trail;
     uint8_t *hits = f->scratch->mark;
     int i, t, lane, step, written = 0;
     float decay;
 
     if (lanes < 1 || steps < 1) return 0;
-    memset(trail, 0, (size_t)steps * (size_t)lanes * sizeof(float));
-    memset(hits, 0, (size_t)steps * (size_t)lanes);
+    cells = lanes * steps;
+    memset(trail, 0, (size_t)cells * sizeof(float));
+    memset(hits, 0, (size_t)cells);
     decay = 1.0f - (0.02f + (float)evap * 0.004f);
+    decay *= decay;
     for (i = 0; i < colony; i++) {
         int x = (int)(u_rand(f, SEQ_R_U_GEN, i * 3) % (uint32_t)steps);
         int y = (int)(u_rand(f, SEQ_R_U_GEN, i * 3 + 1) % (uint32_t)lanes);
@@ -82,13 +84,17 @@ static int ants_fill(void *vf)
             }
             y = (y + d + lanes) % lanes;
             x = x1;
-            if ((t & 3) == 3)
-                for (lane = 0; lane < lanes; lane++)
-                    for (step = 0; step < steps; step++)
-                        trail[lane * steps + step] *= decay;
+        }
+        /* Evaporate once between ants instead of every 4 ticks inside the
+         * walk: a single ant never revisits a column and uniform scaling
+         * preserves the 3-cell argmax, cutting SDRAM traffic up to 64x. */
+        if (i + 1 < colony) {
+            int k;
+
+            for (k = 0; k < cells; k++)
+                trail[k] *= decay;
         }
     }
-    (void)food;
     /* Normalise the visits: a cell visited by two ants reaches ~100. */
     for (lane = 0; lane < lanes; lane++) {
         for (step = 0; step < steps; step++) {
@@ -109,12 +115,12 @@ static int ants_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_ants = {
-    "ants", "ANTS", "TRAIL", "Pheromone-trace clustering walk",
+    "ANTS",
     {
         ants_ugen_params[0], ants_ugen_params[1], ants_ugen_params[2],
         ants_ugen_params[3], ants_ugen_params[4], ants_ugen_params[5],
         ants_ugen_params[6]
     },
-    ants_fill, NULL
+    ants_fill
 };
 

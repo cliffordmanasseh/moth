@@ -4,6 +4,10 @@
 #include <math.h>
 
 #include <string.h>
+
+/* Control-context generator code: size over speed on this 2 MiB part. */
+#pragma GCC optimize("Os")
+
 #include "ufill.h"
 
 /* ---- unified gen ------------------------------------------------------ */
@@ -23,7 +27,45 @@ static const seq_ugen_param_t life_ugen_params[SEQ_UGEN_PARAMS] = {
     UP("INJECT", "INJ", SEQ_UGEN_PCT, 0.0f, 100.0f, 15.0f)
 };
 
-/* Conway-style colony on an 8-lane x 16-step torus, re-evolved GEN SPEED
+static void life_step(const uint8_t *board, uint8_t *nb, int lanes,
+                      int birth, int surv, int wrap, seq_ufill_t *f,
+                      int inject, int page)
+{
+    int y, x;
+
+    for (y = 0; y < lanes; y++) {
+        for (x = 0; x < 16; x++) {
+            int yy, xx, cnt = 0;
+
+            for (yy = -1; yy <= 1; yy++)
+                for (xx = -1; xx <= 1; xx++) {
+                    int ny, nx;
+
+                    if (!xx && !yy) continue;
+                    ny = y + yy;
+                    nx = x + xx;
+                    if (wrap == 0) {
+                        ny = (ny + lanes) % lanes;
+                        nx = (nx + 16) % 16;
+                    } else if (ny < 0 || ny >= lanes ||
+                               nx < 0 || nx >= 16) {
+                        continue;
+                    }
+                    cnt += board[ny * 16 + nx];
+                }
+            if (board[y * 16 + x])
+                nb[y * 16 + x] = cnt == surv || cnt == surv + 1 ? 1u : 0u;
+            else
+                nb[y * 16 + x] = cnt == birth ? 1u : 0u;
+            if (inject > 0 && !nb[y * 16 + x] &&
+                u_chance(f, inject / 4, SEQ_R_U_GEN,
+                         page * 256 + y * 16 + x))
+                nb[y * 16 + x] = 1u;
+        }
+    }
+}
+
+/* Conway-style colony on a lanes x 16-step torus, re-evolved GEN SPEED
  * times per 16-step page so the colony keeps moving across a long Steps.
  * BIRTH/SURVIVE are neighbour counts, INJECT re-seeds dead cells, and PITCH
  * AXIS maps the cell to a degree over the row, the column or the diagonal. */
@@ -39,9 +81,14 @@ static int life_fill(void *vf)
     int inject = u_pct(f, 6);
     uint8_t *board = f->scratch->board[0];
     uint8_t *nb = f->scratch->board[1];
+    int lanes = f->lanes;
     int y, x, g, page, page_n, step, written = 0;
 
-    for (y = 0; y < SEQ_LANE_COUNT; y++)
+    if (lanes < 1 || f->steps < 1) return 0;
+    if (lanes > SEQ_LANE_COUNT) lanes = SEQ_LANE_COUNT;
+    memset(board, 0, SEQ_LANE_COUNT * 16);
+    memset(nb, 0, SEQ_LANE_COUNT * 16);
+    for (y = 0; y < lanes; y++)
         for (x = 0; x < 16; x++)
             board[y * 16 + x] = u_chance(f, dens, SEQ_R_U_GEN,
                                          (y * 16 + x)) ? 1u : 0u;
@@ -51,71 +98,17 @@ static int life_fill(void *vf)
         int last = first + 16;
 
         if (last > f->steps) last = f->steps;
-        for (y = 0; y < f->lanes; y++) {
-            for (x = 0; x < 16; x++) {
-                int yy, xx, cnt = 0;
-
-                for (yy = -1; yy <= 1; yy++)
-                    for (xx = -1; xx <= 1; xx++) {
-                        int ny, nx;
-
-                        if (!xx && !yy) continue;
-                        ny = y + yy;
-                        nx = x + xx;
-                        if (wrap == 0) {
-                            ny = (ny + SEQ_LANE_COUNT) % SEQ_LANE_COUNT;
-                            nx = (nx + 16) % 16;
-                        } else if (ny < 0 || ny >= f->lanes ||
-                                   nx < 0 || nx >= 16) {
-                            continue;
-                        }
-                        cnt += board[ny * 16 + nx];
-                    }
-                if (board[y * 16 + x])
-                    nb[y * 16 + x] = cnt == surv || cnt == surv + 1 ? 1u : 0u;
-                else
-                    nb[y * 16 + x] = cnt == birth ? 1u : 0u;
-                if (!nb[y * 16 + x] &&
-                    u_chance(f, inject / 4, SEQ_R_U_GEN,
-                             page * 256 + y * 16 + x))
-                    nb[y * 16 + x] = 1u;
-            }
-        }
+        life_step(board, nb, lanes, birth, surv, wrap, f, inject, page);
         for (g = 1; g < speed; g++) {
-            memcpy(board, nb, SEQ_LANE_COUNT * 16);
-            for (y = 0; y < f->lanes; y++)
-                for (x = 0; x < 16; x++) {
-                    int yy, xx, cnt = 0;
-
-                    for (yy = -1; yy <= 1; yy++)
-                        for (xx = -1; xx <= 1; xx++) {
-                            int ny, nx;
-
-                            if (!xx && !yy) continue;
-                            ny = y + yy;
-                            nx = x + xx;
-                            if (wrap == 0) {
-                                ny = (ny + SEQ_LANE_COUNT) % SEQ_LANE_COUNT;
-                                nx = (nx + 16) % 16;
-                            } else if (ny < 0 || ny >= f->lanes ||
-                                       nx < 0 || nx >= 16) {
-                                continue;
-                            }
-                            cnt += board[ny * 16 + nx];
-                        }
-                    if (board[y * 16 + x])
-                        nb[y * 16 + x] =
-                            cnt == surv || cnt == surv + 1 ? 1u : 0u;
-                    else
-                        nb[y * 16 + x] = cnt == birth ? 1u : 0u;
-                }
+            memcpy(board, nb, (size_t)lanes * 16);
+            life_step(board, nb, lanes, birth, surv, wrap, f, 0, page);
         }
-        memcpy(board, nb, SEQ_LANE_COUNT * 16);
+        memcpy(board, nb, (size_t)lanes * 16);
         for (step = first; step < last; step++) {
             int cell = step - first;
             int lane;
 
-            for (lane = 0; lane < f->lanes; lane++) {
+            for (lane = 0; lane < lanes; lane++) {
                 int deg, vel = 90;
 
                 if (!board[lane * 16 + cell]) continue;
@@ -131,12 +124,12 @@ static int life_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_life = {
-    "life", "LIFE", "2D-CA", "Conway Game of Life colony",
+    "LIFE",
     {
         life_ugen_params[0], life_ugen_params[1], life_ugen_params[2],
         life_ugen_params[3], life_ugen_params[4], life_ugen_params[5],
         life_ugen_params[6]
     },
-    life_fill, NULL
+    life_fill
 };
 

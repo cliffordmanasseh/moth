@@ -110,13 +110,13 @@ static int conductor_fill(void *vf)
 }
 
 const seq_ugen_gen_t seq_ugen_conductor = {
-    "conductor", "CONDUCTOR", "MACRO", "Multi-bar energy bus director",
+    "CONDUCTOR",
     {
         conductor_ugen_params[0], conductor_ugen_params[1],
         conductor_ugen_params[2], conductor_ugen_params[3],
         conductor_ugen_params[4], conductor_ugen_params[5],
         conductor_ugen_params[6]
     },
-    conductor_fill, NULL
+    conductor_fill
 };
 

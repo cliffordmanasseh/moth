@@ -66,7 +66,8 @@ void bt_render_autom(ui_dl_t *dl, const ui_theme_t *t, const bt_autom_view_t *v)
         }
     }
 
-    /* Four values: the selected cell is inverted, like ui_mode_value_page. */
+    /* Four values: the selected cell is inverted, like ui_mode_value_page.
+     * Keep bottom box above y=220 so bt_footer() never clips it (ui-5). */
     for (int i = 0; i < 4; i++) {
         int x = 14 + i * 76;
         bool on = (v->sel == i);
@@ -74,20 +75,17 @@ void bt_render_autom(ui_dl_t *dl, const ui_theme_t *t, const bt_autom_view_t *v)
         int nw = gfx_text_w(UI_FONT_BT_8, v->lbls[i]);
 
         if (on) {
-            gfx_rect(dl, x - 2, 205 - (int)ui_fonts[font].ascent - 2,
-                     x + 72, 208, t->ink, UI_ROLE_INK);
-            gfx_rect(dl, x - 2, 209, x - 2 + nw + 4, 223, t->ink,
+            gfx_rect(dl, x - 2, 201 - (int)ui_fonts[font].ascent - 2,
+                     x + 72, 204, t->ink, UI_ROLE_INK);
+            gfx_rect(dl, x - 2, 205, x - 2 + nw + 4, 219, t->ink,
                      UI_ROLE_INK);
         }
-        bt_text(dl, x, 205, font, on ? t->onInk : t->ink,
+        bt_text(dl, x, 201, font, on ? t->onInk : t->ink,
                 v->vals[i] ? v->vals[i] : "", 0,
                 on ? UI_ROLE_ON_INK : UI_ROLE_INK);
-        bt_text(dl, x, 218, UI_FONT_BT_8, on ? t->onInk : t->grey,
+        bt_text(dl, x, 214, UI_FONT_BT_8, on ? t->onInk : t->grey,
                 v->lbls[i], 0, on ? UI_ROLE_ON_INK : UI_ROLE_GREY);
     }
-
-    bt_keys(dl, t, true, false, "PREV", "PLAY", "NEXT", false, false,
-            v->playing, false);
 }
 
 void bt_render_mix(ui_dl_t *dl, const ui_theme_t *t, const bt_mix_view_t *v) {
@@ -139,14 +137,6 @@ void bt_render_mix(ui_dl_t *dl, const ui_theme_t *t, const bt_mix_view_t *v) {
         int x = 16 + i * 18;
         int h = v->bar_h[i];
         if (h < 4) h = 4;
-        if ((v->solo_mask >> i) & 1u) {
-            /* The solo tick sat at y=134, a stray mark floating
-             * above the bars.  It belongs with the other per-track state
-             * ticks under the bar: sound 208..210, select 208..211, solo
-             * 212..214. */
-            gfx_rect(dl, x, 204 - h, x + 12, 204 - h + 3, t->ink,
-                     UI_ROLE_INK);
-        }
         if ((v->staged_mask >> i) & 1u) {
             gfx_rect(dl, x, 129, x + 12, 131, t->red, UI_ROLE_NOW);
         }
@@ -171,6 +161,14 @@ void bt_render_mix(ui_dl_t *dl, const ui_theme_t *t, const bt_mix_view_t *v) {
             gfx_rect(dl, x, 208, x + 12, 210, t->red, UI_ROLE_NOW);
         } else if (i == v->selected_track) {
             gfx_rect(dl, x + 4, 208, x + 8, 211, t->red, UI_ROLE_NOW);
+        }
+        if ((v->solo_mask >> i) & 1u) {
+            /* Draw the solo cap AFTER the bar so the bar fill never erases
+             * it (pages-15); on the selected track (already solid ink), also
+             * mark y=212..214 below the select tick. */
+            gfx_rect(dl, x, 204 - h, x + 12, 204 - h + 3, t->ink, UI_ROLE_INK);
+            if (i == v->selected_track)
+                gfx_rect(dl, x, 212, x + 12, 214, t->ink, UI_ROLE_INK);
         }
     }
 

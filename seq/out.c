@@ -13,7 +13,13 @@ typedef struct {
     seq_out_state_t *state;
 } seq_out_t;
 
-void seq_out_state_init(seq_out_state_t *st)
+#if defined(__GNUC__) && !defined(__clang__)
+#define OUT_COLD __attribute__((optimize("Os")))
+#else
+#define OUT_COLD
+#endif
+
+OUT_COLD void seq_out_state_init(seq_out_state_t *st)
 {
     if (st) memset(st, 0, sizeof *st);
 }
@@ -62,9 +68,20 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
         engine_voice_release(o->engine, ls->handle);
         ls->active = 0;
         ls->handle = ENGINE_VOICE_NONE;
+#ifdef MOD_DEST_COUNT
+        /* Previous note's SEQ_EVF_OFF was suppressed (SLIDE/TIE) while this
+         * step started a replacement voice: balance MOD env held count. */
+        mod_note_off(ev->track & 15u);
+#endif
     } else if (ls->pending) {
         engine_note_off(o->engine, ev->track, ls->last_note);
+#ifdef MOD_DEST_COUNT
+        mod_note_off(ev->track & 15u);
+#endif
     }
+#ifdef MOD_DEST_COUNT
+    mod_note_on(ev->track & 15u);
+#endif
     ls->handle = engine_note_on_lane_locked_cents(
         o->engine, ev->track, ev->note, vel, (int16_t)cents,
         n > 0 ? vl : NULL, n, ls->bend);
@@ -105,7 +122,7 @@ void seq_out_lane_bend(seq_out_state_t *st, engine_t *e, int track, int lane,
 
 /* Every lane back in tune (a fresh project: no LANE PITCH lane holds a
  * bend any more).  Sounding voices keep theirs until they end. */
-void seq_out_lane_bends_clear(seq_out_state_t *st)
+OUT_COLD void seq_out_lane_bends_clear(seq_out_state_t *st)
 {
     int t, l;
 
@@ -164,12 +181,12 @@ static void seq_emit_engine(void *user, const seq_event_t *ev)
         return;
     }
     if (ev->flags & SEQ_EVF_ON) {
-#ifdef MOD_DEST_COUNT
-        mod_note_on(ev->track & 15u);
-#endif
         if (ev->lane != 0u) {
             lane_note_on(o, ev);
         } else {
+#ifdef MOD_DEST_COUNT
+            mod_note_on(ev->track & 15u);
+#endif
             engine_note_on_cents(o->engine, ev->track, ev->note,
                                  (float)ev->velocity * (1.0f / 127.0f),
                                  ev->cents);

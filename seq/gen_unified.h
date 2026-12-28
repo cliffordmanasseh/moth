@@ -61,25 +61,21 @@ typedef enum {
 } seq_ugen_ptype_t;
 
 typedef struct {
-    const char *name;       /* full label, e.g. "EVAP RATE"             */
-    const char *short_name; /* 4-character knob label, e.g. "EVAP"      */
-    uint8_t type;           /* seq_ugen_ptype_t                         */
-    float min;
-    float max;
-    float def;
+    const char *name;         /* full label, e.g. "EVAP RATE"           */
+    const char *short_name;   /* 4-character knob label, e.g. "EVAP"    */
     const char *const *names; /* enum labels, NULL for numbers          */
+    int16_t min;
+    int16_t max;
+    int16_t def;
+    uint8_t type;             /* seq_ugen_ptype_t                       */
     uint8_t nnames;
 } seq_ugen_param_t;
 
 typedef struct seq_ugen_gen {
-    const char *key;        /* "ants" (stable id, tests, saving)        */
     const char *name;       /* "ANTS"                                   */
-    const char *tag;        /* "TRAIL"                                  */
-    const char *desc;
     seq_ugen_param_t param[SEQ_UGEN_PARAMS];
     /* Filled by gen_unified.c; opaque to the UI. */
     int (*fill)(void *f);
-    void (*reserved)(void);
 } seq_ugen_gen_t;
 
 /* The persisted per-track generator state (proj_track_t.ugen). */

@@ -4,6 +4,7 @@
 #include "engine.h"
 #include "engine/engines/sample.h"
 #include "model/rack.h"
+#include "model/sample_lib.h"
 #include "model/project.h"
 #include "smp_random.h"
 #include "engine/env_ext.h"
@@ -173,6 +174,130 @@ static void test_env_blob(void)
     smp_env_reset(2);
 }
 
+typedef struct {
+    uint8_t wav[44 + 64];
+    uint32_t wav_len;
+    uint32_t pos;
+    int scanned_samples_drums;
+    int scanned_bare_drums;
+} sub_fs_t;
+
+static int sub_fs_scan(void *user, sample_lib_name_cb cb, void *cb_user)
+{
+    sub_fs_t *fs = (sub_fs_t *)user;
+    const char *dir = sample_lib_dir();
+
+    if (strcmp(dir, "SAMPLES/DRUMS") == 0) {
+        fs->scanned_samples_drums++;
+        cb(cb_user, "KICK.WAV", fs->wav_len);
+        return 1;
+    }
+    if (strcmp(dir, "SAMPLES") == 0) return 0;
+    if (strcmp(dir, "DRUMS") == 0) fs->scanned_bare_drums++;
+    return -1;
+}
+
+static int sub_fs_open(void *user, const char *name, uint32_t *size)
+{
+    sub_fs_t *fs = (sub_fs_t *)user;
+
+    if (strcmp(sample_lib_dir(), "SAMPLES/DRUMS") != 0 ||
+        strcmp(name, "KICK.WAV") != 0)
+        return -1;
+    fs->pos = 0;
+    *size = fs->wav_len;
+    return 0;
+}
+
+static int sub_fs_read(void *user, void *buf, uint32_t len, uint32_t *got)
+{
+    sub_fs_t *fs = (sub_fs_t *)user;
+    uint32_t left = fs->wav_len - fs->pos;
+
+    if (len > left) len = left;
+    memcpy(buf, fs->wav + fs->pos, len);
+    fs->pos += len;
+    *got = len;
+    return 0;
+}
+
+static void sub_fs_close(void *user) { (void)user; }
+
+static void build_tiny_wav(uint8_t *b, uint32_t *len_out)
+{
+    static const uint8_t hdr[44] = {
+        'R','I','F','F', 100,0,0,0, 'W','A','V','E',
+        'f','m','t',' ', 16,0,0,0, 1,0, 1,0,
+        0x44,0xAC,0,0, 0x88,0x58,1,0, 2,0, 16,0,
+        'd','a','t','a', 64,0,0,0
+    };
+
+    memcpy(b, hdr, 44);
+    for (int i = 0; i < 32; i++) {
+        int16_t s = (int16_t)(i * 200);
+        b[44 + i * 2] = (uint8_t)(s & 0xFF);
+        b[44 + i * 2 + 1] = (uint8_t)((s >> 8) & 0xFF);
+    }
+    *len_out = 44u + 64u;
+}
+
+static void test_audit_rack_fixes(void)
+{
+    static int16_t pcm[1024];
+    int guard = 0;
+
+    /* store-13: missing sample during rack_restore_service marks loaded=2
+     * and terminates instead of looping infinitely. */
+    sample_pool_reset();
+    rack_reset_meta();
+    CHECK(rack_restore_slot(0, "SAMPLES/MISSING.WAV", 0) == 0,
+          "store-13: queue missing slot");
+    while (rack_restore_pending() && guard++ < 100) rack_restore_service();
+    CHECK(!rack_restore_pending() && guard < 100 && rack_slot(0)->loaded == 2u,
+          "store-13: missing restore finishes without infinite loop");
+
+    /* store-13: board-like subfolder path "DRUMS/KICK.WAV" (no SAMPLES/
+     * prefix) scans "SAMPLES/DRUMS", loads slot 0, and restores "SAMPLES". */
+    {
+        sub_fs_t sfs;
+        sample_lib_fs_t fs = {
+            &sfs, sub_fs_scan, sub_fs_open, sub_fs_read, sub_fs_close
+        };
+
+        memset(&sfs, 0, sizeof sfs);
+        build_tiny_wav(sfs.wav, &sfs.wav_len);
+        sample_pool_reset();
+        sample_lib_clear_slots();
+        rack_reset_meta();
+        sample_lib_set_fs(&fs);
+        sample_lib_set_dir("SAMPLES");
+        (void)sample_lib_scan();
+        CHECK(rack_restore_slot(0, "DRUMS/KICK.WAV", 0) == 0,
+              "store-13: queue subfolder slot DRUMS/KICK.WAV");
+        guard = 0;
+        while (rack_restore_pending() && guard++ < 100) rack_restore_service();
+        CHECK(sfs.scanned_samples_drums > 0 && sfs.scanned_bare_drums == 0,
+              "store-13: subfolder restore scans SAMPLES/DRUMS (not bare DRUMS)");
+        CHECK(rack_slot(0)->loaded == 1u,
+              "store-13: subfolder slot loaded cleanly");
+        CHECK(strcmp(sample_lib_dir(), "SAMPLES") == 0,
+              "store-13: sample_lib_dir restored to SAMPLES after restore");
+        sample_lib_set_fs(NULL);
+    }
+
+    /* store-13: rack_set_eco(slot, 0) keeps eco=1 until reload succeeds. */
+    sample_pool_reset();
+    rack_reset_meta();
+    for (int i = 0; i < 1024; i++) pcm[i] = (int16_t)(i * 17);
+    (void)sample_pool_add(pcm, 1024, 1, 44100.0f, 60);
+    (void)rack_restore_slot(0, "SAMPLES/ECO.WAV", 0);
+    CHECK(rack_set_eco(0, 1) == 0 && rack_slot(0)->eco == 1u,
+          "store-13: slot set to eco");
+    CHECK(rack_set_eco(0, 0) == 0 && rack_slot(0)->eco == 1u,
+          "store-13: eco flag stays 1 until full-rate reload finishes");
+    rack_clear();
+}
+
 int main(void)
 {
     test_compaction_remap();
@@ -180,6 +305,7 @@ int main(void)
     test_project_round_trip();
     test_eco();
     test_randomizer();
+    test_audit_rack_fixes();
     printf("rack: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

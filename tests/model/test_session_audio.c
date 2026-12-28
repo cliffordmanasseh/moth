@@ -861,8 +861,6 @@ static void test_clip_automation(void)
         l->res = 0;
         l->addr = 0;
         l->count = 2;
-        l->has_default = 1;
-        l->def = 0.25f;
         l->ev[0].tick = 0;
         l->ev[0].value = 0.25f;
         l->ev[1].tick = 8;
